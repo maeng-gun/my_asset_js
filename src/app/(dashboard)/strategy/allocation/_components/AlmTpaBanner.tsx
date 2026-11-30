@@ -45,44 +45,38 @@ export function AlmTpaBanner({
     return `${Math.round(val).toLocaleString('ko-KR')}원`
   }
 
-  const liabilities = almConfig?.liabilities ?? [
-    {
-      id: 'parents_loan',
-      title: '부모님 차입 투자자금',
-      principal_krw: 120_000_000,
-      annual_rate_pct: 3.25,
-      rate_type: 'floating_deposit' as const,
-      start_date: '2024-01-01',
-      maturity_date: null,
-      repay_at_maturity: false,
-      non_pension_only: false,
-    },
-    {
-      id: 'company_mortgage_2029',
-      title: '주택담보대출 (회사 지원)',
-      principal_krw: 70_000_000,
-      annual_rate_pct: 0.6,
-      rate_type: 'fixed' as const,
-      start_date: '2026-12-01',
-      maturity_date: '2029-12-31',
-      repay_at_maturity: true,
-      non_pension_only: true,
-    },
-  ]
+  const liabilities = almConfig
+    ? almConfig.liabilities
+    : [
+        {
+          id: 'parents_loan',
+          title: '부모님 차입 투자자금',
+          principal_krw: 120_000_000,
+          annual_rate_pct: 3.25,
+          rate_type: 'floating_deposit' as const,
+          start_date: '2024-01-01',
+          maturity_date: null,
+          repay_at_maturity: false,
+          non_pension_only: false,
+        },
+      ]
 
-  const parentsLoan = liabilities
+  const longTermDebt = liabilities
     .filter((l) => !l.repay_at_maturity)
     .reduce((acc, l) => acc + (Number(l.principal_krw) || 0), 0)
-  const mortgageLoan = liabilities
-    .filter((l) => l.repay_at_maturity && l.non_pension_only)
-    .reduce((acc, l) => acc + (Number(l.principal_krw) || 0), 0)
+  const maturityDebts = liabilities.filter(
+    (l) => l.repay_at_maturity && l.non_pension_only && (Number(l.principal_krw) || 0) > 0
+  )
+  const maturityTarget = maturityDebts.reduce((acc, l) => acc + (Number(l.principal_krw) || 0), 0)
+  const hasMaturityBuffer = maturityTarget > 0
 
-  const netEquity = Math.max(1, currentTotalEval - parentsLoan)
+  const netEquity = Math.max(1, currentTotalEval - longTermDebt)
   const leverageRatio = currentTotalEval / netEquity
 
-  const mortgageTarget = mortgageLoan > 0 ? mortgageLoan : 70_000_000
-  const bufferRatioPct = Math.min(100, (nonPensionDebtBufferKrw / mortgageTarget) * 100)
-  const bufferGapKrw = nonPensionDebtBufferKrw - mortgageTarget
+  const bufferRatioPct = hasMaturityBuffer
+    ? Math.min(100, (nonPensionDebtBufferKrw / maturityTarget) * 100)
+    : 100
+  const bufferGapKrw = nonPensionDebtBufferKrw - maturityTarget
 
   const curBeta = computeEquityEqBeta(currentWeights)
   const saaBeta = computeEquityEqBeta(saaWeights)
@@ -95,7 +89,11 @@ export function AlmTpaBanner({
   const taaSum = MAJOR_9_KEYS.reduce((a, k) => a + (taaWeights[k] || 0), 0)
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+    <div
+      className={`grid grid-cols-1 md:grid-cols-2 ${
+        hasMaturityBuffer ? 'xl:grid-cols-4' : 'xl:grid-cols-3'
+      } gap-3`}
+    >
       {/* 1. 0층 가계 ALM 대차대조표 */}
       <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-1.5">
         <div className="flex items-center justify-between text-xs text-slate-400">
@@ -116,42 +114,50 @@ export function AlmTpaBanner({
           </div>
         </div>
         <div className="text-[11px] text-slate-400 flex items-center justify-between">
-          <span>부모님 차입 {fmtMoney(parentsLoan)}</span>
-          <span>주담대 {fmtMoney(mortgageTarget)} (29.12)</span>
+          <span>장기차입 {fmtMoney(longTermDebt)}</span>
+          <span>
+            {hasMaturityBuffer
+              ? `만기상환 ${fmtMoney(maturityTarget)}`
+              : `비연금 유동성 ${fmtMoney(nonPensionDebtBufferKrw)}`}
+          </span>
         </div>
       </div>
 
-      {/* 2. 2029.12 주담대 7,000만 매칭 하한 */}
-      <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-2">
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-medium text-slate-300">비연금 2029.12 부채매칭 버퍼</span>
-          {bufferGapKrw >= 0 ? (
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
-              <ShieldCheck className="w-3.5 h-3.5" /> 하한 충족
+      {/* 2. 조건부: 만기상환 부채매칭 버퍼 (해당 부채가 존재할 때만 표시) */}
+      {hasMaturityBuffer && (
+        <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium text-slate-300">
+              비연금 만기부채 매칭 버퍼 ({maturityDebts.length}건)
             </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-400">
-              <ShieldAlert className="w-3.5 h-3.5" /> {fmtMoney(bufferGapKrw)} 부족
+            {bufferGapKrw >= 0 ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
+                <ShieldCheck className="w-3.5 h-3.5" /> 하한 충족
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-400">
+                <ShieldAlert className="w-3.5 h-3.5" /> {fmtMoney(bufferGapKrw)} 부족
+              </span>
+            )}
+          </div>
+          <div className="flex items-baseline justify-between font-mono">
+            <span className="text-lg font-bold text-slate-100">
+              {fmtMoney(nonPensionDebtBufferKrw)}
             </span>
-          )}
+            <span className="text-[11px] text-slate-400">
+              목표 하한 {fmtMoney(maturityTarget)} ({bufferRatioPct.toFixed(1)}%)
+            </span>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+            <div
+              className={`h-full transition-all ${
+                bufferGapKrw >= 0 ? 'bg-emerald-500' : 'bg-amber-500'
+              }`}
+              style={{ width: `${Math.max(4, bufferRatioPct)}%` }}
+            />
+          </div>
         </div>
-        <div className="flex items-baseline justify-between font-mono">
-          <span className="text-lg font-bold text-slate-100">
-            {fmtMoney(nonPensionDebtBufferKrw)}
-          </span>
-          <span className="text-[11px] text-slate-400">
-            목표 하한 {fmtMoney(mortgageTarget)} ({bufferRatioPct.toFixed(1)}%)
-          </span>
-        </div>
-        <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
-          <div
-            className={`h-full transition-all ${
-              bufferGapKrw >= 0 ? 'bg-emerald-500' : 'bg-amber-500'
-            }`}
-            style={{ width: `${Math.max(4, bufferRatioPct)}%` }}
-          />
-        </div>
-      </div>
+      )}
 
       {/* 3. 1층 TPA 주식등가 펀딩비율 */}
       <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-1.5">

@@ -274,7 +274,11 @@ export function SaaDesignerTab({
       <Card>
         <CardHeader
           title="2층-A 세후 LTCMA & 제약조건부 블랙-리터만(BL) SAA 최적화"
-          subtitle="역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · 비연금 7,000만 부채하한 & β_eq 75±2%p 제약"
+          subtitle={
+            minNonPensionDebtFloorPct > 0
+              ? `역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · 비연금 부채하한(${minNonPensionDebtFloorPct}%) & β_eq 75±2%p 제약`
+              : '역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · β_eq 75±2%p 제약'
+          }
           action={
             <div className="flex flex-wrap items-center gap-2">
               <button

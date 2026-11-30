@@ -315,10 +315,9 @@ export default function AllocationStrategyPage() {
   )
 
   const mortgageFloorKrw = useMemo(() => {
-    const mort = (almConfig?.liabilities || [])
+    return (almConfig?.liabilities || [])
       .filter((l) => l.repay_at_maturity && l.non_pension_only)
       .reduce((acc, l) => acc + (Number(l.principal_krw) || 0), 0)
-    return mort > 0 ? mort : 70_000_000
   }, [almConfig])
 
   const minNonPensionDebtFloorPct = useMemo(
@@ -556,6 +555,7 @@ export default function AllocationStrategyPage() {
           lastSolverResult={lastSolverResult}
           executionCount={executionAccountCount}
           onGoExecution={() => setActiveTab('execution')}
+          maturityFloorKrw={mortgageFloorKrw}
           unitMode={unitMode}
         />
       )}

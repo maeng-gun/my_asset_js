@@ -66,7 +66,7 @@ function getTaxNoteForAccount(acct: string, direction: 'BUY' | 'SELL'): string {
 export function solveAccountLocation(req: AccountLocationRequest): AccountLocationResult {
   const accounts = [...ALLOCATION_ACCOUNTS]
   const holdings = req.holdings ?? []
-  const mortgageFloor = req.mortgageFloorKrw ?? 70_000_000
+  const mortgageFloor = req.mortgageFloorKrw ?? 0
   const safeCodeSet = new Set<string>(DEFAULT_PENSION_SAFE_CODES)
   for (const tag of req.strategyTags ?? []) {
     if (tag.is_pension_safe_override) {
@@ -613,13 +613,13 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     )
   )
 
-  if (nonPensionDebtBufferAfterKrw < mortgageFloor) {
+  if (mortgageFloor > 0 && nonPensionDebtBufferAfterKrw < mortgageFloor) {
     violations.push({
       severity: 'warning',
-      code: 'MORTGAGE_2029_BUFFER_SHORTFALL',
+      code: 'MATURITY_DEBT_BUFFER_SHORTFALL',
       message: `비연금 인출가능 계좌(한투·한투ISA·불리오)의 만기보유채권+현금성 합계(${Math.round(
         nonPensionDebtBufferAfterKrw / 10_000
-      ).toLocaleString()}만 원)가 2029.12 주담대 상환 하한(${Math.round(
+      ).toLocaleString()}만 원)가 만기상환 부채 상환 하한(${Math.round(
         mortgageFloor / 10_000
       ).toLocaleString()}만 원)에 ${Math.round(
         (mortgageFloor - nonPensionDebtBufferAfterKrw) / 10_000

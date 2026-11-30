@@ -6,7 +6,9 @@ import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import { formatKRW, formatPercent } from '@/lib/utils'
 import { buildProfitTrendData } from '@/lib/engine/analytics'
-import { getLatestPortfolioSummary, getSummaryReturnTrend, getInflowList } from '@/lib/actions/db'
+import { getLatestPortfolioSummary, getSummaryReturnTrend, getAlmCashflowSchedules } from '@/lib/actions/db'
+import { expandCashflowSchedulesToEvents } from '@/lib/engine/alm-projection'
+import { AlmCashflowScheduleRow } from '@/lib/engine/alm-tpa-types'
 import { format, addDays } from 'date-fns'
 import {
   TrendingUp,
@@ -52,13 +54,10 @@ export default function DashboardPage() {
     },
   })
 
-  // 4. 자금유출입 내역
-  const { data: inflowList } = useQuery({
-    queryKey: ['liquidity-inflow-list'],
-    queryFn: async () => {
-      const data = await getInflowList()
-      return data as any[]
-    },
+  // 4. 통합 현금흐름 스케줄 (alm_cashflow_schedules SSOT)
+  const { data: cashflowSchedules = [] } = useQuery({
+    queryKey: ['alm-cashflow-schedules'],
+    queryFn: async () => (await getAlmCashflowSchedules()) as AlmCashflowScheduleRow[],
   })
 
   // 데이터 가공: 요약 수치
@@ -195,19 +194,19 @@ export default function DashboardPage() {
 
   const maturityList = analyticsData?.maturity || []
 
-  const scheduleInflow = (inflowList || [])
-    .filter((d: any) => {
-      const dStr = d.거래일자?.substring(0, 10)
-      return dStr >= todayStr && dStr <= next30DaysStr
-    })
-    .map((d: any) => ({
-      id: `inflow_${d.행번호}`,
-      type: 'inflow',
-      date: d.거래일자.substring(0, 10),
-      title: d.계좌,
-      amount: d.자금유출입 ?? d.금액,
-      isMinus: (d.자금유출입 ?? d.금액) < 0 || d.구분 === '출금'
-    }))
+  const scheduleInflow = expandCashflowSchedulesToEvents(
+    cashflowSchedules,
+    todayStr,
+    next30DaysStr
+  ).map((ev, idx) => ({
+    id: `inflow_${ev.scheduleId}_${ev.date}_${idx}`,
+    type: 'inflow' as const,
+    date: ev.date,
+    title: ev.title,
+    account: ev.account,
+    amount: ev.amountKrw,
+    isMinus: ev.amountKrw < 0,
+  }))
 
   const scheduleMaturity = maturityList
     .filter((d: any) => d.만기일 >= todayStr && d.만기일 <= next30DaysStr)
@@ -372,9 +371,9 @@ export default function DashboardPage() {
                                 만기
                               </span>
                             )}
-                            <span className="text-sm font-medium text-slate-200 truncate max-w-[130px] inline-block">{item.title}</span>
+                            <span className="text-sm font-medium text-slate-200 truncate max-w-[160px] inline-block" title={item.title}>{item.title}</span>
                           </div>
-                          {item.type === 'maturity' && (
+                          {item.account && (
                             <div className="text-xs text-slate-400">{item.account}</div>
                           )}
                         </div>

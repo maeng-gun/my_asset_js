@@ -624,8 +624,20 @@ export type AlmFlowType =
   | 'debt_interest'
   | 'debt_principal'
   | 'child_handover'
+  | 'other_inflow'
+  | 'other_outflow'
 
-export type AlmCadence = 'monthly' | 'annual_jan' | 'annual_dec' | 'one_off'
+export type AlmCadence = 'monthly' | 'annual' | 'annual_jan' | 'annual_dec' | 'one_off'
+
+export interface ExpandedCashflowEvent {
+  scheduleId: number
+  title: string
+  date: string
+  account: string
+  flowType: AlmFlowType
+  cadence: AlmCadence
+  amountKrw: number
+}
 
 export interface AlmCashflowScheduleRow {
   id?: number

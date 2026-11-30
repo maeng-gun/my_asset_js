@@ -546,10 +546,9 @@ export function calcLiquidityAnalysis(
     '미래DC',
     '농협IRP',
     '엔투IRP',
-  ]
+  ],
+  horizonMonths = 12
 ) {
-  const currentMonth = format(today, 'yyyy-MM')
-
   // 1. 현재 계좌별 총자산 & 현금성자산 현황
   const totalByAcct = new Map<string, number>()
   const cashByAcct = new Map<string, number>()
@@ -607,10 +606,13 @@ export function calcLiquidityAnalysis(
     curAcctMap.set(mat.계좌, (curAcctMap.get(mat.계좌) || 0) + mat.평가금액)
   }
 
-  // 미래 월 목록 추출
-  const futureMonths = Array.from(
-    new Set([currentMonth, ...monthlyInflowMap.keys(), ...monthlyMaturityMap.keys()])
-  ).sort()
+  // 미래 월 목록 추출 (currentMonth부터 horizonMonths개월 연속 월 생성)
+  const futureMonths: string[] = []
+  const baseYear = today.getFullYear()
+  const baseMonth = today.getMonth()
+  for (let i = 0; i <= horizonMonths; i++) {
+    futureMonths.push(format(new Date(baseYear, baseMonth + i, 1), 'yyyy-MM'))
+  }
 
   // 3. 총자산 누적 투사 (totalProjection)
   const totalProjection: Array<{ 거래월: string; [key: string]: any; 합계: number }> = []

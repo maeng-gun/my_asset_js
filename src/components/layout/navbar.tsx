@@ -31,10 +31,10 @@ const NAV_ITEMS = [
   { name: '손익현황', href: '/profit', icon: LineChart },
   { name: '보유현황', href: '/holdings', icon: Coins },
   { name: '운용기록', href: '/trading', icon: Receipt },
-  { name: '투자전략', href: '/strategy/investment', icon: Lightbulb },
-  { name: '배분전략', href: '/strategy/allocation', icon: Layers },
   { name: 'ALM · 유동성', href: '/liquidity', icon: Activity },
-  ]
+  { name: '배분전략', href: '/strategy/allocation', icon: Layers },
+  { name: '성과 · 리스크', href: '/strategy/investment', icon: Lightbulb },
+]
 
 export function Navbar({ showLocalGuide = false }: { showLocalGuide?: boolean }) {
   const navItems = showLocalGuide

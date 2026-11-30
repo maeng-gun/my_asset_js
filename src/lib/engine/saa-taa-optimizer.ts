@@ -610,7 +610,7 @@ export function computeBlackLittermanSAA(
 ): BlackLittermanResult {
   const ltcma = params.ltcma ?? DEFAULT_LTCMA_INPUTS
   const refWeights = params.refWeights ?? DEFAULT_REF_WEIGHTS_9
-  const minDebtFloor = (params.minNonPensionDebtFloorPct ?? 13.83) / 100
+  const minDebtFloor = (params.minNonPensionDebtFloorPct ?? 0) / 100
   const targetBeta = (params.targetBetaEqPct ?? 75.0) / 100
   const betaTol = (params.betaTolerancePct ?? 2.0) / 100
   const maxIter = params.maxIterations ?? 400

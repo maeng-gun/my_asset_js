@@ -45,6 +45,7 @@ interface AccountMatrixTabProps {
   lastSolverResult: AccountLocationResult | null
   executionCount: number
   onGoExecution: () => void
+  maturityFloorKrw?: number
   unitMode: 'won' | 'man'
 }
 
@@ -67,6 +68,7 @@ export function AccountMatrixTab({
   lastSolverResult,
   executionCount,
   onGoExecution,
+  maturityFloorKrw = 0,
   unitMode,
 }: AccountMatrixTabProps) {
   const [matrixViewMode, setMatrixViewMode] = useState<'combined' | 'deltaOnly'>('combined')
@@ -333,20 +335,28 @@ export function AccountMatrixTab({
       {/* 실시간 IPS 제약 검증 칩 */}
       <div className="p-3 bg-slate-900/70 border border-slate-800 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono ${
-              nonPensionBufferAfter >= 70_000_000
-                ? 'bg-emerald-950/40 text-emerald-300 border-emerald-700/40'
-                : 'bg-amber-950/40 text-amber-300 border-amber-700/40'
-            }`}
-          >
-            {nonPensionBufferAfter >= 70_000_000 ? (
-              <ShieldCheck className="w-3.5 h-3.5" />
-            ) : (
-              <ShieldAlert className="w-3.5 h-3.5" />
-            )}
-            2029.12 비연금 만기채+현금: {fmtMoney(nonPensionBufferAfter, true)} / 7,000만
-          </span>
+          {maturityFloorKrw > 0 ? (
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono ${
+                nonPensionBufferAfter >= maturityFloorKrw
+                  ? 'bg-emerald-950/40 text-emerald-300 border-emerald-700/40'
+                  : 'bg-amber-950/40 text-amber-300 border-amber-700/40'
+              }`}
+            >
+              {nonPensionBufferAfter >= maturityFloorKrw ? (
+                <ShieldCheck className="w-3.5 h-3.5" />
+              ) : (
+                <ShieldAlert className="w-3.5 h-3.5" />
+              )}
+              만기부채 비연금 버퍼: {fmtMoney(nonPensionBufferAfter, true)} /{' '}
+              {fmtMoney(maturityFloorKrw, true)}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono bg-slate-950 text-slate-300 border-slate-800">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              비연금 만기채+현금: {fmtMoney(nonPensionBufferAfter, true)}
+            </span>
+          )}
           <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
             폐쇄풀(추가납입 0): 한투ISA({fmtDelta(accountDeltas.deltaMap['한투ISA'] || 0)}) · 한투연금저축(
             {fmtDelta(accountDeltas.deltaMap['한투연금저축'] || 0)})
