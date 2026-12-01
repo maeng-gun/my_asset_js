@@ -2,10 +2,8 @@ import {
   AssetCorridorStatus,
   CorridorRule,
   LtcmaModelInputs,
-  MAJOR_9_BETA_EQ,
   MAJOR_9_KEYS,
   Major9Key,
-  TaaGuardrails,
   TaaScorecard4Axis,
   TpaRiskAlert,
   TpaRiskMetrics,
@@ -13,175 +11,24 @@ import {
   computeEquityEqBeta,
   normalizeWeights9,
 } from './alm-tpa-types'
-
-export const DEFAULT_REF_WEIGHTS_9: Weights9 = {
-  선진국주식: 67.5,
-  신흥국주식: 7.5,
-  국내주식: 0.0,
-  귀금속: 0.0,
-  원자재: 0.0,
-  인컴자산: 0.0,
-  만기보유채권: 0.0,
-  시장형채권: 25.0,
-  현금성자산: 0.0,
-}
-
-export const DEFAULT_SAA_WEIGHTS_9: Weights9 = {
-  선진국주식: 45.0,
-  신흥국주식: 3.0,
-  국내주식: 16.0,
-  귀금속: 7.0,
-  원자재: 3.0,
-  인컴자산: 5.0,
-  만기보유채권: 13.0,
-  시장형채권: 5.0,
-  현금성자산: 3.0,
-}
-
-export const DEFAULT_TAA_WEIGHTS_9: Weights9 = {
-  선진국주식: 42.0,
-  신흥국주식: 2.5,
-  국내주식: 15.0,
-  귀금속: 8.0,
-  원자재: 2.5,
-  인컴자산: 4.5,
-  만기보유채권: 15.0,
-  시장형채권: 5.5,
-  현금성자산: 5.0,
-}
-
-export const DEFAULT_CORRIDOR_RULE: CorridorRule = {
-  max_abs_pct: 5.0,
-  min_abs_pct: 1.5,
-  relative_ratio: 0.25,
-}
-
-export const DEFAULT_LTCMA_INPUTS: LtcmaModelInputs = {
-  horizonYears: 10,
-  riskAversion: 2.45,
-  tau: 0.05,
-  shrinkageLambda: 0.25,
-  assets: {
-    선진국주식: {
-      expectedReturnPct: 7.75,
-      volatilityPct: 14.9,
-      minWeightPct: 25,
-      maxWeightPct: 60,
-      blViewReturnPct: 7.9,
-      viewConfidence: 0.7,
-    },
-    신흥국주식: {
-      expectedReturnPct: 7.95,
-      volatilityPct: 17.5,
-      minWeightPct: 0,
-      maxWeightPct: 12,
-      blViewReturnPct: 7.4,
-      viewConfidence: 0.55,
-    },
-    국내주식: {
-      expectedReturnPct: 7.6,
-      volatilityPct: 18.2,
-      minWeightPct: 10,
-      maxWeightPct: 24,
-      blViewReturnPct: 8.0,
-      viewConfidence: 0.65,
-    },
-    귀금속: {
-      expectedReturnPct: 5.4,
-      volatilityPct: 14.5,
-      minWeightPct: 3,
-      maxWeightPct: 12,
-      blViewReturnPct: 5.8,
-      viewConfidence: 0.6,
-    },
-    원자재: {
-      expectedReturnPct: 4.9,
-      volatilityPct: 16.5,
-      minWeightPct: 0,
-      maxWeightPct: 8,
-      blViewReturnPct: 4.5,
-      viewConfidence: 0.55,
-    },
-    인컴자산: {
-      expectedReturnPct: 5.6,
-      volatilityPct: 11.0,
-      minWeightPct: 2,
-      maxWeightPct: 10,
-      blViewReturnPct: 5.6,
-      viewConfidence: 0.6,
-    },
-    만기보유채권: {
-      expectedReturnPct: 3.55,
-      volatilityPct: 2.2,
-      minWeightPct: 10,
-      maxWeightPct: 25,
-      blViewReturnPct: 3.7,
-      viewConfidence: 0.85,
-    },
-    시장형채권: {
-      expectedReturnPct: 3.85,
-      volatilityPct: 5.4,
-      minWeightPct: 2,
-      maxWeightPct: 20,
-      blViewReturnPct: 3.9,
-      viewConfidence: 0.7,
-    },
-    현금성자산: {
-      expectedReturnPct: 2.65,
-      volatilityPct: 0.8,
-      minWeightPct: 2,
-      maxWeightPct: 12,
-      blViewReturnPct: 2.65,
-      viewConfidence: 0.8,
-    },
-  },
-}
-
-// 9x9 correlation matrix in MAJOR_9_KEYS order:
-// [선진국, 신흥국, 국내, 귀금속, 원자재, 인컴, 만기채, 시장채, 현금]
-export const DEFAULT_CORR_MATRIX_9: number[][] = [
-  [1.0, 0.78, 0.65, 0.15, 0.42, 0.55, 0.05, 0.12, 0.0],
-  [0.78, 1.0, 0.72, 0.2, 0.48, 0.48, 0.04, 0.1, 0.0],
-  [0.65, 0.72, 1.0, 0.12, 0.38, 0.45, 0.06, 0.14, 0.0],
-  [0.15, 0.2, 0.12, 1.0, 0.45, 0.18, 0.1, 0.22, 0.0],
-  [0.42, 0.48, 0.38, 0.45, 1.0, 0.32, 0.02, -0.05, 0.0],
-  [0.55, 0.48, 0.45, 0.18, 0.32, 1.0, 0.15, 0.35, 0.0],
-  [0.05, 0.04, 0.06, 0.1, 0.02, 0.15, 1.0, 0.55, 0.2],
-  [0.12, 0.1, 0.14, 0.22, -0.05, 0.35, 0.55, 1.0, 0.15],
-  [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2, 0.15, 1.0],
-]
-
-export const DEFAULT_TAA_SCORECARD_26Q4: TaaScorecard4Axis = {
-  regimeLabel: '26Q4~27H1 방어적 품질·부채매칭 틸트',
-  cycle: -0.5,
-  inflationRates: -0.5,
-  valuationFx: -1.0,
-  policyEvent: 0.0,
-  manualTilts: {
-    선진국주식: -3.0,
-    신흥국주식: -0.5,
-    국내주식: -1.0,
-    귀금속: 1.0,
-    원자재: -0.5,
-    인컴자산: -0.5,
-    만기보유채권: 2.0,
-    시장형채권: 0.5,
-    현금성자산: 2.0,
-  },
-  notes:
-    '고밸류에이션 선진국·과열 원자재 축소, 2029.12 주담대 7,000만 매칭 만기보유채권·현금 및 금 보험 비중 보강',
-}
+import type { AllocationParameterBundle } from './parameter-types'
 
 // ---------------------------------------------------------------------------
 // Pure TypeScript Linear Algebra Utilities (9x9)
 // ---------------------------------------------------------------------------
 
 export function buildCovarianceMatrix9(
-  ltcma: LtcmaModelInputs = DEFAULT_LTCMA_INPUTS,
-  corrMatrix: number[][] = DEFAULT_CORR_MATRIX_9
+  ltcma: LtcmaModelInputs,
+  corrMatrix: number[][]
 ): number[][] {
   const n = MAJOR_9_KEYS.length
-  const vols = MAJOR_9_KEYS.map((k) => (ltcma.assets[k]?.volatilityPct ?? 10) / 100)
+  const vols = MAJOR_9_KEYS.map((k) => {
+    const asset = ltcma.assets[k]
+    if (!asset || typeof asset.volatilityPct !== 'number') {
+      throw new Error(`Missing LTCMA volatilityPct for ${k}`)
+    }
+    return asset.volatilityPct / 100
+  })
   const rawCov: number[][] = Array.from({ length: n }, () => Array(n).fill(0))
 
   for (let i = 0; i < n; i++) {
@@ -192,7 +39,7 @@ export function buildCovarianceMatrix9(
   }
 
   // Constant-correlation / diagonal shrinkage toward diagonal target
-  const lambda = Math.max(0, Math.min(1, ltcma.shrinkageLambda ?? 0.25))
+  const lambda = Math.max(0, Math.min(1, ltcma.shrinkageLambda))
   const shrunk: number[][] = Array.from({ length: n }, () => Array(n).fill(0))
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < n; j++) {
@@ -302,18 +149,18 @@ function arrayToWeights(arr: number[]): Weights9 {
 
 export function computeProportionalCorridor(
   targetWeightPct: number,
-  rule: CorridorRule = DEFAULT_CORRIDOR_RULE
+  rule: CorridorRule
 ): number {
   const w = Math.max(0, Number(targetWeightPct) || 0)
-  const rel = w * (rule.relative_ratio ?? 0.25)
-  const bounded = Math.max(rule.min_abs_pct ?? 1.5, rel)
-  return Number(Math.min(rule.max_abs_pct ?? 5.0, bounded).toFixed(2))
+  const rel = w * rule.relative_ratio
+  const bounded = Math.max(rule.min_abs_pct, rel)
+  return Number(Math.min(rule.max_abs_pct, bounded).toFixed(2))
 }
 
 export function evaluateCorridors(
   currentWeights: Weights9,
   targetWeights: Weights9,
-  rule: CorridorRule = DEFAULT_CORRIDOR_RULE
+  rule: CorridorRule
 ): AssetCorridorStatus[] {
   return MAJOR_9_KEYS.map((key) => {
     const currentPct = Number((currentWeights[key] ?? 0).toFixed(2))
@@ -344,11 +191,13 @@ export function evaluateCorridors(
 // ---------------------------------------------------------------------------
 
 export interface TpaEvalOptions {
+  ltcmaOverride?: LtcmaModelInputs
   riskFreeRatePct?: number
   targetBetaEqPct?: number
   betaTolerancePct?: number
   teWarnPct?: number
   rcRatioWarn?: number
+  rcMinWeightPct?: number
   satelliteWeightPct?: number
   maxSingleClusterPct?: number
   totalIndividualStockPct?: number
@@ -357,23 +206,30 @@ export interface TpaEvalOptions {
 
 export function evaluateTpaRiskMetrics(
   weights: Weights9,
-  refWeights: Weights9 = DEFAULT_REF_WEIGHTS_9,
-  ltcma: LtcmaModelInputs = DEFAULT_LTCMA_INPUTS,
+  refWeights: Weights9,
+  params: AllocationParameterBundle,
   options: TpaEvalOptions = {}
 ): TpaRiskMetrics {
-  const cov = buildCovarianceMatrix9(ltcma)
+  const ltcma = options.ltcmaOverride ?? params.ltcma
+  const cov = buildCovarianceMatrix9(ltcma, params.corrMatrix)
   const w = weightsToArray(weights)
   const wRef = weightsToArray(refWeights)
   const diff = w.map((wi, i) => wi - wRef[i])
 
-  const expReturns = MAJOR_9_KEYS.map((k) => (ltcma.assets[k]?.expectedReturnPct ?? 5) / 100)
+  const expReturns = MAJOR_9_KEYS.map((k) => {
+    const asset = ltcma.assets[k]
+    if (!asset || typeof asset.expectedReturnPct !== 'number') {
+      throw new Error(`Missing LTCMA expectedReturnPct for ${k}`)
+    }
+    return asset.expectedReturnPct / 100
+  })
   const expectedReturn = w.reduce((acc, wi, i) => acc + wi * expReturns[i], 0)
   const variance = Math.max(0, quadForm(w, cov))
   const volatility = Math.sqrt(variance)
   const teVar = Math.max(0, quadForm(diff, cov))
   const trackingError = Math.sqrt(teVar)
 
-  const rf = (options.riskFreeRatePct ?? 2.65) / 100
+  const rf = (options.riskFreeRatePct ?? params.rates.riskFreeRatePct) / 100
   const sharpeEstimate = volatility > 1e-6 ? (expectedReturn - rf) / volatility : 0
 
   const sigmaW = matVecMul(cov, w)
@@ -388,11 +244,11 @@ export function evaluateTpaRiskMetrics(
     rcToWeightRatio[k] = capPct >= 1.0 ? Number((rcPct / capPct).toFixed(2)) : 0
   })
 
-  const equityEqBetaPct = computeEquityEqBeta(weights)
+  const equityEqBetaPct = computeEquityEqBeta(weights, params.betaEqMap)
   const alerts: TpaRiskAlert[] = []
 
-  const targetBeta = options.targetBetaEqPct ?? 75.0
-  const betaTol = options.betaTolerancePct ?? 7.5
+  const targetBeta = options.targetBetaEqPct ?? params.refPolicy.equityTotalPct
+  const betaTol = options.betaTolerancePct ?? params.guardrails.taaBetaTolPct
   if (Math.abs(equityEqBetaPct - targetBeta) > betaTol) {
     alerts.push({
       level: 'critical',
@@ -403,20 +259,21 @@ export function evaluateTpaRiskMetrics(
     })
   }
 
-  const teWarn = options.teWarnPct ?? 6.0
+  const teWarn = options.teWarnPct ?? params.guardrails.teWarnPct
   const tePct = Number((trackingError * 100).toFixed(2))
   if (tePct > teWarn) {
     alerts.push({
       level: 'warning',
       code: 'TRACKING_ERROR_HIGH',
-      message: `레퍼런스(75:25) 대비 사전 추적오차 TE(${tePct.toFixed(2)}%)가 경보 상한(${teWarn.toFixed(1)}%)을 초과했습니다.`,
+      message: `레퍼런스(${targetBeta.toFixed(0)}:${(100 - targetBeta).toFixed(0)}) 대비 사전 추적오차 TE(${tePct.toFixed(2)}%)가 경보 상한(${teWarn.toFixed(1)}%)을 초과했습니다.`,
     })
   }
 
-  const rcWarn = options.rcRatioWarn ?? 1.6
+  const rcWarn = options.rcRatioWarn ?? params.guardrails.rcRatioWarn
+  const rcMinWeight = options.rcMinWeightPct ?? params.guardrails.rcMinWeightPct
   for (const k of MAJOR_9_KEYS) {
     const ratio = rcToWeightRatio[k]
-    if (ratio > rcWarn && (weights[k] ?? 0) >= 2.0) {
+    if (ratio > rcWarn && (weights[k] ?? 0) >= rcMinWeight) {
       alerts.push({
         level: 'warning',
         code: `RC_CONCENTRATION_${k}`,
@@ -425,32 +282,36 @@ export function evaluateTpaRiskMetrics(
     }
   }
 
-  if (options.satelliteWeightPct !== undefined && options.satelliteWeightPct > 20.0) {
+  const satMax = params.guardrails.satelliteMaxPct
+  if (options.satelliteWeightPct !== undefined && options.satelliteWeightPct > satMax) {
     alerts.push({
       level: 'critical',
       code: 'SATELLITE_HARDCAP_BREACH',
-      message: `실질 Satellite 비중(${options.satelliteWeightPct.toFixed(2)}%)이 하드캡 상한(20.0%)을 초과했습니다.`,
+      message: `실질 Satellite 비중(${options.satelliteWeightPct.toFixed(2)}%)이 하드캡 상한(${satMax.toFixed(1)}%)을 초과했습니다.`,
     })
   }
-  if (options.maxSingleClusterPct !== undefined && options.maxSingleClusterPct > 25.0) {
+  const clusterMax = params.guardrails.singleClusterMaxPct
+  if (options.maxSingleClusterPct !== undefined && options.maxSingleClusterPct > clusterMax) {
     alerts.push({
       level: 'warning',
       code: 'SINGLE_CLUSTER_HARDCAP_BREACH',
-      message: `단일 팩터/테마 클러스터 비중(${options.maxSingleClusterPct.toFixed(2)}%)이 상한(25.0%)을 초과했습니다.`,
+      message: `단일 팩터/테마 클러스터 비중(${options.maxSingleClusterPct.toFixed(2)}%)이 상한(${clusterMax.toFixed(1)}%)을 초과했습니다.`,
     })
   }
-  if (options.totalIndividualStockPct !== undefined && options.totalIndividualStockPct > 10.0) {
+  const indTotalMax = params.guardrails.individualStockTotalMaxPct
+  if (options.totalIndividualStockPct !== undefined && options.totalIndividualStockPct > indTotalMax) {
     alerts.push({
       level: 'warning',
       code: 'INDIVIDUAL_STOCK_TOTAL_CAP',
-      message: `개별 주식 합산 비중(${options.totalIndividualStockPct.toFixed(2)}%)이 상한(10.0%)을 초과했습니다.`,
+      message: `개별 주식 합산 비중(${options.totalIndividualStockPct.toFixed(2)}%)이 상한(${indTotalMax.toFixed(1)}%)을 초과했습니다.`,
     })
   }
-  if (options.maxSingleStockPct !== undefined && options.maxSingleStockPct > 4.0) {
+  const singleStockMax = params.guardrails.singleStockMaxPct
+  if (options.maxSingleStockPct !== undefined && options.maxSingleStockPct > singleStockMax) {
     alerts.push({
       level: 'warning',
       code: 'SINGLE_STOCK_HARDCAP',
-      message: `단일 개별 종목 비중(${options.maxSingleStockPct.toFixed(2)}%)이 상한(4.0%)을 초과했습니다.`,
+      message: `단일 개별 종목 비중(${options.maxSingleStockPct.toFixed(2)}%)이 상한(${singleStockMax.toFixed(1)}%)을 초과했습니다.`,
     })
   }
 
@@ -470,9 +331,9 @@ export function evaluateTpaRiskMetrics(
 // 2nd-Layer A: Constrained Black-Litterman SAA Optimizer
 // ---------------------------------------------------------------------------
 
-export interface BlackLittermanParams {
-  ltcma?: LtcmaModelInputs
-  refWeights?: Weights9
+export interface BlackLittermanOptions {
+  ltcmaOverride?: LtcmaModelInputs
+  refWeightsOverride?: Weights9
   minNonPensionDebtFloorPct?: number
   targetBetaEqPct?: number
   betaTolerancePct?: number
@@ -606,20 +467,23 @@ function roundWeightsToHalfPct(
 }
 
 export function computeBlackLittermanSAA(
-  params: BlackLittermanParams = {}
+  params: AllocationParameterBundle,
+  options: BlackLittermanOptions = {}
 ): BlackLittermanResult {
-  const ltcma = params.ltcma ?? DEFAULT_LTCMA_INPUTS
-  const refWeights = params.refWeights ?? DEFAULT_REF_WEIGHTS_9
-  const minDebtFloor = (params.minNonPensionDebtFloorPct ?? 0) / 100
-  const targetBeta = (params.targetBetaEqPct ?? 75.0) / 100
-  const betaTol = (params.betaTolerancePct ?? 2.0) / 100
-  const maxIter = params.maxIterations ?? 400
+  const ltcma = options.ltcmaOverride ?? params.ltcma
+  const refWeights = options.refWeightsOverride ?? params.refWeights
+  const minDebtFloor = (options.minNonPensionDebtFloorPct ?? 0) / 100
+  const targetBetaPct = options.targetBetaEqPct ?? params.refPolicy.equityTotalPct
+  const betaTolPct = options.betaTolerancePct ?? params.guardrails.saaBetaTolPct
+  const targetBeta = targetBetaPct / 100
+  const betaTol = betaTolPct / 100
+  const maxIter = options.maxIterations ?? 400
 
   const n = MAJOR_9_KEYS.length
-  const cov = buildCovarianceMatrix9(ltcma)
+  const cov = buildCovarianceMatrix9(ltcma, params.corrMatrix)
   const wRef = weightsToArray(refWeights)
-  const lambda = ltcma.riskAversion || 2.45
-  const tau = ltcma.tau || 0.05
+  const lambda = ltcma.riskAversion
+  const tau = ltcma.tau
 
   // 1. Implied equilibrium returns: Pi = lambda * Sigma * w_ref
   const pi = matVecMul(cov, wRef).map((v) => lambda * v)
@@ -632,7 +496,7 @@ export function computeBlackLittermanSAA(
   const omegaInv: number[][] = Array.from({ length: n }, () => Array(n).fill(0))
   const qVec: number[] = MAJOR_9_KEYS.map((k, idx) => {
     const asset = ltcma.assets[k]
-    const viewRet = (asset?.blViewReturnPct ?? asset?.expectedReturnPct ?? 5) / 100
+    const viewRet = (asset?.blViewReturnPct ?? asset?.expectedReturnPct ?? 0) / 100
     const conf = Math.max(0.1, Math.min(0.95, asset?.viewConfidence ?? 0.6))
     // Higher confidence -> smaller Omega -> larger Omega^-1
     const baseVar = Math.max(1e-5, tau * cov[idx][idx])
@@ -657,10 +521,10 @@ export function computeBlackLittermanSAA(
   const upperPct = MAJOR_9_KEYS.map((k) => ltcma.assets[k]?.maxWeightPct ?? 100)
   const lower = lowerPct.map((v) => v / 100)
   const upper = upperPct.map((v) => v / 100)
-  const betas = MAJOR_9_KEYS.map((k) => MAJOR_9_BETA_EQ[k])
+  const betas = MAJOR_9_KEYS.map((k) => params.betaEqMap[k])
 
   let w = projectToFeasibleSet(
-    weightsToArray(DEFAULT_SAA_WEIGHTS_9),
+    [...wRef],
     lower,
     upper,
     betas,
@@ -695,9 +559,10 @@ export function computeBlackLittermanSAA(
 
   const rawOptimalWeights9 = arrayToWeights(w)
   const roundedWeights9 = roundWeightsToHalfPct(rawOptimalWeights9, lowerPct, upperPct)
-  const riskMetrics = evaluateTpaRiskMetrics(roundedWeights9, refWeights, ltcma, {
-    targetBetaEqPct: params.targetBetaEqPct ?? 75.0,
-    betaTolerancePct: params.betaTolerancePct ?? 2.0,
+  const riskMetrics = evaluateTpaRiskMetrics(roundedWeights9, refWeights, params, {
+    ltcmaOverride: ltcma,
+    targetBetaEqPct: targetBetaPct,
+    betaTolerancePct: betaTolPct,
   })
 
   const impliedReturnsPct = {} as Record<Major9Key, number>
@@ -721,22 +586,13 @@ export function computeBlackLittermanSAA(
 // 2nd-Layer B: 4-Axis Scorecard TAA Engine
 // ---------------------------------------------------------------------------
 
-// Sensitivity of each asset class to the 4 macro scorecard axes:
-// [cycle, inflationRates, valuationFx, policyEvent]
-// Positive score (+1/+2) tilts pro-risk/inflation-hedge up when axis > 0
-const TAA_AXIS_SENSITIVITY: Record<Major9Key, [number, number, number, number]> = {
-  선진국주식: [1.8, -0.6, 1.8, 0.8],
-  신흥국주식: [0.8, -0.4, 0.4, 0.3],
-  국내주식: [0.9, -0.3, 0.6, 0.5],
-  귀금속: [-0.8, -0.8, -0.6, -0.4],
-  원자재: [0.6, 1.0, 0.4, 0.2],
-  인컴자산: [0.4, -0.4, 0.5, 0.2],
-  만기보유채권: [-1.4, 0.4, -1.2, -0.6],
-  시장형채권: [-0.9, 1.0, -0.4, -0.3],
-  현금성자산: [-1.4, 1.1, -1.1, -0.7],
+export interface TaaScorecardOptions {
+  minNonPensionDebtFloorPct?: number
+  refWeightsOverride?: Weights9
+  targetBetaEqPct?: number
+  betaTolerancePct?: number
+  maxAssetTiltPct?: number
 }
-
-const AXIS_WEIGHTS: [number, number, number, number] = [0.3, 0.3, 0.25, 0.15]
 
 export interface TaaScorecardResult {
   weights9: Weights9
@@ -749,12 +605,14 @@ export interface TaaScorecardResult {
 export function computeTaaFromScorecard(
   saaWeights: Weights9,
   scorecard: TaaScorecard4Axis,
-  guardrails: TaaGuardrails = {}
+  params: AllocationParameterBundle,
+  options: TaaScorecardOptions = {}
 ): TaaScorecardResult {
-  const maxTilt = guardrails.maxAssetTiltPct ?? 5.0
-  const refBeta = guardrails.refBetaPct ?? 75.0
-  const maxBetaDev = guardrails.maxBetaDeviationPct ?? 7.5
-  const minDebtFloor = guardrails.minNonPensionDebtFloorPct ?? 0
+  const maxTilt = options.maxAssetTiltPct ?? params.guardrails.taaMaxAssetTiltPct
+  const refBeta = options.targetBetaEqPct ?? params.refPolicy.equityTotalPct
+  const maxBetaDev = options.betaTolerancePct ?? params.guardrails.taaBetaTolPct
+  const minDebtFloor = options.minNonPensionDebtFloorPct ?? 0
+  const { axisSensitivity, axisWeights, tiltScaleMultiplier } = params.taaSensitivity
 
   const axes: [number, number, number, number] = [
     Math.max(-2, Math.min(2, Number(scorecard.cycle) || 0)),
@@ -773,18 +631,18 @@ export function computeTaaFromScorecard(
   const clippedAssets: Major9Key[] = []
 
   for (const k of MAJOR_9_KEYS) {
-    const sens = TAA_AXIS_SENSITIVITY[k]
+    const sens = axisSensitivity[k]
     const scoreTilt =
-      (sens[0] * axes[0] * AXIS_WEIGHTS[0] +
-        sens[1] * axes[1] * AXIS_WEIGHTS[1] +
-        sens[2] * axes[2] * AXIS_WEIGHTS[2] +
-        sens[3] * axes[3] * AXIS_WEIGHTS[3]) *
-      2.0
+      (sens[0] * axes[0] * axisWeights[0] +
+        sens[1] * axes[1] * axisWeights[1] +
+        sens[2] * axes[2] * axisWeights[2] +
+        sens[3] * axes[3] * axisWeights[3]) *
+      tiltScaleMultiplier
 
     const manual = Number(scorecard.manualTilts?.[k] ?? 0)
     const combined = isAllAxesZero && !hasManual ? 0 : hasManual ? manual : scoreTilt
 
-    // Enforce individual ±5%p guardrail and non-negativity
+    // Enforce individual ±maxTilt guardrail and non-negativity
     const maxNeg = -(saaWeights[k] ?? 0)
     const clamped = Math.max(Math.max(-maxTilt, maxNeg), Math.min(maxTilt, combined))
     if (Math.abs(clamped - combined) > 0.05) {
@@ -825,7 +683,7 @@ export function computeTaaFromScorecard(
   const maxAllowedBeta = refBeta + maxBetaDev
 
   for (let iter = 0; iter < 25; iter++) {
-    const curBeta = computeEquityEqBeta(working)
+    const curBeta = computeEquityEqBeta(working, params.betaEqMap)
     if (curBeta >= minAllowedBeta - 0.01 && curBeta <= maxAllowedBeta + 0.01) break
     betaClipped = true
 
@@ -864,7 +722,7 @@ export function computeTaaFromScorecard(
       )
       if (addHtm > 0) {
         working.만기보유채권 += addHtm
-        // Deduct from 선진국주식 or 현금성자산
+        // Deduct from 선진국주식 or 국내주식
         const donorKey: Major9Key = working.선진국주식 >= addHtm ? '선진국주식' : '국내주식'
         working[donorKey] = Math.max(0, working[donorKey] - addHtm)
       }
@@ -886,10 +744,15 @@ export function computeTaaFromScorecard(
     finalTilts[k] = Number((finalWeights[k] - (saaWeights[k] ?? 0)).toFixed(2))
   }
 
-  const riskMetrics = evaluateTpaRiskMetrics(finalWeights, DEFAULT_REF_WEIGHTS_9, DEFAULT_LTCMA_INPUTS, {
-    targetBetaEqPct: refBeta,
-    betaTolerancePct: maxBetaDev,
-  })
+  const riskMetrics = evaluateTpaRiskMetrics(
+    finalWeights,
+    options.refWeightsOverride ?? params.refWeights,
+    params,
+    {
+      targetBetaEqPct: refBeta,
+      betaTolerancePct: maxBetaDev,
+    }
+  )
 
   return {
     weights9: finalWeights,

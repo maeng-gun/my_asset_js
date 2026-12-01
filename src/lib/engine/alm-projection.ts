@@ -5,7 +5,6 @@ import {
   AlmLiability,
   ExpandedCashflowEvent,
   MAJOR_9_ASSETS,
-  NON_PENSION_MORTGAGE_ACCOUNTS,
 } from './alm-tpa-types'
 
 export interface HouseholdBalanceSheet {
@@ -77,20 +76,6 @@ export interface AlmProjectionYearPoint {
   optimisticGrossKrw: number
   events: string[]
 }
-
-const DEFAULT_ALM_LIABILITIES: AlmLiability[] = [
-  {
-    id: 'parents_loan',
-    title: '부모님 차입 투자자금',
-    principal_krw: 120_000_000,
-    annual_rate_pct: 3.25,
-    rate_type: 'floating_deposit',
-    start_date: '2024-01-01',
-    maturity_date: null,
-    repay_at_maturity: false,
-    non_pension_only: false,
-  },
-]
 
 function clampDayInMonth(year: number, month1Based: number, day: number): string {
   const maxDay = new Date(year, month1Based, 0).getDate()
@@ -182,7 +167,7 @@ export function computeHouseholdBalanceSheet(
   annualDividendInterestKrw = 8_790_000,
   asOfYear = new Date().getFullYear()
 ): HouseholdBalanceSheet {
-  const liabilities = almConfig ? almConfig.liabilities : DEFAULT_ALM_LIABILITIES
+  const liabilities = almConfig?.liabilities ?? []
 
   let investmentDebtKrw = 0
   let maturityDebtKrw = 0
@@ -242,9 +227,10 @@ export function computeMaturityDebtTracker(
   accountAllocation: AccountAllocationLike[],
   almConfig: AlmConfigRow | null,
   schedules: AlmCashflowScheduleRow[],
+  nonPensionMortgageAccounts: string[],
   asOfDateStr = new Date().toISOString().slice(0, 10)
 ): MaturityDebtTracker {
-  const liabilities = almConfig ? almConfig.liabilities : DEFAULT_ALM_LIABILITIES
+  const liabilities = almConfig?.liabilities ?? []
   const maturityLiabilities = liabilities.filter(
     (l) => l.repay_at_maturity && (Number(l.principal_krw) || 0) > 0
   )
@@ -252,7 +238,7 @@ export function computeMaturityDebtTracker(
   const htmMajor = MAJOR_9_ASSETS.find((m) => m.key === '만기보유채권')!
   const cashMajor = MAJOR_9_ASSETS.find((m) => m.key === '현금성자산')!
 
-  const accountBreakdown: MortgageAccountBreakdown[] = NON_PENSION_MORTGAGE_ACCOUNTS.map(
+  const accountBreakdown: MortgageAccountBreakdown[] = nonPensionMortgageAccounts.map(
     (acct) => {
       let htmBondKrw = 0
       let cashKrw = 0
@@ -338,7 +324,7 @@ export function computeMaturityDebtTracker(
   )
   const requiredMonthlyPaceKrw = Math.ceil(shortfallKrw / Math.max(1, primaryMonthsRemaining))
 
-  const nonPensionAccountSet = new Set<string>(NON_PENSION_MORTGAGE_ACCOUNTS)
+  const nonPensionAccountSet = new Set<string>(nonPensionMortgageAccounts)
   const monthlyNonPensionSaving = schedules
     .filter(
       (s) =>
@@ -386,7 +372,7 @@ export function findUnmatchedMaturityDebts(
   almConfig: AlmConfigRow | null,
   schedules: AlmCashflowScheduleRow[]
 ): AlmLiability[] {
-  const liabilities = almConfig ? almConfig.liabilities : DEFAULT_ALM_LIABILITIES
+  const liabilities = almConfig?.liabilities ?? []
   return liabilities.filter((l) => {
     if (!l.repay_at_maturity || (Number(l.principal_krw) || 0) <= 0) return false
     const matYear = l.maturity_date ? parseInt(l.maturity_date.slice(0, 4), 10) : null
@@ -404,19 +390,20 @@ export function findUnmatchedMaturityDebts(
 }
 
 export function getGlidePathEquityPct(age: number, almConfig: AlmConfigRow | null): number {
-  const stages = almConfig?.glide_path ?? []
+  const stages = [...(almConfig?.glide_path ?? [])].sort((a, b) => a.age_start - b.age_start)
+  if (stages.length === 0) return 0
+  const baseStageEq = stages[0].equity_ref_pct
   for (const st of stages) {
     if (age >= st.age_start && age <= st.age_end) {
       if (st.annual_step_pct && st.annual_step_pct < 0) {
         const yearsIn = age - st.age_start + 1
-        return Math.max(st.equity_ref_pct, Number((75 + yearsIn * st.annual_step_pct).toFixed(1)))
+        return Math.max(st.equity_ref_pct, Number((baseStageEq + yearsIn * st.annual_step_pct).toFixed(1)))
       }
       return st.equity_ref_pct
     }
   }
-  if (age < 55) return 75.0
-  if (age <= 62) return Math.max(60.0, 75.0 - (age - 54) * 2.0)
-  return 57.5
+  if (age < stages[0].age_start) return stages[0].equity_ref_pct
+  return stages[stages.length - 1].equity_ref_pct
 }
 
 export function projectAlm30Years(params: {
@@ -436,7 +423,7 @@ export function projectAlm30Years(params: {
   const pessR = (params.pessimisticReturnPct ?? 4.0) / 100
   const optR = (params.optimisticReturnPct ?? 8.5) / 100
 
-  const liabilities = params.almConfig ? params.almConfig.liabilities : DEFAULT_ALM_LIABILITIES
+  const liabilities = params.almConfig?.liabilities ?? []
   const longTermDebtKrw = liabilities
     .filter((l) => !l.repay_at_maturity)
     .reduce((acc, l) => acc + (Number(l.principal_krw) || 0), 0)
@@ -500,7 +487,11 @@ export function projectAlm30Years(params: {
       }
 
       const netCf = inflowKrw - outflowKrw
-      const eqScale = targetEquityPct / 75.0
+      const baseEqPct =
+        params.almConfig?.glide_path?.[0]?.equity_ref_pct ||
+        getGlidePathEquityPct(startYear - birthYear, params.almConfig) ||
+        100
+      const eqScale = targetEquityPct > 0 && baseEqPct > 0 ? targetEquityPct / baseEqPct : 1
       grossBase = Math.max(0, grossBase * (1 + baseR * (0.5 + 0.5 * eqScale)) + netCf)
       grossPess = Math.max(0, grossPess * (1 + pessR * (0.5 + 0.5 * eqScale)) + netCf)
       grossOpt = Math.max(0, grossOpt * (1 + optR * (0.5 + 0.5 * eqScale)) + netCf)

@@ -13,9 +13,8 @@ import {
   Weights9,
   sumWeights9,
 } from '@/lib/engine/alm-tpa-types'
+import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import {
-  DEFAULT_LTCMA_INPUTS,
-  DEFAULT_REF_WEIGHTS_9,
   computeBlackLittermanSAA,
   computeProportionalCorridor,
   evaluateTpaRiskMetrics,
@@ -54,6 +53,8 @@ interface SaaDesignerTabProps {
   unitMode: 'won' | 'man'
   onSavePolicies: () => Promise<void>
   isSaving: boolean
+  activeParams: AllocationParameterBundle
+  onGoToParameters?: () => void
 }
 
 export function SaaDesignerTab({
@@ -73,15 +74,15 @@ export function SaaDesignerTab({
   unitMode,
   onSavePolicies,
   isSaving,
+  activeParams,
+  onGoToParameters,
 }: SaaDesignerTabProps) {
   const [showLtcmaEditor, setShowLtcmaEditor] = useState(false)
   const [blResult, setBlResult] = useState(() =>
-    computeBlackLittermanSAA({
-      ltcma: ltcmaInputs,
-      refWeights,
+    computeBlackLittermanSAA(activeParams, {
+      ltcmaOverride: ltcmaInputs,
+      refWeightsOverride: refWeights,
       minNonPensionDebtFloorPct,
-      targetBetaEqPct: 75.0,
-      betaTolerancePct: 2.0,
     })
   )
 
@@ -98,29 +99,31 @@ export function SaaDesignerTab({
   const saaSum = useMemo(() => Number(sumWeights9(saaWeights).toFixed(2)), [saaWeights])
 
   const refRisk = useMemo(
-    () => evaluateTpaRiskMetrics(refWeights, refWeights, ltcmaInputs),
-    [refWeights, ltcmaInputs]
+    () =>
+      evaluateTpaRiskMetrics(refWeights, refWeights, activeParams, {
+        ltcmaOverride: ltcmaInputs,
+      }),
+    [refWeights, activeParams, ltcmaInputs]
   )
 
   const saaRisk = useMemo(
     () =>
-      evaluateTpaRiskMetrics(saaWeights, refWeights, ltcmaInputs, {
-        targetBetaEqPct: 75.0,
-        betaTolerancePct: 2.0,
-        teWarnPct: 6.0,
-        rcRatioWarn: 1.6,
+      evaluateTpaRiskMetrics(saaWeights, refWeights, activeParams, {
+        ltcmaOverride: ltcmaInputs,
+        targetBetaEqPct: activeParams.refPolicy.equityTotalPct,
+        betaTolerancePct: activeParams.guardrails.saaBetaTolPct,
+        teWarnPct: activeParams.guardrails.teWarnPct,
+        rcRatioWarn: activeParams.guardrails.rcRatioWarn,
         ...satelliteMetrics,
       }),
-    [saaWeights, refWeights, ltcmaInputs, satelliteMetrics]
+    [saaWeights, refWeights, activeParams, ltcmaInputs, satelliteMetrics]
   )
 
   const handleRunBlackLitterman = () => {
-    const res = computeBlackLittermanSAA({
-      ltcma: ltcmaInputs,
-      refWeights,
+    const res = computeBlackLittermanSAA(activeParams, {
+      ltcmaOverride: ltcmaInputs,
+      refWeightsOverride: refWeights,
       minNonPensionDebtFloorPct,
-      targetBetaEqPct: 75.0,
-      betaTolerancePct: 2.0,
     })
     setBlResult(res)
     toast.success(
@@ -205,8 +208,8 @@ export function SaaDesignerTab({
               <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
                 <div className="text-[10px] text-slate-400 font-sans">구성 (선/신/채)</div>
                 <div className="text-xs font-bold text-slate-300">
-                  {DEFAULT_REF_WEIGHTS_9.선진국주식}/{DEFAULT_REF_WEIGHTS_9.신흥국주식}/
-                  {DEFAULT_REF_WEIGHTS_9.시장형채권}
+                  {refWeights.선진국주식}/{refWeights.신흥국주식}/
+                  {refWeights[activeParams.refPolicy.bondAssetKey]}
                 </div>
               </div>
             </div>
@@ -221,10 +224,14 @@ export function SaaDesignerTab({
                 <div className="text-sm font-bold text-sky-300">{saaRisk.volatilityPct}%</div>
               </div>
               <div className="p-2.5 rounded-xl bg-sky-950/20 border border-sky-700/30">
-                <div className="text-[10px] text-sky-300 font-sans">추적오차 TE(≤6%)</div>
+                <div className="text-[10px] text-sky-300 font-sans">
+                  추적오차 TE(≤{activeParams.guardrails.teWarnPct}%)
+                </div>
                 <div
                   className={`text-sm font-bold ${
-                    saaRisk.trackingErrorPct > 6 ? 'text-rose-400' : 'text-emerald-400'
+                    saaRisk.trackingErrorPct > activeParams.guardrails.teWarnPct
+                      ? 'text-rose-400'
+                      : 'text-emerald-400'
                   }`}
                 >
                   {saaRisk.trackingErrorPct}%
@@ -241,14 +248,14 @@ export function SaaDesignerTab({
         <Card className="border-amber-500/20">
           <CardHeader
             title="하이브리드 C-1 리스크 경보판"
-            subtitle="주식등가 β_eq(75±2%p) · 위성/클러스터 하드캡 · 공분산 TE/RC 편중 점검"
+            subtitle={`주식등가 β_eq(${activeParams.refPolicy.equityTotalPct}±${activeParams.guardrails.saaBetaTolPct}%p) · 위성/클러스터 하드캡 · 공분산 TE/RC 편중 점검`}
           />
           <CardBody className="space-y-2 max-h-[195px] overflow-auto">
             {saaRisk.alerts.length === 0 ? (
               <div className="flex items-center gap-2 p-3 rounded-xl bg-emerald-950/30 border border-emerald-600/30 text-xs text-emerald-300">
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>
-                  SAA 목표안이 레퍼런스 β_eq 밴드, 추적오차(TE ≤ 6%), 리스크 편중(RC/W ≤ 1.6x) 및 모든 하드캡 기준을 충족합니다.
+                  SAA 목표안이 레퍼런스 β_eq 밴드, 추적오차(TE ≤ {activeParams.guardrails.teWarnPct}%), 리스크 편중(RC/W ≤ {activeParams.guardrails.rcRatioWarn}x) 및 모든 하드캡 기준을 충족합니다.
                 </span>
               </div>
             ) : (
@@ -276,8 +283,8 @@ export function SaaDesignerTab({
           title="2층-A 세후 LTCMA & 제약조건부 블랙-리터만(BL) SAA 최적화"
           subtitle={
             minNonPensionDebtFloorPct > 0
-              ? `역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · 비연금 부채하한(${minNonPensionDebtFloorPct}%) & β_eq 75±2%p 제약`
-              : '역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · β_eq 75±2%p 제약'
+              ? `역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · 비연금 부채하한(${minNonPensionDebtFloorPct}%) & β_eq ${activeParams.refPolicy.equityTotalPct}±${activeParams.guardrails.saaBetaTolPct}%p 제약`
+              : `역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · β_eq ${activeParams.refPolicy.equityTotalPct}±${activeParams.guardrails.saaBetaTolPct}%p 제약`
           }
           action={
             <div className="flex flex-wrap items-center gap-2">
@@ -324,7 +331,7 @@ export function SaaDesignerTab({
                     onChange={(e) =>
                       setLtcmaInputs({
                         ...ltcmaInputs,
-                        riskAversion: parseFloat(e.target.value) || 2.45,
+                        riskAversion: parseFloat(e.target.value) || activeParams.ltcma.riskAversion,
                       })
                     }
                     className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-sky-300"
@@ -339,7 +346,7 @@ export function SaaDesignerTab({
                     onChange={(e) =>
                       setLtcmaInputs({
                         ...ltcmaInputs,
-                        tau: parseFloat(e.target.value) || 0.05,
+                        tau: parseFloat(e.target.value) || activeParams.ltcma.tau,
                       })
                     }
                     className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-sky-300"
@@ -356,22 +363,33 @@ export function SaaDesignerTab({
                     onChange={(e) =>
                       setLtcmaInputs({
                         ...ltcmaInputs,
-                        shrinkageLambda: parseFloat(e.target.value) || 0.25,
+                        shrinkageLambda:
+                          parseFloat(e.target.value) || activeParams.ltcma.shrinkageLambda,
                       })
                     }
                     className="w-16 bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-sky-300"
                   />
                 </label>
               </div>
-              <button
-                onClick={() => {
-                  setLtcmaInputs(DEFAULT_LTCMA_INPUTS)
-                  toast.success('세후 LTCMA 입력값을 기본값으로 복원했습니다.')
-                }}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
-              >
-                <RotateCcw className="w-3 h-3" /> LTCMA 기본값
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    setLtcmaInputs(activeParams.ltcma)
+                    toast.success('현재 Active 파라미터 세트의 세후 LTCMA로 복원했습니다.')
+                  }}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" /> 현재 active 파라미터 복원
+                </button>
+                {onGoToParameters && (
+                  <button
+                    onClick={onGoToParameters}
+                    className="px-2.5 py-1 rounded-lg bg-sky-900/50 hover:bg-sky-800/60 border border-sky-700/40 text-sky-300 cursor-pointer"
+                  >
+                    0. 파라미터 관리에서 영구 수정
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="overflow-auto">
@@ -557,7 +575,7 @@ export function SaaDesignerTab({
                       {formatPercent(curPct, false)}
                     </td>
                     <td className="py-2.5 px-2 text-right text-slate-400">
-                      {asset.betaEq.toFixed(2)}
+                      {(activeParams.betaEqMap[asset.key] ?? 0).toFixed(2)}
                     </td>
                     <td className="py-2.5 px-3 text-right text-purple-300">{blRaw.toFixed(2)}%</td>
                     <td className="py-2 px-3 bg-sky-950/10">
@@ -613,7 +631,11 @@ export function SaaDesignerTab({
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       <span
-                        className={rcRatio > 1.6 ? 'text-amber-400 font-bold' : 'text-slate-300'}
+                        className={
+                          rcRatio > activeParams.guardrails.rcRatioWarn
+                            ? 'text-amber-400 font-bold'
+                            : 'text-slate-300'
+                        }
                       >
                         {rc.toFixed(1)}%
                       </span>
@@ -632,7 +654,7 @@ export function SaaDesignerTab({
         <Card>
           <CardHeader
             title="SAA 자본비중(W%) vs 리스크기여도(RC%)"
-            subtitle="리스크 기여 편중(RC/W > 1.6x) 여부 시각화"
+            subtitle={`리스크 기여 편중(RC/W > ${activeParams.guardrails.rcRatioWarn}x) 여부 시각화`}
           />
           <CardBody>
             <EChartsWrapper option={rcChartOption} height="320px" />

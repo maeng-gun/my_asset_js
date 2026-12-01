@@ -12,13 +12,23 @@ import {
   AssetStrategyTagRow,
   CorridorRule,
   LtcmaModelInputs,
+  Major9Key,
   TaaScorecard4Axis,
   Weights9,
   aggregate9ToAllo6,
   computeEquityEqBeta,
 } from '@/lib/engine/alm-tpa-types'
+import {
+  AllocationParameterBundle,
+  ParameterGroup,
+  ParameterSetRow,
+  ParameterSourceType,
+  ParameterValueRow,
+  hydrateParameterBundle,
+} from '@/lib/engine/parameter-types'
 
-export async function getTickers(type?: '투자자산' | '연금자산') {
+export async function getTickers(_type?: '투자자산' | '연금자산') {
+  void _type
   const supabase = createAdminClient()
   // 통합 체계: 모든 종목 마스터는 TABLES.assets 에 저장됨
   const { data, error } = await fetchAll(supabase, TABLES.assets, '행번호')
@@ -634,10 +644,12 @@ export async function getAllocationPolicies(): Promise<AllocationPolicyRow[]> {
 
 export interface SaveAllocationPoliciesInput {
   effectiveDate?: string
+  parameterSetId: number
   refWeights?: Weights9
   saaWeights: Weights9
   taaWeights: Weights9
-  corridorRule?: CorridorRule
+  corridorRule: CorridorRule
+  betaEqMap: Record<Major9Key, number>
   ltcmaInputs?: LtcmaModelInputs | null
   taaScorecard?: TaaScorecard4Axis | null
   rationaleRef?: string
@@ -648,11 +660,7 @@ export interface SaveAllocationPoliciesInput {
 export async function saveAllocationPolicies(input: SaveAllocationPoliciesInput) {
   const supabase = createAdminClient()
   const effectiveDate = input.effectiveDate || new Date().toISOString().slice(0, 10)
-  const corridorRule: CorridorRule = input.corridorRule || {
-    max_abs_pct: 5.0,
-    min_abs_pct: 1.5,
-    relative_ratio: 0.25,
-  }
+  const corridorRule: CorridorRule = input.corridorRule
   const nowIso = new Date().toISOString()
 
   const policiesToSave: Array<{
@@ -709,7 +717,8 @@ export async function saveAllocationPolicies(input: SaveAllocationPoliciesInput)
       corridor_rule: corridorRule,
       ltcma_inputs: item.ltcma_inputs,
       taa_scorecard: item.taa_scorecard,
-      equity_eq_beta_pct: computeEquityEqBeta(item.weights_9),
+      equity_eq_beta_pct: computeEquityEqBeta(item.weights_9, input.betaEqMap),
+      parameter_set_id: input.parameterSetId,
       rationale: item.rationale,
       is_current: true,
       created_at: nowIso,
@@ -728,6 +737,306 @@ export async function saveAllocationPolicies(input: SaveAllocationPoliciesInput)
     effectiveDate
   )
 
+  return true
+}
+
+// ==============================================================================
+// Model Parameter Sets & Values (Zero-Hardcoding DB SSOT)
+// ==============================================================================
+
+export async function getParameterSets(): Promise<ParameterSetRow[]> {
+  const supabase = createAdminClient()
+  const { data, error } = await supabase
+    .from(TABLES.parameter_sets)
+    .select('*')
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false })
+
+  if (error) throw new Error(`[getParameterSets] ${error.message}`)
+  return (data || []) as ParameterSetRow[]
+}
+
+export async function getParameterSetDetail(setId: number): Promise<{
+  set: ParameterSetRow
+  values: ParameterValueRow[]
+} | null> {
+  const supabase = createAdminClient()
+  const [{ data: setRow, error: setErr }, { data: valRows, error: valErr }] = await Promise.all([
+    supabase.from(TABLES.parameter_sets).select('*').eq('id', setId).maybeSingle(),
+    supabase
+      .from(TABLES.parameter_values)
+      .select('*')
+      .eq('set_id', setId)
+      .order('param_group', { ascending: true })
+      .order('param_key', { ascending: true })
+      .order('asset_scope', { ascending: true }),
+  ])
+
+  if (setErr) throw new Error(`[getParameterSetDetail:set] ${setErr.message}`)
+  if (valErr) throw new Error(`[getParameterSetDetail:values] ${valErr.message}`)
+  if (!setRow) return null
+
+  return {
+    set: setRow as ParameterSetRow,
+    values: (valRows || []) as ParameterValueRow[],
+  }
+}
+
+export async function getActiveParameterBundle(): Promise<AllocationParameterBundle | null> {
+  const supabase = createAdminClient()
+  const [{ data: activeSet, error: setErr }, almConfig] = await Promise.all([
+    supabase
+      .from(TABLES.parameter_sets)
+      .select('*')
+      .eq('status', 'active')
+      .maybeSingle(),
+    getAlmConfig(),
+  ])
+
+  if (setErr) throw new Error(`[getActiveParameterBundle:set] ${setErr.message}`)
+  if (!activeSet) return null
+
+  const { data: valRows, error: valErr } = await supabase
+    .from(TABLES.parameter_values)
+    .select('*')
+    .eq('set_id', activeSet.id)
+    .order('id', { ascending: true })
+
+  if (valErr) throw new Error(`[getActiveParameterBundle:values] ${valErr.message}`)
+
+  return hydrateParameterBundle(
+    activeSet as ParameterSetRow,
+    (valRows || []) as ParameterValueRow[],
+    almConfig
+  )
+}
+
+export async function createManualProposedSet(
+  baseSetId: number,
+  versionLabel: string,
+  notes?: string
+): Promise<number> {
+  const supabase = createAdminClient()
+  const detail = await getParameterSetDetail(baseSetId)
+  if (!detail) throw new Error(`기준 파라미터 세트(#${baseSetId})를 찾을 수 없습니다.`)
+
+  const nowIso = new Date().toISOString()
+  const todayStr = nowIso.slice(0, 10)
+  const { data: insertedSet, error: insErr } = await supabase
+    .from(TABLES.parameter_sets)
+    .insert({
+      version_label: versionLabel.trim() || `${todayStr} 수기 편집 초안`,
+      as_of_date: todayStr,
+      status: 'proposed',
+      trigger_source: 'manual_clone',
+      base_set_id: baseSetId,
+      notes: notes?.trim() || null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    })
+    .select('id')
+    .single()
+
+  if (insErr || !insertedSet) {
+    throw new Error(`[createManualProposedSet:insert] ${insErr?.message || '생성 실패'}`)
+  }
+
+  const newSetId = Number(insertedSet.id)
+  const cloneRows = detail.values.map((v) => ({
+    set_id: newSetId,
+    param_group: v.param_group,
+    param_key: v.param_key,
+    asset_scope: v.asset_scope,
+    value_json: v.value_json,
+    auto_proposed_json: v.auto_proposed_json,
+    source_type: v.source_type,
+    calc_rule: v.calc_rule,
+    data_window: v.data_window,
+    source_ref: v.source_ref,
+    updated_at: nowIso,
+  }))
+
+  const { error: valInsErr } = await supabase.from(TABLES.parameter_values).insert(cloneRows)
+  if (valInsErr) {
+    throw new Error(`[createManualProposedSet:values] ${valInsErr.message}`)
+  }
+  return newSetId
+}
+
+export interface ParameterValueUpdateItem {
+  param_group: ParameterGroup
+  param_key: string
+  asset_scope: string
+  value_json: unknown
+  source_type?: ParameterSourceType
+  calc_rule?: string | null
+  data_window?: string | null
+  source_ref?: string | null
+}
+
+export async function updateParameterValues(
+  setId: number,
+  updates: ParameterValueUpdateItem[]
+): Promise<boolean> {
+  if (updates.length === 0) return true
+  const supabase = createAdminClient()
+
+  const { data: setRow, error: setErr } = await supabase
+    .from(TABLES.parameter_sets)
+    .select('id, status')
+    .eq('id', setId)
+    .maybeSingle()
+
+  if (setErr) throw new Error(`[updateParameterValues:set] ${setErr.message}`)
+  if (!setRow) throw new Error(`파라미터 세트(#${setId})를 찾을 수 없습니다.`)
+  if (setRow.status !== 'draft' && setRow.status !== 'proposed') {
+    throw new Error(
+      `상태가 '${setRow.status}'인 세트는 직접 수정할 수 없습니다. 새 제안/초안을 만들어 수정한 뒤 승인하세요.`
+    )
+  }
+
+  const nowIso = new Date().toISOString()
+  for (const item of updates) {
+    const { data: existing } = await supabase
+      .from(TABLES.parameter_values)
+      .select('id, auto_proposed_json, source_type')
+      .eq('set_id', setId)
+      .eq('param_group', item.param_group)
+      .eq('param_key', item.param_key)
+      .eq('asset_scope', item.asset_scope)
+      .maybeSingle()
+
+    const nextSourceType: ParameterSourceType =
+      item.source_type || (existing?.auto_proposed_json !== null ? 'manual' : 'manual')
+
+    if (existing) {
+      const { error: updErr } = await supabase
+        .from(TABLES.parameter_values)
+        .update({
+          value_json: item.value_json,
+          source_type: nextSourceType,
+          ...(item.calc_rule !== undefined ? { calc_rule: item.calc_rule } : {}),
+          ...(item.data_window !== undefined ? { data_window: item.data_window } : {}),
+          ...(item.source_ref !== undefined ? { source_ref: item.source_ref } : {}),
+          updated_at: nowIso,
+        })
+        .eq('id', existing.id)
+      if (updErr) throw new Error(`[updateParameterValues:update] ${updErr.message}`)
+    } else {
+      const { error: insErr } = await supabase.from(TABLES.parameter_values).insert({
+        set_id: setId,
+        param_group: item.param_group,
+        param_key: item.param_key,
+        asset_scope: item.asset_scope,
+        value_json: item.value_json,
+        auto_proposed_json: null,
+        source_type: nextSourceType,
+        calc_rule: item.calc_rule ?? '수기 추가',
+        data_window: item.data_window ?? '현행',
+        source_ref: item.source_ref ?? '사용자 수기 입력',
+        updated_at: nowIso,
+      })
+      if (insErr) throw new Error(`[updateParameterValues:insert] ${insErr.message}`)
+    }
+  }
+
+  await supabase
+    .from(TABLES.parameter_sets)
+    .update({ updated_at: nowIso })
+    .eq('id', setId)
+
+  return true
+}
+
+export async function approveParameterSet(setId: number): Promise<boolean> {
+  const supabase = createAdminClient()
+  const [detail, almConfig] = await Promise.all([getParameterSetDetail(setId), getAlmConfig()])
+  if (!detail) throw new Error(`승인할 파라미터 세트(#${setId})를 찾을 수 없습니다.`)
+  if (detail.set.status !== 'proposed' && detail.set.status !== 'draft') {
+    throw new Error(`이미 '${detail.set.status}' 상태인 세트입니다.`)
+  }
+
+  // Strict validation before activation
+  const bundle = hydrateParameterBundle(detail.set, detail.values, almConfig)
+  const nowIso = new Date().toISOString()
+
+  // Demote current active -> archived
+  const { error: archiveErr } = await supabase
+    .from(TABLES.parameter_sets)
+    .update({ status: 'archived', updated_at: nowIso })
+    .eq('status', 'active')
+
+  if (archiveErr) throw new Error(`[approveParameterSet:archive] ${archiveErr.message}`)
+
+  // Promote target -> active
+  const { error: promoErr } = await supabase
+    .from(TABLES.parameter_sets)
+    .update({ status: 'active', approved_at: nowIso, updated_at: nowIso })
+    .eq('id', setId)
+
+  if (promoErr) throw new Error(`[approveParameterSet:promote] ${promoErr.message}`)
+
+  // If Ref weights differ from current REF policy, record new REF policy linked to this set
+  const { data: curRef } = await supabase
+    .from(TABLES.allocation_policies)
+    .select('*')
+    .eq('policy_type', 'REF')
+    .eq('is_current', true)
+    .maybeSingle()
+
+  const curWeights = (curRef?.weights_9 || {}) as Record<string, number>
+  const refChanged = Object.entries(bundle.refWeights).some(
+    ([k, v]) => Math.abs((Number(curWeights[k]) || 0) - v) > 0.01
+  )
+
+  if (!curRef || refChanged) {
+    if (curRef) {
+      await supabase
+        .from(TABLES.allocation_policies)
+        .update({ is_current: false, updated_at: nowIso })
+        .eq('id', curRef.id)
+    }
+
+    const eqPct = Math.round(bundle.refPolicy.equityTotalPct)
+    const bondPct = 100 - eqPct
+    await supabase.from(TABLES.allocation_policies).insert({
+      effective_date: detail.set.as_of_date || nowIso.slice(0, 10),
+      policy_type: 'REF',
+      weights_9: bundle.refWeights,
+      corridor_rule: bundle.corridorRule,
+      ltcma_inputs: null,
+      taa_scorecard: null,
+      equity_eq_beta_pct: computeEquityEqBeta(bundle.refWeights, bundle.betaEqMap),
+      parameter_set_id: setId,
+      rationale: `1층 TPA 레퍼런스 (${eqPct}:${bondPct} · 글라이드패스/ACWI 분할 반영 — ${detail.set.version_label})`,
+      is_current: true,
+      created_at: nowIso,
+      updated_at: nowIso,
+    })
+  }
+
+  return true
+}
+
+export async function deleteProposedParameterSet(setId: number): Promise<boolean> {
+  const supabase = createAdminClient()
+  const { data: row, error: getErr } = await supabase
+    .from(TABLES.parameter_sets)
+    .select('id, status')
+    .eq('id', setId)
+    .maybeSingle()
+
+  if (getErr) throw new Error(`[deleteProposedParameterSet:get] ${getErr.message}`)
+  if (!row) return true
+  if (row.status === 'active' || row.status === 'archived') {
+    throw new Error('active 또는 archived 세트는 삭제할 수 없습니다.')
+  }
+
+  const { error: delErr } = await supabase
+    .from(TABLES.parameter_sets)
+    .delete()
+    .eq('id', setId)
+  if (delErr) throw new Error(`[deleteProposedParameterSet:del] ${delErr.message}`)
   return true
 }
 

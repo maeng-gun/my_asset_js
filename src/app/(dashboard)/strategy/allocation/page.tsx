@@ -11,6 +11,9 @@ import {
   getAllocationPolicies,
   saveAllocationPolicies,
   getAssetStrategyTags,
+  getActiveParameterBundle,
+  getParameterSets,
+  getParameterSetDetail,
 } from '@/lib/actions/db'
 import { toast } from 'sonner'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
@@ -25,7 +28,6 @@ import {
   LtcmaModelInputs,
   MAJOR_9_ASSETS,
   MAJOR_9_KEYS,
-  NON_PENSION_MORTGAGE_ACCOUNTS,
   TaaScorecard4Axis,
   Weights9,
   createZeroWeights9,
@@ -33,26 +35,26 @@ import {
   sumWeights9,
 } from '@/lib/engine/alm-tpa-types'
 import {
-  DEFAULT_CORRIDOR_RULE,
-  DEFAULT_LTCMA_INPUTS,
-  DEFAULT_REF_WEIGHTS_9,
-  DEFAULT_SAA_WEIGHTS_9,
-  DEFAULT_TAA_SCORECARD_26Q4,
-  DEFAULT_TAA_WEIGHTS_9,
-} from '@/lib/engine/saa-taa-optimizer'
+  AllocationParameterBundle,
+  ParameterSetRow,
+  ParameterValueRow,
+} from '@/lib/engine/parameter-types'
 import { solveAccountLocation } from '@/lib/engine/location-solver'
+import { Card, CardBody } from '@/components/ui/card'
+import { ParameterManagerTab } from './_components/ParameterManagerTab'
 import { AlmTpaBanner } from './_components/AlmTpaBanner'
 import { SaaDesignerTab } from './_components/SaaDesignerTab'
 import { TaaScorecardTab } from './_components/TaaScorecardTab'
 import { AccountMatrixTab } from './_components/AccountMatrixTab'
 import { ExecutionSummaryTab } from './_components/ExecutionSummaryTab'
-import { CheckCircle2, Compass, Grid, Sliders } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Compass, Database, Grid, Sliders } from 'lucide-react'
 
 const TABS: TabItem[] = [
-  { id: 'saa', label: '1. TPA · 장기 SAA 설계', icon: Compass },
-  { id: 'taa', label: '2. 4축 TAA 스코어카드 & 확정', icon: Sliders },
-  { id: 'matrix', label: '3. 11계좌 절세 자동배정 매트릭스', icon: Grid },
-  { id: 'execution', label: '4. 허브 이체 & 매매 실행 요약', icon: CheckCircle2 },
+  { id: 'parameters', label: '0. 파라미터', icon: Database },
+  { id: 'saa', label: '1. TPA·SAA', icon: Compass },
+  { id: 'taa', label: '2. TAA 확정', icon: Sliders },
+  { id: 'matrix', label: '3. 계좌 배정', icon: Grid },
+  { id: 'execution', label: '4. 실행 요약', icon: CheckCircle2 },
 ]
 
 const LOCAL_STORAGE_KEY_OVERRIDES = 'myasset_rebalancing_matrix_overrides_v1'
@@ -113,6 +115,7 @@ export default function AllocationStrategyPage() {
   const queryClient = useQueryClient()
   const [activeTab, setActiveTab] = useState('taa')
   const [unitMode, setUnitMode] = useState<'won' | 'man'>('man')
+  const [selectedSetId, setSelectedSetId] = useState<number | null>(null)
 
   // 1. Queries
   const { data: summary } = useQuery({
@@ -145,6 +148,42 @@ export default function AllocationStrategyPage() {
     queryFn: async () => (await getAssetStrategyTags()) as AssetStrategyTagRow[],
   })
 
+  const { data: activeBundle = null, isLoading: isActiveBundleLoading } = useQuery({
+    queryKey: ['active-parameter-bundle'],
+    queryFn: async () => (await getActiveParameterBundle()) as AllocationParameterBundle | null,
+  })
+
+  const { data: parameterSets = [] } = useQuery({
+    queryKey: ['parameter-sets'],
+    queryFn: async () => (await getParameterSets()) as ParameterSetRow[],
+  })
+
+  const effectiveSelectedSetId = useMemo(
+    () => selectedSetId ?? activeBundle?.set.id ?? parameterSets[0]?.id ?? null,
+    [selectedSetId, activeBundle, parameterSets]
+  )
+
+  const { data: selectedDetail = null } = useQuery({
+    queryKey: ['parameter-set-detail', effectiveSelectedSetId],
+    queryFn: async () =>
+      effectiveSelectedSetId !== null
+        ? ((await getParameterSetDetail(effectiveSelectedSetId)) as {
+            set: ParameterSetRow
+            values: ParameterValueRow[]
+          } | null)
+        : null,
+    enabled: effectiveSelectedSetId !== null,
+  })
+
+  const invalidateParameters = useCallback(async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['active-parameter-bundle'] }),
+      queryClient.invalidateQueries({ queryKey: ['parameter-sets'] }),
+      queryClient.invalidateQueries({ queryKey: ['parameter-set-detail'] }),
+      queryClient.invalidateQueries({ queryKey: ['allocation-policies'] }),
+    ])
+  }, [queryClient])
+
   // 2. Derived portfolio amounts
   const accountAllo = useMemo(
     () => ((summary?.account_allocation || []) as unknown) as AccountAllocationLike[],
@@ -163,7 +202,7 @@ export default function AllocationStrategyPage() {
   const { currentAmounts, currentWeights, nonPensionDebtBufferKrw } = useMemo(() => {
     const amounts = createZeroWeights9()
     let debtBuffer = 0
-    const nonPensionSet = new Set<string>(NON_PENSION_MORTGAGE_ACCOUNTS)
+    const nonPensionSet = new Set<string>(activeBundle?.nonPensionMortgageAccounts ?? [])
 
     for (const major of MAJOR_9_ASSETS) {
       let amt = 0
@@ -191,7 +230,7 @@ export default function AllocationStrategyPage() {
       weights[k] = currentTotalEval > 0 ? Number(((amounts[k] / currentTotalEval) * 100).toFixed(2)) : 0
     }
     return { currentAmounts: amounts, currentWeights: weights, nonPensionDebtBufferKrw: debtBuffer }
-  }, [accountAllo, currentTotalEval])
+  }, [accountAllo, currentTotalEval, activeBundle])
 
   const satelliteSummary = useMemo(() => {
     const tagMap = new Map<string, AssetStrategyTagRow>()
@@ -254,18 +293,33 @@ export default function AllocationStrategyPage() {
   const targetTotalEval = currentTotalEval + expectedInflow
 
   const dbPolicyDefaults = useMemo(() => {
+    if (!activeBundle) return null
     const curRef = allocationPolicies.find((p) => p.policy_type === 'REF' && p.is_current)
     const curSaa = allocationPolicies.find((p) => p.policy_type === 'SAA' && p.is_current)
     const curTaa = allocationPolicies.find((p) => p.policy_type === 'TAA' && p.is_current)
-    return {
-      refWeights: curRef?.weights_9 ? normalizeWeights9(curRef.weights_9) : DEFAULT_REF_WEIGHTS_9,
-      saaWeights: curSaa?.weights_9 ? normalizeWeights9(curSaa.weights_9) : DEFAULT_SAA_WEIGHTS_9,
-      taaWeights: curTaa?.weights_9 ? normalizeWeights9(curTaa.weights_9) : DEFAULT_TAA_WEIGHTS_9,
-      ltcmaInputs: curSaa?.ltcma_inputs || DEFAULT_LTCMA_INPUTS,
-      scorecard: curTaa?.taa_scorecard || DEFAULT_TAA_SCORECARD_26Q4,
-      corridorRule: curSaa?.corridor_rule || DEFAULT_CORRIDOR_RULE,
+    const fallbackRef = activeBundle.refWeights
+    const resolvedSaa = curSaa?.weights_9 ? normalizeWeights9(curSaa.weights_9) : fallbackRef
+    const autoScore = activeBundle.taaRules.latestAutoScorecard
+    const defaultScorecard: TaaScorecard4Axis = {
+      regimeLabel: `${activeBundle.set.version_label} 기본 스코어카드`,
+      cycle: autoScore.cycle ?? 0,
+      inflationRates: autoScore.inflationRates ?? 0,
+      valuationFx: autoScore.valuationFx ?? 0,
+      policyEvent: autoScore.policyEvent ?? 0,
+      notes: '',
     }
-  }, [allocationPolicies])
+
+    return {
+      refWeights: curRef?.weights_9 ? normalizeWeights9(curRef.weights_9) : fallbackRef,
+      saaWeights: resolvedSaa,
+      taaWeights: curTaa?.weights_9 ? normalizeWeights9(curTaa.weights_9) : resolvedSaa,
+      ltcmaInputs: curSaa?.ltcma_inputs || activeBundle.ltcma,
+      scorecard: curTaa?.taa_scorecard || defaultScorecard,
+      corridorRule: curSaa?.corridor_rule || activeBundle.corridorRule,
+      saaParamSetId: curSaa?.parameter_set_id ?? null,
+      taaParamSetId: curTaa?.parameter_set_id ?? null,
+    }
+  }, [allocationPolicies, activeBundle])
 
   const [saaDraft, setSaaDraft] = useState<Weights9 | null>(null)
   const [taaDraft, setTaaDraft] = useState<Weights9 | null>(null)
@@ -273,31 +327,49 @@ export default function AllocationStrategyPage() {
   const [scorecardDraft, setScorecardDraft] = useState<TaaScorecard4Axis | null>(null)
   const [isSaving, setIsSaving] = useState(false)
 
-  const refWeights = dbPolicyDefaults.refWeights
-  const corridorRule: CorridorRule = dbPolicyDefaults.corridorRule
-  const saaWeights = saaDraft ?? dbPolicyDefaults.saaWeights
-  const taaWeights = taaDraft ?? dbPolicyDefaults.taaWeights
-  const ltcmaInputs = ltcmaDraft ?? dbPolicyDefaults.ltcmaInputs
-  const scorecard = scorecardDraft ?? dbPolicyDefaults.scorecard
+  const refWeights = dbPolicyDefaults?.refWeights ?? createZeroWeights9()
+  const corridorRule: CorridorRule =
+    dbPolicyDefaults?.corridorRule ?? { max_abs_pct: 0, min_abs_pct: 0, relative_ratio: 0 }
+  const saaWeights = saaDraft ?? dbPolicyDefaults?.saaWeights ?? createZeroWeights9()
+  const taaWeights = taaDraft ?? dbPolicyDefaults?.taaWeights ?? createZeroWeights9()
+  const ltcmaInputs = ltcmaDraft ?? dbPolicyDefaults?.ltcmaInputs ?? activeBundle?.ltcma ?? null
+  const scorecard: TaaScorecard4Axis =
+    scorecardDraft ??
+    dbPolicyDefaults?.scorecard ?? {
+      regimeLabel: '',
+      cycle: 0,
+      inflationRates: 0,
+      valuationFx: 0,
+      policyEvent: 0,
+    }
+
+  const hasParamVersionMismatch = Boolean(
+    activeBundle &&
+      dbPolicyDefaults &&
+      ((dbPolicyDefaults.saaParamSetId !== null &&
+        dbPolicyDefaults.saaParamSetId !== activeBundle.set.id) ||
+        (dbPolicyDefaults.taaParamSetId !== null &&
+          dbPolicyDefaults.taaParamSetId !== activeBundle.set.id))
+  )
 
   const setSaaWeights = useCallback(
     (next: Weights9 | ((prev: Weights9) => Weights9)) => {
       setSaaDraft((prev) => {
-        const base = prev ?? dbPolicyDefaults.saaWeights
+        const base = prev ?? dbPolicyDefaults?.saaWeights ?? createZeroWeights9()
         return typeof next === 'function' ? next(base) : next
       })
     },
-    [dbPolicyDefaults.saaWeights]
+    [dbPolicyDefaults]
   )
 
   const setTaaWeights = useCallback(
     (next: Weights9 | ((prev: Weights9) => Weights9)) => {
       setTaaDraft((prev) => {
-        const base = prev ?? dbPolicyDefaults.taaWeights
+        const base = prev ?? dbPolicyDefaults?.taaWeights ?? createZeroWeights9()
         return typeof next === 'function' ? next(base) : next
       })
     },
-    [dbPolicyDefaults.taaWeights]
+    [dbPolicyDefaults]
   )
 
   const setLtcmaInputs = useCallback((next: LtcmaModelInputs) => {
@@ -307,11 +379,19 @@ export default function AllocationStrategyPage() {
   const setScorecard = useCallback(
     (next: TaaScorecard4Axis | ((prev: TaaScorecard4Axis) => TaaScorecard4Axis)) => {
       setScorecardDraft((prev) => {
-        const base = prev ?? dbPolicyDefaults.scorecard
+        const base =
+          prev ??
+          dbPolicyDefaults?.scorecard ?? {
+            regimeLabel: '',
+            cycle: 0,
+            inflationRates: 0,
+            valuationFx: 0,
+            policyEvent: 0,
+          }
         return typeof next === 'function' ? next(base) : next
       })
     },
-    [dbPolicyDefaults.scorecard]
+    [dbPolicyDefaults]
   )
 
   const mortgageFloorKrw = useMemo(() => {
@@ -326,6 +406,10 @@ export default function AllocationStrategyPage() {
   )
 
   const handleSavePolicies = async () => {
+    if (!activeBundle || !dbPolicyDefaults) {
+      toast.error('활성화된 모델 파라미터 세트가 없어 저장할 수 없습니다.')
+      return
+    }
     const saaSum = sumWeights9(saaWeights)
     const taaSum = sumWeights9(taaWeights)
     if (Math.abs(saaSum - 100) > 0.05 || Math.abs(taaSum - 100) > 0.05) {
@@ -346,8 +430,10 @@ export default function AllocationStrategyPage() {
         saaWeights,
         taaWeights,
         corridorRule,
-        ltcmaInputs,
+        ltcmaInputs: ltcmaInputs ?? activeBundle.ltcma,
         taaScorecard: scorecard,
+        parameterSetId: activeBundle.set.id,
+        betaEqMap: activeBundle.betaEqMap,
       })
       toast.success('9대 정책 및 allo_table이 성공적으로 동기화 저장되었습니다!', {
         id: toastId,
@@ -393,6 +479,10 @@ export default function AllocationStrategyPage() {
   }
 
   const handleRunAutoSolve = () => {
+    if (!activeBundle) {
+      toast.error('활성화된 모델 파라미터 세트가 없습니다. [0. 파라미터]를 확인하세요.')
+      return
+    }
     const target9 = matrixStrategy === 'TAA' ? taaWeights : saaWeights
     const result = solveAccountLocation({
       accountAllocation: accountAllo,
@@ -402,6 +492,7 @@ export default function AllocationStrategyPage() {
       mode: solverMode,
       mortgageFloorKrw,
       strategyTags,
+      params: activeBundle,
     })
 
     writeOverridesStorage(result.matrixOverrides)
@@ -428,20 +519,41 @@ export default function AllocationStrategyPage() {
   return (
     <div className="space-y-6">
       {/* 상단 ALM · TPA 통합 거버넌스 배너 */}
-      <AlmTpaBanner
-        currentTotalEval={currentTotalEval}
-        almConfig={almConfig}
-        currentWeights={currentWeights}
-        saaWeights={saaWeights}
-        taaWeights={taaWeights}
-        nonPensionDebtBufferKrw={nonPensionDebtBufferKrw}
-        satelliteSummary={satelliteSummary}
-        unitMode={unitMode}
-      />
+      {activeBundle && (
+        <AlmTpaBanner
+          currentTotalEval={currentTotalEval}
+          almConfig={almConfig}
+          currentWeights={currentWeights}
+          saaWeights={saaWeights}
+          taaWeights={taaWeights}
+          nonPensionDebtBufferKrw={nonPensionDebtBufferKrw}
+          satelliteSummary={satelliteSummary}
+          unitMode={unitMode}
+          activeParams={activeBundle}
+        />
+      )}
 
-      {/* 글로벌 4-탭 네비게이션 & 단위 토글 */}
+      {/* 신규 Active 파라미터 반영 안내 배너 */}
+      {hasParamVersionMismatch && activeBundle && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-xs text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              새 파라미터 세트(<strong>{activeBundle.set.version_label}</strong>, #{activeBundle.set.id})가 활성화되었습니다. 기존 저장 정책(#{dbPolicyDefaults?.saaParamSetId ?? dbPolicyDefaults?.taaParamSetId})은 보존되며, 재최적화 후 [정책 DB 저장] 시 신규 버전이 적용됩니다.
+            </span>
+          </div>
+          <button
+            onClick={() => setActiveTab('saa')}
+            className="px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
+          >
+            SAA 탭에서 재검토
+          </button>
+        </div>
+      )}
+
+      {/* 글로벌 5-탭 네비게이션 & 단위 토글 */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900/90 p-3 sm:p-4 rounded-2xl border border-slate-800 shadow-md">
-        <Tabs tabs={TABS} activeTab={activeTab} onChange={setActiveTab} />
+        <Tabs tabs={TABS} activeTab={activeTab} onChange={setActiveTab} wrap />
 
         <div className="flex items-center gap-3 shrink-0 self-end sm:self-auto">
           {Object.keys(matrixOverrides).length > 0 && (
@@ -476,8 +588,42 @@ export default function AllocationStrategyPage() {
         </div>
       </div>
 
+      {/* 탭 0: 모델 파라미터 관리 */}
+      {activeTab === 'parameters' && (
+        <ParameterManagerTab
+          parameterSets={parameterSets}
+          selectedSetId={effectiveSelectedSetId}
+          setSelectedSetId={setSelectedSetId}
+          selectedDetail={selectedDetail}
+          activeBundle={activeBundle}
+          onInvalidateParameters={invalidateParameters}
+        />
+      )}
+
+      {/* Active 파라미터 부재 가드 (Zero Silent Fallback) */}
+      {activeTab !== 'parameters' && !isActiveBundleLoading && (!activeBundle || !dbPolicyDefaults) && (
+        <Card className="border-rose-500/40 bg-rose-950/20">
+          <CardBody className="p-6 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-sm font-bold text-rose-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4" /> 활성화된 모델 파라미터 세트(active)가 없습니다.
+              </div>
+              <p className="text-xs text-slate-300">
+                모든 금융 변수와 정책 파라미터는 DB에서 동적으로 로드되며 하드코딩 폴백을 사용하지 않습니다. [0. 파라미터]에서 세트를 승인해 주세요.
+              </p>
+            </div>
+            <button
+              onClick={() => setActiveTab('parameters')}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+            >
+              0. 파라미터로 이동
+            </button>
+          </CardBody>
+        </Card>
+      )}
+
       {/* 탭 1: TPA · 장기 SAA 설계 */}
-      {activeTab === 'saa' && (
+      {activeTab === 'saa' && activeBundle && dbPolicyDefaults && ltcmaInputs && (
         <SaaDesignerTab
           currentTotalEval={currentTotalEval}
           currentAmounts={currentAmounts}
@@ -500,11 +646,13 @@ export default function AllocationStrategyPage() {
           unitMode={unitMode}
           onSavePolicies={handleSavePolicies}
           isSaving={isSaving}
+          activeParams={activeBundle}
+          onGoToParameters={() => setActiveTab('parameters')}
         />
       )}
 
       {/* 탭 2: 4축 TAA 스코어카드 & 목표 확정 */}
-      {activeTab === 'taa' && (
+      {activeTab === 'taa' && activeBundle && dbPolicyDefaults && ltcmaInputs && (
         <TaaScorecardTab
           currentTotalEval={currentTotalEval}
           expectedInflow={expectedInflow}
@@ -531,11 +679,12 @@ export default function AllocationStrategyPage() {
             toast.success('DB에 저장된 현행 정책 비중으로 복원했습니다.')
           }}
           isSaving={isSaving}
+          activeParams={activeBundle}
         />
       )}
 
       {/* 탭 3: 11계좌 절세 자동배정 매트릭스 */}
-      {activeTab === 'matrix' && (
+      {activeTab === 'matrix' && activeBundle && (
         <AccountMatrixTab
           accountAllo={accountAllo}
           currentTotalEval={currentTotalEval}
@@ -557,11 +706,12 @@ export default function AllocationStrategyPage() {
           onGoExecution={() => setActiveTab('execution')}
           maturityFloorKrw={mortgageFloorKrw}
           unitMode={unitMode}
+          activeParams={activeBundle}
         />
       )}
 
       {/* 탭 4: 허브 이체 & 매매 실행 요약 */}
-      {activeTab === 'execution' && (
+      {activeTab === 'execution' && activeBundle && (
         <ExecutionSummaryTab
           accountAllo={accountAllo}
           holdings={holdings}
@@ -571,6 +721,7 @@ export default function AllocationStrategyPage() {
           lastSolverResult={lastSolverResult}
           onBackToMatrix={() => setActiveTab('matrix')}
           unitMode={unitMode}
+          activeParams={activeBundle}
         />
       )}
     </div>

@@ -1,6 +1,3 @@
-import YahooFinance from 'yahoo-finance2'
-const yahooFinance = new YahooFinance()
-
 import { format, subYears } from 'date-fns'
 import {
   calculateReturns,
@@ -18,12 +15,8 @@ import {
   createZeroWeights9,
   normalizeWeights9,
 } from './alm-tpa-types'
-import {
-  DEFAULT_REF_WEIGHTS_9,
-  DEFAULT_SAA_WEIGHTS_9,
-  DEFAULT_TAA_WEIGHTS_9,
-} from './saa-taa-optimizer'
-import { MAJOR_9_BM_TICKERS } from './attribution-engine'
+import { AllocationParameterBundle } from './parameter-types'
+import { DatePricePoint, fetchKrwPriceSeries, stitchKrwSeries } from './fx-benchmark'
 
 export interface AlloTableLikeRow {
   행번호?: number
@@ -56,18 +49,26 @@ export function selectLatestAlloRow(
   return undefined
 }
 
-export function allo6RowToWeights9(row?: AlloTableLikeRow): Weights9 {
-  if (!row) return { ...DEFAULT_SAA_WEIGHTS_9 }
+export function allo6RowToWeights9(row: AlloTableLikeRow, referenceWeights?: Weights9): Weights9 {
   const out = createZeroWeights9()
   out.선진국주식 = Number(row.해외주식) || 0
-  // Legacy 6-col '국내주식' combined 국내+신흥국; approximate 85/15 split if converting legacy row
+
+  const domRef = Number(referenceWeights?.국내주식 ?? 0)
+  const emRef = Number(referenceWeights?.신흥국주식 ?? 0)
+  const eqPairSum = domRef + emRef
+  const emShare = eqPairSum > 0 ? emRef / eqPairSum : Number(referenceWeights ? 0 : 0.5)
   const domAndEm = Number(row.국내주식) || 0
-  out.국내주식 = Number((domAndEm * 0.85).toFixed(2))
-  out.신흥국주식 = Number((domAndEm * 0.15).toFixed(2))
-  // Legacy 6-col '실물자산' combined 귀금속+원자재
+  out.국내주식 = Number((domAndEm * (1 - emShare)).toFixed(2))
+  out.신흥국주식 = Number((domAndEm * emShare).toFixed(2))
+
+  const goldRef = Number(referenceWeights?.귀금속 ?? 0)
+  const comRef = Number(referenceWeights?.원자재 ?? 0)
+  const realPairSum = goldRef + comRef
+  const goldShare = realPairSum > 0 ? goldRef / realPairSum : 0.5
   const real = Number(row.실물자산) || 0
-  out.귀금속 = Number((real * 0.7).toFixed(2))
-  out.원자재 = Number((real * 0.3).toFixed(2))
+  out.귀금속 = Number((real * goldShare).toFixed(2))
+  out.원자재 = Number((real * (1 - goldShare)).toFixed(2))
+
   out.인컴자산 = Number(row.인컴자산) || 0
   out.만기보유채권 = Number(row.만기보유채권) || 0
   out.시장형채권 = Number(row.시장형채권) || 0
@@ -86,7 +87,8 @@ export function allo6RowToWeights9(row?: AlloTableLikeRow): Weights9 {
 
 export async function runAllocationBacktest(
   alloRows: AlloTableLikeRow[],
-  policies: AllocationPolicyRow[] = []
+  policies: AllocationPolicyRow[] = [],
+  params: AllocationParameterBundle
 ) {
   const refPol = policies.find((p) => p.policy_type === 'REF' && p.is_current)
   const saaPol = policies.find((p) => p.policy_type === 'SAA' && p.is_current)
@@ -97,43 +99,42 @@ export async function runAllocationBacktest(
 
   const refWeights: Weights9 = refPol?.weights_9
     ? normalizeWeights9(refPol.weights_9)
-    : DEFAULT_REF_WEIGHTS_9
+    : params.refWeights
   const saaWeights: Weights9 = saaPol?.weights_9
     ? normalizeWeights9(saaPol.weights_9)
     : latestSaaRow
-    ? allo6RowToWeights9(latestSaaRow)
-    : DEFAULT_SAA_WEIGHTS_9
+    ? allo6RowToWeights9(latestSaaRow, refWeights)
+    : refWeights
   const taaWeights: Weights9 = taaPol?.weights_9
     ? normalizeWeights9(taaPol.weights_9)
     : latestTaaRow
-    ? allo6RowToWeights9(latestTaaRow)
-    : DEFAULT_TAA_WEIGHTS_9
+    ? allo6RowToWeights9(latestTaaRow, saaWeights)
+    : saaWeights
 
   const today = new Date()
-  const startDate = format(subYears(today, 5), 'yyyy-MM-dd')
+  const startDate = format(subYears(today, params.estimationRules.windowYears), 'yyyy-MM-dd')
   const endDate = format(today, 'yyyy-MM-dd')
 
-  const queryOptions = {
-    period1: startDate,
-    period2: endDate,
-    interval: '1d' as const,
-  }
-
   const tickerEntries = MAJOR_9_KEYS.filter((k) => k !== '현금성자산')
+  const fxCache = new Map<string, DatePricePoint[]>()
   const fetched = await Promise.all(
     tickerEntries.map(async (k) => {
-      const sym = MAJOR_9_BM_TICKERS[k]
-      const rows = await (
-        yahooFinance.historical(sym, queryOptions) as Promise<
-          Array<{ date?: Date; adjClose?: number; close?: number }>
-        >
-      ).catch(() => [])
+      const bmCfg = params.benchmarks[k]
+      const [primaryRes, proxyRes] = await Promise.all([
+        fetchKrwPriceSeries(bmCfg.primaryTicker, bmCfg.primaryCurrency, startDate, endDate, fxCache),
+        bmCfg.proxyTicker && bmCfg.proxyTicker !== bmCfg.primaryTicker
+          ? fetchKrwPriceSeries(bmCfg.proxyTicker, bmCfg.proxyCurrency, startDate, endDate, fxCache)
+          : Promise.resolve({ ticker: '', currency: 'KRW' as const, points: [] as DatePricePoint[] }),
+      ])
+      const { points } = stitchKrwSeries(
+        primaryRes.points,
+        proxyRes.points,
+        startDate,
+        params.estimationRules.minPrimaryCoverageRatio
+      )
       const map = new Map<string, number>()
-      for (const r of rows) {
-        const px = r.adjClose ?? r.close
-        if (r.date && px && px > 0) {
-          map.set(format(r.date, 'yyyy-MM-dd'), px)
-        }
+      for (const pt of points) {
+        if (pt.px > 0) map.set(pt.date, pt.px)
       }
       return [k, map] as const
     })
@@ -170,7 +171,6 @@ export async function runAllocationBacktest(
       } else if (lastPx > 0) {
         prices.push(lastPx)
       } else {
-        // Pre-listing fallback proxy: use 시장형채권->만기보유채권, else 국내주식/선진국주식
         const fallbackMap =
           k === '시장형채권'
             ? priceMaps.get('만기보유채권')
@@ -184,7 +184,7 @@ export async function runAllocationBacktest(
     dailyReturnsByAsset[k] = calculateReturns(prices)
   }
 
-  const cashDailyRet = 0.0265 / 252
+  const cashDailyRet = params.rates.riskFreeRatePct / 100 / 252
   dailyReturnsByAsset.현금성자산 = Array.from(
     { length: dailyReturnsByAsset.국내주식.length },
     () => cashDailyRet
@@ -217,8 +217,9 @@ export async function runAllocationBacktest(
     }
   }
 
+  const refEqPct = Math.round(params.refPolicy.equityTotalPct)
   return [
-    generateStrategyStats(refWeights, '1층 Ref (75:25 레퍼런스)'),
+    generateStrategyStats(refWeights, `1층 Ref (${refEqPct}:${100 - refEqPct} 레퍼런스)`),
     generateStrategyStats(saaWeights, '2층-A SAA (장기 전략적 배분)'),
     generateStrategyStats(taaWeights, '2층-B TAA (현행 전술적 배분)'),
   ]

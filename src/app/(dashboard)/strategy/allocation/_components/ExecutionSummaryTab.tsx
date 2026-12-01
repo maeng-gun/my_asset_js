@@ -3,7 +3,6 @@
 import { useMemo } from 'react'
 import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import {
-  ACCOUNT_IPS_RULES,
   AccountAllocationLike,
   AccountLocationResult,
   AssetStrategyTagRow,
@@ -12,6 +11,7 @@ import {
   Major9Key,
   TransferInstruction,
 } from '@/lib/engine/alm-tpa-types'
+import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { formatKRW, formatPercent } from '@/lib/utils'
 import { AlertTriangle, ArrowRight, CheckCircle2, Grid, Landmark } from 'lucide-react'
@@ -25,6 +25,7 @@ interface ExecutionSummaryTabProps {
   lastSolverResult: AccountLocationResult | null
   onBackToMatrix: () => void
   unitMode: 'won' | 'man'
+  activeParams: AllocationParameterBundle
 }
 
 export function ExecutionSummaryTab({
@@ -36,6 +37,7 @@ export function ExecutionSummaryTab({
   lastSolverResult,
   onBackToMatrix,
   unitMode,
+  activeParams,
 }: ExecutionSummaryTabProps) {
   const fmtMoney = (val: number | null | undefined, withUnit = false): string => {
     if (val === null || val === undefined || isNaN(val)) return '0'
@@ -168,27 +170,30 @@ export function ExecutionSummaryTab({
     if (lastSolverResult?.transferPlan && lastSolverResult.transferPlan.length > 0) {
       return lastSolverResult.transferPlan
     }
+    const { accountIpsRules, solver } = activeParams
+    const hubAcct =
+      Object.values(accountIpsRules).find((r) => r.isHub)?.account ?? '한투'
     const transfers: TransferInstruction[] = []
     for (const acct of executionAccounts) {
-      if (acct.account === '한투' || Math.abs(acct.netDelta) < 10_000) continue
+      if (acct.account === hubAcct || Math.abs(acct.netDelta) < solver.minRebalanceUnitKrw) continue
       if (acct.netDelta > 0) {
         transfers.push({
-          fromAccount: '한투',
+          fromAccount: hubAcct,
           toAccount: acct.account,
           amountKrw: Math.round(acct.netDelta),
-          reason: ACCOUNT_IPS_RULES[acct.account]?.role || '목표 배분 재원 이체',
+          reason: accountIpsRules[acct.account]?.role || '목표 배분 재원 이체',
         })
       } else {
         transfers.push({
           fromAccount: acct.account,
-          toAccount: '한투',
+          toAccount: hubAcct,
           amountKrw: Math.round(-acct.netDelta),
           reason: '초과 자산 매도 대금 중앙 허브 회수',
         })
       }
     }
     return transfers
-  }, [executionAccounts, lastSolverResult])
+  }, [executionAccounts, lastSolverResult, activeParams])
 
   const totalSell = executionAccounts.reduce(
     (acc, a) =>

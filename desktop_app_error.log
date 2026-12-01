@@ -1,8 +1,12 @@
 Traceback (most recent call last):
-  File "desktop_tray_app.py", line 476, in <module>
+  File "desktop_tray_app.py", line 498, in <module>
     app.run()
-  File "desktop_tray_app.py", line 343, in run
+    ~~~~~~~^^
+  File "desktop_tray_app.py", line 364, in run
     self.start_node_server()
-  File "desktop_tray_app.py", line 221, in start_node_server
-    raise RuntimeError("Next.js 서버가 제한 시간 내에 응답하지 않습니다.")
-RuntimeError: Next.js 서버가 제한 시간 내에 응답하지 않습니다.
+    ~~~~~~~~~~~~~~~~~~~~~~^^
+  File "desktop_tray_app.py", line 224, in start_node_server
+    subprocess.run(["npm.cmd", "run", "build"], cwd=self.app_dir, check=True)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "subprocess.py", line 578, in run
+subprocess.CalledProcessError: Command '['npm.cmd', 'run', 'build']' returned non-zero exit status 1.

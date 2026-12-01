@@ -3,14 +3,13 @@
 import { Fragment, useMemo, useState } from 'react'
 import { Card, CardBody } from '@/components/ui/card'
 import {
-  ACCOUNT_IPS_RULES,
   AccountAllocationLike,
   AccountLocationResult,
   MAJOR_9_ASSETS,
   Major9Key,
-  NON_PENSION_MORTGAGE_ACCOUNTS,
   Weights9,
 } from '@/lib/engine/alm-tpa-types'
+import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { formatKRW } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -47,6 +46,7 @@ interface AccountMatrixTabProps {
   onGoExecution: () => void
   maturityFloorKrw?: number
   unitMode: 'won' | 'man'
+  activeParams: AllocationParameterBundle
 }
 
 export function AccountMatrixTab({
@@ -70,7 +70,10 @@ export function AccountMatrixTab({
   onGoExecution,
   maturityFloorKrw = 0,
   unitMode,
+  activeParams,
 }: AccountMatrixTabProps) {
+  const accountIpsRules = activeParams.accountIpsRules
+  const nonPensionMortgageAccounts = activeParams.nonPensionMortgageAccounts
   const [matrixViewMode, setMatrixViewMode] = useState<'combined' | 'deltaOnly'>('combined')
   const [editingCell, setEditingCell] = useState<{
     rowKey: string
@@ -180,7 +183,7 @@ export function AccountMatrixTab({
             r.세부자산군 === sub.세부자산군 &&
             r.세부자산군2 === sub.세부자산군2
         )
-        for (const acct of NON_PENSION_MORTGAGE_ACCOUNTS) {
+        for (const acct of nonPensionMortgageAccounts) {
           const curVal = Number(found?.[acct] ?? 0) || 0
           const cellKey = `${rowKey}_${acct}`
           const targetVal =
@@ -190,7 +193,7 @@ export function AccountMatrixTab({
       }
     }
     return total
-  }, [accountAllo, matrixOverrides])
+  }, [accountAllo, matrixOverrides, nonPensionMortgageAccounts])
 
   const handleAutoBalanceAccountCash = (acct: string) => {
     const cashRowKey = '현금성_현금_원화'
@@ -394,16 +397,16 @@ export function AccountMatrixTab({
                 {ALLOCATION_ACCOUNTS.map((acct) => (
                   <th
                     key={acct}
-                    title={ACCOUNT_IPS_RULES[acct]?.role || acct}
+                    title={accountIpsRules[acct]?.role || acct}
                     className="py-3 px-2 text-right min-w-[85px]"
                   >
                     <div>{acct}</div>
                     <div className="text-[9px] text-slate-500 font-normal">
-                      {ACCOUNT_IPS_RULES[acct]?.isHub
+                      {accountIpsRules[acct]?.isHub
                         ? '중앙허브'
-                        : ACCOUNT_IPS_RULES[acct]?.allowNewContribution === false
+                        : accountIpsRules[acct]?.allowNewContribution === false
                         ? '폐쇄풀'
-                        : ACCOUNT_IPS_RULES[acct]?.withdrawalAllowed === false
+                        : accountIpsRules[acct]?.withdrawalAllowed === false
                         ? '인출잠금'
                         : '자유'}
                     </div>
@@ -557,7 +560,7 @@ export function AccountMatrixTab({
                             const targetVal = isOverridden ? matrixOverrides[cellKey] : curVal
                             const delta = targetVal - curVal
                             const ipsAllowed =
-                              ACCOUNT_IPS_RULES[acct]?.allowedMajor9.includes(major.key) ?? true
+                              accountIpsRules[acct]?.allowedMajor9.includes(major.key) ?? true
 
                             return (
                               <td
@@ -746,7 +749,7 @@ export function AccountMatrixTab({
               </button>
             </div>
 
-            {!ACCOUNT_IPS_RULES[editingCell.account]?.allowedMajor9.includes(
+            {!accountIpsRules[editingCell.account]?.allowedMajor9.includes(
               editingCell.majorKey
             ) && (
               <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-600/40 text-xs text-amber-300 flex items-center gap-2">

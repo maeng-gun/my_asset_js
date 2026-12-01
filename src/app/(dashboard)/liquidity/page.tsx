@@ -4,11 +4,13 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Tabs, TabItem } from '@/components/ui/tabs'
 import {
+  getActiveParameterBundle,
   getAlmCashflowSchedules,
   getAlmConfig,
   getLatestPortfolioSummary,
 } from '@/lib/actions/db'
 import { AlmCashflowScheduleRow, AlmConfigRow } from '@/lib/engine/alm-tpa-types'
+import { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
 import { CalendarClock, Landmark, TableProperties } from 'lucide-react'
 import { AlmOverviewTab } from './_components/AlmOverviewTab'
@@ -38,6 +40,11 @@ export default function LiquidityPage() {
   const { data: schedules = [] } = useQuery({
     queryKey: ['alm-cashflow-schedules'],
     queryFn: async () => (await getAlmCashflowSchedules()) as AlmCashflowScheduleRow[],
+  })
+
+  const { data: activeBundle = null } = useQuery({
+    queryKey: ['active-parameter-bundle'],
+    queryFn: async () => (await getActiveParameterBundle()) as AllocationParameterBundle | null,
   })
 
   const { data: analyticsData, isLoading: isAnalyticsLoading } = useQuery({
@@ -76,6 +83,7 @@ export default function LiquidityPage() {
           almConfig={almConfig}
           schedules={schedules}
           evalTrend={evalTrend}
+          nonPensionMortgageAccounts={activeBundle?.nonPensionMortgageAccounts ?? []}
           onGoToScheduleTab={() => setActiveTab('schedule')}
         />
       )}

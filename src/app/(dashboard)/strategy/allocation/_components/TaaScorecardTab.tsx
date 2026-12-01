@@ -15,8 +15,8 @@ import {
   computeEquityEqBeta,
   sumWeights9,
 } from '@/lib/engine/alm-tpa-types'
+import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import {
-  DEFAULT_TAA_SCORECARD_26Q4,
   computeTaaFromScorecard,
   evaluateCorridors,
   evaluateTpaRiskMetrics,
@@ -54,6 +54,7 @@ interface TaaScorecardTabProps {
   onSavePolicies: () => Promise<void>
   onResetFromDb: () => void
   isSaving: boolean
+  activeParams: AllocationParameterBundle
 }
 
 const AXIS_DEFS: Array<{
@@ -61,10 +62,10 @@ const AXIS_DEFS: Array<{
   label: string
   hint: string
 }> = [
-  { key: 'cycle', label: '① 경기 사이클 (OECD CLI)', hint: '-2 침체 ~ +2 확장' },
-  { key: 'inflationRates', label: '② 물가·금리 (TIPS·BEI)', hint: '-2 디플레/인하 ~ +2 고물가/인상' },
+  { key: 'cycle', label: '① 경기 사이클 (선행지수)', hint: '-2 침체 ~ +2 확장' },
+  { key: 'inflationRates', label: '② 물가·금리 (TIPS·BEI·CPI)', hint: '-2 디플레/인하 ~ +2 고물가/인상' },
   { key: 'valuationFx', label: '③ 밸류에이션·환율', hint: '-2 고평가/방어 ~ +2 저평가/공격' },
-  { key: 'policyEvent', label: '④ 정책·선거·수급 뷰', hint: '-2 긴축/규제 ~ +2 부양/완화' },
+  { key: 'policyEvent', label: '④ 정책·선거·수급 뷰 (수기)', hint: '-2 긴축/규제 ~ +2 부양/완화' },
 ]
 
 export function TaaScorecardTab({
@@ -87,6 +88,7 @@ export function TaaScorecardTab({
   onSavePolicies,
   onResetFromDb,
   isSaving,
+  activeParams,
 }: TaaScorecardTabProps) {
   const targetTotalEval = currentTotalEval + expectedInflow
 
@@ -103,14 +105,18 @@ export function TaaScorecardTab({
   }
 
   const taaSum = useMemo(() => Number(sumWeights9(taaWeights).toFixed(2)), [taaWeights])
-  const taaBeta = useMemo(() => computeEquityEqBeta(taaWeights), [taaWeights])
+  const taaBeta = useMemo(
+    () => computeEquityEqBeta(taaWeights, activeParams.betaEqMap),
+    [taaWeights, activeParams.betaEqMap]
+  )
   const taaRisk = useMemo(
     () =>
-      evaluateTpaRiskMetrics(taaWeights, refWeights, ltcmaInputs, {
-        targetBetaEqPct: 75.0,
-        betaTolerancePct: 7.5,
+      evaluateTpaRiskMetrics(taaWeights, refWeights, activeParams, {
+        ltcmaOverride: ltcmaInputs,
+        targetBetaEqPct: activeParams.refPolicy.equityTotalPct,
+        betaTolerancePct: activeParams.guardrails.taaBetaTolPct,
       }),
-    [taaWeights, refWeights, ltcmaInputs]
+    [taaWeights, refWeights, activeParams, ltcmaInputs]
   )
 
   const corridors = useMemo(
@@ -122,25 +128,56 @@ export function TaaScorecardTab({
     const monthlyPositive = cashflowSchedules
       .filter((s) => s.is_active && s.cadence === 'monthly' && s.amount_krw > 0)
       .reduce((acc, s) => acc + Number(s.amount_krw), 0)
-    const fallback = monthlyPositive > 0 ? monthlyPositive : 4_400_000
-    setExpectedInflow(fallback)
-    toast.success(`정기 월간 유입 합계(+${Math.round(fallback / 10_000).toLocaleString()}만 원)를 반영했습니다.`)
+    if (monthlyPositive <= 0) {
+      setExpectedInflow(0)
+      toast.info('등록된 정기 월간 현금 유입 스케줄이 없습니다.')
+      return
+    }
+    setExpectedInflow(monthlyPositive)
+    toast.success(
+      `정기 월간 유입 합계(+${Math.round(monthlyPositive / 10_000).toLocaleString()}만 원)를 반영했습니다.`
+    )
   }
 
   const handleComputeFromScorecard = (useManual = false) => {
     const sc: TaaScorecard4Axis = useManual
       ? scorecard
       : { ...scorecard, manualTilts: undefined }
-    const res = computeTaaFromScorecard(saaWeights, sc, {
-      maxAssetTiltPct: 5.0,
-      refBetaPct: 75.0,
-      maxBetaDeviationPct: 7.5,
+    const res = computeTaaFromScorecard(saaWeights, sc, activeParams, {
       minNonPensionDebtFloorPct,
+      refWeightsOverride: refWeights,
     })
     setTaaWeights(res.weights9)
     toast.success(
       `4축 스코어카드 기반 TAA 산출 완료 (β_eq ${res.riskMetrics.equityEqBetaPct}%, E[R] ${res.riskMetrics.expectedReturnPct}%)`
     )
+  }
+
+  const handleLoadAutoProposedScorecard = () => {
+    const auto = activeParams.taaRules.latestAutoScorecard
+    const nextCycle = auto.cycle ?? scorecard.cycle
+    const nextInf = auto.inflationRates ?? scorecard.inflationRates
+    const nextVal = auto.valuationFx ?? scorecard.valuationFx
+    const nextPol = auto.policyEvent ?? scorecard.policyEvent
+    const autoMap: Record<'cycle' | 'inflationRates' | 'valuationFx' | 'policyEvent', number> = {
+      cycle: nextCycle,
+      inflationRates: nextInf,
+      valuationFx: nextVal,
+      policyEvent: nextPol,
+    }
+    setScorecard({
+      regimeLabel: auto.computedAt
+        ? `${auto.computedAt.slice(0, 10)} 10Y Z-Score 자동 산출 (${activeParams.set.version_label})`
+        : scorecard.regimeLabel,
+      cycle: nextCycle,
+      inflationRates: nextInf,
+      valuationFx: nextVal,
+      policyEvent: nextPol,
+      autoProposedScores: autoMap,
+      manualTilts: undefined,
+      notes: '외부 매크로(FRED·ECOS·Yahoo) 10Y Z-Score 자동 산출 제안 반영',
+    })
+    toast.success('외부 데이터 자동 산출(10Y Z-Score) 스코어카드 제안값을 불러왔습니다.')
   }
 
   // Charts
@@ -363,17 +400,20 @@ export function TaaScorecardTab({
       <Card className="border-sky-500/20">
         <CardHeader
           title="2층-B 4축 매크로 TAA 스코어카드"
-          subtitle="개별 자산군 SAA ±5.0%p · 총 주식등가 위험 75±7.5%p 한도 내 자동 틸트 산출"
+          subtitle={`개별 자산군 SAA ±${activeParams.guardrails.taaMaxAssetTiltPct}%p · 총 주식등가 위험 ${activeParams.refPolicy.equityTotalPct}±${activeParams.guardrails.taaBetaTolPct}%p 한도 내 자동 틸트 산출`}
           action={
             <div className="flex flex-wrap items-center gap-2">
               <button
-                onClick={() => {
-                  setScorecard(DEFAULT_TAA_SCORECARD_26Q4)
-                  toast.success('26Q4~27H1 기본 스코어카드 프리셋을 불러왔습니다.')
-                }}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300"
+                onClick={handleLoadAutoProposedScorecard}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-sky-700/80 hover:bg-sky-600 text-white cursor-pointer"
               >
-                26Q4~27H1 프리셋
+                자동 산출 제안값 불러오기
+              </button>
+              <button
+                onClick={onResetFromDb}
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                현재 DB 정책 복원
               </button>
               <button
                 onClick={() => {
@@ -597,7 +637,7 @@ export function TaaScorecardTab({
                     </td>
                     <td
                       className={`py-2.5 px-3 text-right ${
-                        Math.abs(tilt) > 5.01
+                        Math.abs(tilt) > activeParams.guardrails.taaMaxAssetTiltPct + 0.01
                           ? 'text-rose-400 font-bold'
                           : tilt > 0
                           ? 'text-emerald-400'

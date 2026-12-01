@@ -1,8 +1,6 @@
 import {
   AssetStrategyTagRow,
-  DEFAULT_PENSION_SAFE_CODES,
   HoldingLike,
-  MAJOR_9_BETA_EQ,
   MAJOR_9_KEYS,
   Major9Key,
   TpaRiskMetrics,
@@ -11,23 +9,8 @@ import {
   createZeroWeights9,
   isPensionSafeName,
 } from './alm-tpa-types'
-import {
-  DEFAULT_LTCMA_INPUTS,
-  DEFAULT_REF_WEIGHTS_9,
-  evaluateTpaRiskMetrics,
-} from './saa-taa-optimizer'
-
-export const MAJOR_9_BM_TICKERS: Record<Major9Key, string> = {
-  선진국주식: '360200.KS',
-  신흥국주식: '245710.KS',
-  국내주식: '305050.KS',
-  귀금속: '411060.KS',
-  원자재: '160580.KS',
-  인컴자산: '329200.KS',
-  만기보유채권: '114460.KS',
-  시장형채권: '356540.KS',
-  현금성자산: 'KRW_CASH',
-}
+import type { AllocationParameterBundle } from './parameter-types'
+import { evaluateTpaRiskMetrics } from './saa-taa-optimizer'
 
 export interface FiveStageAttributionInput {
   dates: string[]
@@ -234,17 +217,20 @@ export interface CoreSatelliteXRayResult {
   }
 }
 
-export function computeCoreSatelliteXRay(params: {
+export function computeCoreSatelliteXRay(input: {
   holdings: HoldingLike[]
   strategyTags: AssetStrategyTagRow[]
+  params: AllocationParameterBundle
   refWeights?: Weights9
   saaWeights?: Weights9
   taaWeights?: Weights9
 }): CoreSatelliteXRayResult {
+  const { params } = input
+  const safeCodeSet = new Set<string>(params.solver.pensionSafeCodes)
   const tagMap = new Map<string, AssetStrategyTagRow>()
-  for (const t of params.strategyTags) tagMap.set(t.ticker_code, t)
+  for (const t of input.strategyTags) tagMap.set(t.ticker_code, t)
 
-  const validHoldings = params.holdings.filter(
+  const validHoldings = input.holdings.filter(
     (h) => h.종목코드 && h.종목코드 !== '' && (Number(h.평가금액) || 0) > 0
   )
   const totalEvalKrw = validHoldings.reduce((acc, h) => acc + (Number(h.평가금액) || 0), 0)
@@ -305,13 +291,13 @@ export function computeCoreSatelliteXRay(params: {
 
     const isPensionSafeOverride =
       Boolean(tag?.is_pension_safe_override) ||
-      DEFAULT_PENSION_SAFE_CODES.has(h.종목코드) ||
+      safeCodeSet.has(h.종목코드) ||
       isPensionSafeName(h.상품명 || h.종목명 || '')
 
     const effectiveBetaEq =
       tag?.equity_beta_override !== null && tag?.equity_beta_override !== undefined
         ? Number(tag.equity_beta_override)
-        : MAJOR_9_BETA_EQ[major9]
+        : params.betaEqMap[major9]
 
     items.push({
       account: h.계좌,
@@ -336,6 +322,7 @@ export function computeCoreSatelliteXRay(params: {
   }
   items.sort((a, b) => b.evalKrw - a.evalKrw)
 
+  const clusterCap = params.guardrails.singleClusterMaxPct
   const clusters: ClusterExposureItem[] = Object.entries(clusterSums)
     .map(([cluster, evalKrw]) => {
       const weightPct = Number(((evalKrw / denom) * 100).toFixed(2))
@@ -343,7 +330,7 @@ export function computeCoreSatelliteXRay(params: {
         cluster,
         evalKrw: Math.round(evalKrw),
         weightPct,
-        breachesCap: weightPct > 25.0,
+        breachesCap: weightPct > clusterCap,
       }
     })
     .sort((a, b) => b.evalKrw - a.evalKrw)
@@ -364,9 +351,10 @@ export function computeCoreSatelliteXRay(params: {
   const maxClusterName = clusters[0]?.cluster || '-'
   const maxClusterPct = clusters[0]?.weightPct ?? 0
 
-  const refW = params.refWeights ?? DEFAULT_REF_WEIGHTS_9
-  const saaW = params.saaWeights ?? currentWeights9
-  const taaW = params.taaWeights ?? currentWeights9
+  const refW = input.refWeights ?? params.refWeights
+  const saaW = input.saaWeights ?? currentWeights9
+  const taaW = input.taaWeights ?? currentWeights9
+  const targetBeta = params.refPolicy.equityTotalPct
 
   return {
     totalEvalKrw: Math.round(totalEvalKrw),
@@ -387,20 +375,20 @@ export function computeCoreSatelliteXRay(params: {
     currencies,
     currentWeights9,
     riskComparison: {
-      current: evaluateTpaRiskMetrics(currentWeights9, refW, DEFAULT_LTCMA_INPUTS, {
+      current: evaluateTpaRiskMetrics(currentWeights9, refW, params, {
         satelliteWeightPct: satellitePct,
         maxSingleClusterPct: maxClusterPct,
         totalIndividualStockPct: individualStockTotalPct,
         maxSingleStockPct,
       }),
-      ref: evaluateTpaRiskMetrics(refW, refW, DEFAULT_LTCMA_INPUTS),
-      saa: evaluateTpaRiskMetrics(saaW, refW, DEFAULT_LTCMA_INPUTS, {
-        targetBetaEqPct: 75.0,
-        betaTolerancePct: 2.0,
+      ref: evaluateTpaRiskMetrics(refW, refW, params),
+      saa: evaluateTpaRiskMetrics(saaW, refW, params, {
+        targetBetaEqPct: targetBeta,
+        betaTolerancePct: params.guardrails.saaBetaTolPct,
       }),
-      taa: evaluateTpaRiskMetrics(taaW, refW, DEFAULT_LTCMA_INPUTS, {
-        targetBetaEqPct: 75.0,
-        betaTolerancePct: 7.5,
+      taa: evaluateTpaRiskMetrics(taaW, refW, params, {
+        targetBetaEqPct: targetBeta,
+        betaTolerancePct: params.guardrails.taaBetaTolPct,
       }),
     },
   }

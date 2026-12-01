@@ -30,6 +30,7 @@ interface AlmOverviewTabProps {
     현금화가능자산?: number
     인출가능현금?: number
   }>
+  nonPensionMortgageAccounts: string[]
   onGoToScheduleTab: () => void
 }
 
@@ -38,6 +39,7 @@ export function AlmOverviewTab({
   almConfig,
   schedules,
   evalTrend,
+  nonPensionMortgageAccounts,
   onGoToScheduleTab,
 }: AlmOverviewTabProps) {
   const [projectionMode, setProjectionMode] = useState<'net' | 'gross'>('net')
@@ -70,8 +72,15 @@ export function AlmOverviewTab({
   )
 
   const maturityTracker = useMemo(
-    () => computeMaturityDebtTracker(accountAllo, almConfig, schedules, asOfDate),
-    [accountAllo, almConfig, schedules, asOfDate]
+    () =>
+      computeMaturityDebtTracker(
+        accountAllo,
+        almConfig,
+        schedules,
+        nonPensionMortgageAccounts,
+        asOfDate
+      ),
+    [accountAllo, almConfig, schedules, nonPensionMortgageAccounts, asOfDate]
   )
 
   const unmatchedMaturityDebts = useMemo(

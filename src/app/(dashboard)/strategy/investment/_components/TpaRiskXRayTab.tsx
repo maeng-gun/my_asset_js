@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import {
+  getActiveParameterBundle,
   getAllocationPolicies,
   getAssetStrategyTags,
   getLatestPortfolioSummary,
@@ -15,12 +16,8 @@ import {
   MAJOR_9_KEYS,
   normalizeWeights9,
 } from '@/lib/engine/alm-tpa-types'
-import {
-  DEFAULT_REF_WEIGHTS_9,
-  DEFAULT_SAA_WEIGHTS_9,
-  DEFAULT_TAA_WEIGHTS_9,
-} from '@/lib/engine/saa-taa-optimizer'
 import { computeCoreSatelliteXRay } from '@/lib/engine/attribution-engine'
+import { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
 import { formatKRW, formatPercent } from '@/lib/utils'
 import { AlertTriangle, Layers, ShieldAlert, ShieldCheck } from 'lucide-react'
@@ -43,7 +40,13 @@ export function TpaRiskXRayTab() {
     queryFn: async () => await getAssetStrategyTags(),
   })
 
+  const { data: activeBundle = null, isLoading: isBundleLoading } = useQuery({
+    queryKey: ['active-parameter-bundle'],
+    queryFn: async () => (await getActiveParameterBundle()) as AllocationParameterBundle | null,
+  })
+
   const xray = useMemo(() => {
+    if (!activeBundle) return null
     const holdings = ((summary?.t_comm2 || []) as unknown) as HoldingLike[]
     const curRef = policies.find((p) => p.policy_type === 'REF' && p.is_current)
     const curSaa = policies.find((p) => p.policy_type === 'SAA' && p.is_current)
@@ -52,17 +55,19 @@ export function TpaRiskXRayTab() {
     return computeCoreSatelliteXRay({
       holdings,
       strategyTags,
-      refWeights: curRef?.weights_9 ? normalizeWeights9(curRef.weights_9) : DEFAULT_REF_WEIGHTS_9,
-      saaWeights: curSaa?.weights_9 ? normalizeWeights9(curSaa.weights_9) : DEFAULT_SAA_WEIGHTS_9,
-      taaWeights: curTaa?.weights_9 ? normalizeWeights9(curTaa.weights_9) : DEFAULT_TAA_WEIGHTS_9,
+      params: activeBundle,
+      refWeights: curRef?.weights_9 ? normalizeWeights9(curRef.weights_9) : activeBundle.refWeights,
+      saaWeights: curSaa?.weights_9 ? normalizeWeights9(curSaa.weights_9) : undefined,
+      taaWeights: curTaa?.weights_9 ? normalizeWeights9(curTaa.weights_9) : undefined,
     })
-  }, [summary, policies, strategyTags])
+  }, [summary, policies, strategyTags, activeBundle])
 
   const filteredHoldings = useMemo(() => {
+    if (!xray) return []
     if (roleFilter === 'all') return xray.holdings
     if (roleFilter === 'untagged') return xray.holdings.filter((h) => h.isUntagged)
     return xray.holdings.filter((h) => h.strategyRole === roleFilter)
-  }, [xray.holdings, roleFilter])
+  }, [xray, roleFilter])
 
   const donutOption = useMemo(
     () => ({
@@ -77,9 +82,9 @@ export function TpaRiskXRayTab() {
           center: ['50%', '44%'],
           label: { color: '#e2e8f0', formatter: '{b}\n{c}%' },
           data: [
-            { value: xray.corePct, name: 'Core (핵심)', itemStyle: { color: '#38bdf8' } },
-            { value: xray.satellitePct, name: 'Satellite (위성)', itemStyle: { color: '#a855f7' } },
-            { value: xray.cashPct, name: 'Cash/RP', itemStyle: { color: '#64748b' } },
+            { value: xray?.corePct ?? 0, name: 'Core (핵심)', itemStyle: { color: '#38bdf8' } },
+            { value: xray?.satellitePct ?? 0, name: 'Satellite (위성)', itemStyle: { color: '#a855f7' } },
+            { value: xray?.cashPct ?? 0, name: 'Cash/RP', itemStyle: { color: '#64748b' } },
           ],
         },
       ],
@@ -88,7 +93,7 @@ export function TpaRiskXRayTab() {
   )
 
   const clusterChartOption = useMemo(() => {
-    const topClusters = xray.clusters.slice(0, 10)
+    const topClusters = xray?.clusters.slice(0, 10) ?? []
     return {
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
@@ -124,8 +129,8 @@ export function TpaRiskXRayTab() {
 
   const rcChartOption = useMemo(() => {
     const categories = MAJOR_9_ASSETS.map((m) => m.shortLabel)
-    const curWeights = xray.currentWeights9
-    const curRc = xray.riskComparison.current.riskContributionsPct
+    const curWeights = xray?.currentWeights9
+    const curRc = xray?.riskComparison.current.riskContributionsPct
     return {
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis' },
@@ -153,28 +158,51 @@ export function TpaRiskXRayTab() {
         {
           name: '현재 자본비중 (W%)',
           type: 'bar',
-          data: MAJOR_9_KEYS.map((k) => Number((curWeights[k] || 0).toFixed(2))),
+          data: MAJOR_9_KEYS.map((k) => Number((curWeights?.[k] || 0).toFixed(2))),
           itemStyle: { color: '#10b981', borderRadius: [3, 3, 0, 0] },
         },
         {
           name: '현재 리스크기여도 (RC%)',
           type: 'bar',
-          data: MAJOR_9_KEYS.map((k) => Number((curRc[k] || 0).toFixed(2))),
+          data: MAJOR_9_KEYS.map((k) => Number((curRc?.[k] || 0).toFixed(2))),
           itemStyle: { color: '#f59e0b', borderRadius: [3, 3, 0, 0] },
         },
       ],
     }
-  }, [xray.currentWeights9, xray.riskComparison])
+  }, [xray])
+
+  if (isBundleLoading) {
+    return (
+      <Card>
+        <CardBody className="p-8 text-center text-sm text-slate-400">
+          활성 모델 파라미터 세트를 불러오는 중...
+        </CardBody>
+      </Card>
+    )
+  }
+
+  if (!activeBundle || !xray) {
+    return (
+      <Card className="border-rose-500/40 bg-rose-950/20">
+        <CardBody className="p-6 text-xs text-rose-200">
+          활성(active) 모델 파라미터 세트가 없습니다. [배분전략 &gt; 0. 모델 파라미터 관리]에서 세트를 승인해 주세요.
+        </CardBody>
+      </Card>
+    )
+  }
+
+  const g = activeBundle.guardrails
+  const refEqPct = activeBundle.refPolicy.equityTotalPct
 
   return (
     <div className="space-y-6">
       {/* 하이브리드 C-1 3대 하드캡 KPI */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <Card className={xray.satellitePct > 20 ? 'border-rose-500/40' : 'border-emerald-500/30'}>
+        <Card className={xray.satellitePct > g.satelliteMaxPct ? 'border-rose-500/40' : 'border-emerald-500/30'}>
           <CardBody className="p-4">
             <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>실질 Satellite 비중 (상한 ≤ 20%)</span>
-              {xray.satellitePct > 20 ? (
+              <span>실질 Satellite 비중 (상한 ≤ {g.satelliteMaxPct}%)</span>
+              {xray.satellitePct > g.satelliteMaxPct ? (
                 <ShieldAlert className="w-4 h-4 text-rose-400" />
               ) : (
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />
@@ -182,7 +210,7 @@ export function TpaRiskXRayTab() {
             </div>
             <div
               className={`text-2xl font-bold font-mono ${
-                xray.satellitePct > 20 ? 'text-rose-400' : 'text-emerald-400'
+                xray.satellitePct > g.satelliteMaxPct ? 'text-rose-400' : 'text-emerald-400'
               }`}
             >
               {xray.satellitePct.toFixed(2)}%
@@ -193,12 +221,12 @@ export function TpaRiskXRayTab() {
           </CardBody>
         </Card>
 
-        <Card className={xray.maxClusterPct > 25 ? 'border-rose-500/40' : ''}>
+        <Card className={xray.maxClusterPct > g.singleClusterMaxPct ? 'border-rose-500/40' : ''}>
           <CardBody className="p-4">
-            <div className="text-xs text-slate-400 mb-1">최대 팩터 클러스터 (상한 ≤ 25%)</div>
+            <div className="text-xs text-slate-400 mb-1">최대 팩터 클러스터 (상한 ≤ {g.singleClusterMaxPct}%)</div>
             <div
               className={`text-2xl font-bold font-mono ${
-                xray.maxClusterPct > 25 ? 'text-rose-400' : 'text-sky-400'
+                xray.maxClusterPct > g.singleClusterMaxPct ? 'text-rose-400' : 'text-sky-400'
               }`}
             >
               {xray.maxClusterPct.toFixed(2)}%
@@ -209,12 +237,15 @@ export function TpaRiskXRayTab() {
           </CardBody>
         </Card>
 
-        <Card className={xray.individualStockTotalPct > 10 ? 'border-amber-500/40' : ''}>
+        <Card className={xray.individualStockTotalPct > g.individualStockTotalMaxPct ? 'border-amber-500/40' : ''}>
           <CardBody className="p-4">
-            <div className="text-xs text-slate-400 mb-1">개별주식 합산 (≤10% · 단일 ≤4%)</div>
+            <div className="text-xs text-slate-400 mb-1">
+              개별주식 합산 (≤{g.individualStockTotalMaxPct}% · 단일 ≤{g.singleStockMaxPct}%)
+            </div>
             <div
               className={`text-2xl font-bold font-mono ${
-                xray.individualStockTotalPct > 10 || xray.maxSingleStockPct > 4
+                xray.individualStockTotalPct > g.individualStockTotalMaxPct ||
+                xray.maxSingleStockPct > g.singleStockMaxPct
                   ? 'text-amber-400'
                   : 'text-emerald-400'
               }`}
@@ -278,7 +309,10 @@ export function TpaRiskXRayTab() {
         </Card>
 
         <Card>
-          <CardHeader title="Look-Through 팩터 클러스터 노출" subtitle="단일 클러스터 상한 25% 기준 점검" />
+          <CardHeader
+            title="Look-Through 팩터 클러스터 노출"
+            subtitle={`단일 클러스터 상한 ${g.singleClusterMaxPct}% 기준 점검`}
+          />
           <CardBody>
             <EChartsWrapper option={clusterChartOption} height="300px" />
           </CardBody>
@@ -311,7 +345,10 @@ export function TpaRiskXRayTab() {
               <tbody className="divide-y divide-slate-800/60 font-mono">
                 {[
                   { name: '현재 포트폴리오 (실측)', m: xray.riskComparison.current },
-                  { name: '1층 Ref (75:25 기준선)', m: xray.riskComparison.ref },
+                  {
+                    name: `1층 Ref (${refEqPct}:${(100 - refEqPct).toFixed(0)} 기준선)`,
+                    m: xray.riskComparison.ref,
+                  },
                   { name: '2층-A 장기 SAA', m: xray.riskComparison.saa },
                   { name: '2층-B 현행 TAA', m: xray.riskComparison.taa },
                 ].map((row) => (

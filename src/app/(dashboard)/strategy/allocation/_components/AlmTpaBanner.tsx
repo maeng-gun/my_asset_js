@@ -6,6 +6,7 @@ import {
   Weights9,
   computeEquityEqBeta,
 } from '@/lib/engine/alm-tpa-types'
+import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import { ShieldAlert, ShieldCheck, Landmark, Activity, Layers } from 'lucide-react'
 
 interface SatelliteSummary {
@@ -26,6 +27,7 @@ interface AlmTpaBannerProps {
   nonPensionDebtBufferKrw: number
   satelliteSummary: SatelliteSummary
   unitMode: 'won' | 'man'
+  activeParams: AllocationParameterBundle
 }
 
 export function AlmTpaBanner({
@@ -37,6 +39,7 @@ export function AlmTpaBanner({
   nonPensionDebtBufferKrw,
   satelliteSummary,
   unitMode,
+  activeParams,
 }: AlmTpaBannerProps) {
   const fmtMoney = (val: number) => {
     if (unitMode === 'man') {
@@ -45,21 +48,7 @@ export function AlmTpaBanner({
     return `${Math.round(val).toLocaleString('ko-KR')}원`
   }
 
-  const liabilities = almConfig
-    ? almConfig.liabilities
-    : [
-        {
-          id: 'parents_loan',
-          title: '부모님 차입 투자자금',
-          principal_krw: 120_000_000,
-          annual_rate_pct: 3.25,
-          rate_type: 'floating_deposit' as const,
-          start_date: '2024-01-01',
-          maturity_date: null,
-          repay_at_maturity: false,
-          non_pension_only: false,
-        },
-      ]
+  const liabilities = almConfig?.liabilities ?? []
 
   const longTermDebt = liabilities
     .filter((l) => !l.repay_at_maturity)
@@ -78,12 +67,18 @@ export function AlmTpaBanner({
     : 100
   const bufferGapKrw = nonPensionDebtBufferKrw - maturityTarget
 
-  const curBeta = computeEquityEqBeta(currentWeights)
-  const saaBeta = computeEquityEqBeta(saaWeights)
-  const taaBeta = computeEquityEqBeta(taaWeights)
+  const curBeta = computeEquityEqBeta(currentWeights, activeParams.betaEqMap)
+  const saaBeta = computeEquityEqBeta(saaWeights, activeParams.betaEqMap)
+  const taaBeta = computeEquityEqBeta(taaWeights, activeParams.betaEqMap)
 
-  const satOver = satelliteSummary.satellitePct > 20.0
-  const clusterOver = satelliteSummary.maxClusterPct > 25.0
+  const refEqPct = activeParams.refPolicy.equityTotalPct
+  const saaTol = activeParams.guardrails.saaBetaTolPct
+  const taaTol = activeParams.guardrails.taaBetaTolPct
+  const satMax = activeParams.guardrails.satelliteMaxPct
+  const clusterMax = activeParams.guardrails.singleClusterMaxPct
+
+  const satOver = satelliteSummary.satellitePct > satMax
+  const clusterOver = satelliteSummary.maxClusterPct > clusterMax
 
   // Verify 9-asset sum
   const taaSum = MAJOR_9_KEYS.reduce((a, k) => a + (taaWeights[k] || 0), 0)
@@ -166,34 +161,38 @@ export function AlmTpaBanner({
             <Activity className="w-3.5 h-3.5" />
             1층 TPA 주식등가 펀딩비율 (β_eq)
           </span>
-          <span className="text-[11px] text-slate-400 font-mono">기준 75.0%</span>
+          <span className="text-[11px] text-slate-400 font-mono">기준 {refEqPct.toFixed(1)}%</span>
         </div>
         <div className="grid grid-cols-3 gap-2 pt-0.5 font-mono text-center">
           <div className="bg-slate-950/70 rounded-lg p-1.5 border border-slate-800">
             <div className="text-[10px] text-slate-500 font-sans">현재</div>
             <div
               className={`text-xs font-bold ${
-                Math.abs(curBeta - 75) > 7.5 ? 'text-amber-400' : 'text-slate-200'
+                Math.abs(curBeta - refEqPct) > taaTol ? 'text-amber-400' : 'text-slate-200'
               }`}
             >
               {curBeta.toFixed(2)}%
             </div>
           </div>
           <div className="bg-slate-950/70 rounded-lg p-1.5 border border-slate-800">
-            <div className="text-[10px] text-slate-500 font-sans">SAA (75±2)</div>
+            <div className="text-[10px] text-slate-500 font-sans">
+              SAA ({refEqPct.toFixed(0)}±{saaTol})
+            </div>
             <div
               className={`text-xs font-bold ${
-                Math.abs(saaBeta - 75) > 2.0 ? 'text-amber-400' : 'text-sky-400'
+                Math.abs(saaBeta - refEqPct) > saaTol ? 'text-amber-400' : 'text-sky-400'
               }`}
             >
               {saaBeta.toFixed(2)}%
             </div>
           </div>
           <div className="bg-slate-950/70 rounded-lg p-1.5 border border-slate-800">
-            <div className="text-[10px] text-slate-500 font-sans">TAA (75±7.5)</div>
+            <div className="text-[10px] text-slate-500 font-sans">
+              TAA ({refEqPct.toFixed(0)}±{taaTol})
+            </div>
             <div
               className={`text-xs font-bold ${
-                Math.abs(taaBeta - 75) > 7.5 ? 'text-rose-400' : 'text-emerald-400'
+                Math.abs(taaBeta - refEqPct) > taaTol ? 'text-rose-400' : 'text-emerald-400'
               }`}
             >
               {taaBeta.toFixed(2)}%
@@ -226,12 +225,12 @@ export function AlmTpaBanner({
           <span className={`text-lg font-bold ${satOver ? 'text-rose-400' : 'text-emerald-400'}`}>
             Satellite {satelliteSummary.satellitePct.toFixed(1)}%
           </span>
-          <span className="text-[11px] text-slate-400">상한 ≤ 20.0%</span>
+          <span className="text-[11px] text-slate-400">상한 ≤ {satMax.toFixed(1)}%</span>
         </div>
         <div className="text-[11px] text-slate-400 flex items-center justify-between truncate gap-2">
           <span className="truncate" title={satelliteSummary.maxClusterName}>
             최대테마: {satelliteSummary.maxClusterName || '-'} (
-            {satelliteSummary.maxClusterPct.toFixed(1)}% / 25%)
+            {satelliteSummary.maxClusterPct.toFixed(1)}% / {clusterMax}%)
           </span>
           <span className="shrink-0 font-mono">
             개별주 {satelliteSummary.individualStockPct.toFixed(1)}%

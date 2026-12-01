@@ -1,3 +1,5 @@
+import type { AllocationParameterBundle } from './parameter-types'
+
 export const MAJOR_9_KEYS = [
   '선진국주식',
   '신흥국주식',
@@ -42,7 +44,6 @@ export interface Major9AssetDef {
   key: Major9Key
   label: string
   shortLabel: string
-  betaEq: number
   alloDbCol: Allo6ColKey | null
   color: string
   subRows: LeafSubRowDef[]
@@ -53,7 +54,6 @@ export const MAJOR_9_ASSETS: Major9AssetDef[] = [
     key: '선진국주식',
     label: '1. 선진국주식',
     shortLabel: '선진국',
-    betaEq: 1.0,
     alloDbCol: '해외주식',
     color: '#38bdf8',
     subRows: [
@@ -66,7 +66,6 @@ export const MAJOR_9_ASSETS: Major9AssetDef[] = [
     key: '신흥국주식',
     label: '2. 신흥국주식',
     shortLabel: '신흥국',
-    betaEq: 1.05,
     alloDbCol: '국내주식',
     color: '#10b981',
     subRows: [
@@ -79,7 +78,6 @@ export const MAJOR_9_ASSETS: Major9AssetDef[] = [
     key: '국내주식',
     label: '3. 국내주식',
     shortLabel: '국내주식',
-    betaEq: 1.05,
     alloDbCol: '국내주식',
     color: '#34d399',
     subRows: [
@@ -92,7 +90,6 @@ export const MAJOR_9_ASSETS: Major9AssetDef[] = [
     key: '귀금속',
     label: '4. 귀금속 (금현물)',
     shortLabel: '귀금속',
-    betaEq: 0.45,
     alloDbCol: '실물자산',
     color: '#fbbf24',
     subRows: [
@@ -103,7 +100,6 @@ export const MAJOR_9_ASSETS: Major9AssetDef[] = [
     key: '원자재',
     label: '5. 원자재',
     shortLabel: '원자재',
-    betaEq: 0.6,
     alloDbCol: '실물자산',
     color: '#f97316',
     subRows: [
@@ -114,7 +110,6 @@ export const MAJOR_9_ASSETS: Major9AssetDef[] = [
     key: '인컴자산',
     label: '6. 인컴자산',
     shortLabel: '인컴자산',
-    betaEq: 0.55,
     alloDbCol: '인컴자산',
     color: '#a78bfa',
     subRows: [
@@ -126,7 +121,6 @@ export const MAJOR_9_ASSETS: Major9AssetDef[] = [
     key: '만기보유채권',
     label: '7. 만기보유채권',
     shortLabel: '만기채권',
-    betaEq: 0.15,
     alloDbCol: '만기보유채권',
     color: '#818cf8',
     subRows: [
@@ -138,7 +132,6 @@ export const MAJOR_9_ASSETS: Major9AssetDef[] = [
     key: '시장형채권',
     label: '8. 시장형채권',
     shortLabel: '시장채권',
-    betaEq: 0.05,
     alloDbCol: '시장형채권',
     color: '#60a5fa',
     subRows: [
@@ -150,7 +143,6 @@ export const MAJOR_9_ASSETS: Major9AssetDef[] = [
     key: '현금성자산',
     label: '9. 현금성자산',
     shortLabel: '현금성',
-    betaEq: 0.0,
     alloDbCol: null,
     color: '#94a3b8',
     subRows: [
@@ -162,18 +154,6 @@ export const MAJOR_9_ASSETS: Major9AssetDef[] = [
     ],
   },
 ]
-
-export const MAJOR_9_BETA_EQ: Record<Major9Key, number> = {
-  선진국주식: 1.0,
-  신흥국주식: 1.05,
-  국내주식: 1.05,
-  귀금속: 0.45,
-  원자재: 0.6,
-  인컴자산: 0.55,
-  만기보유채권: 0.15,
-  시장형채권: 0.05,
-  현금성자산: 0.0,
-}
 
 export type TaxWrapperType =
   | 'general'
@@ -204,236 +184,9 @@ export interface AccountIpsRule {
   exclusiveMajor9?: Major9Key
   sellTaxPenalty: number
   priorityForHtm: number | null
+  includeInMaturityDebtBuffer?: boolean
   role: string
 }
-
-export const ACCOUNT_IPS_RULES: Record<string, AccountIpsRule> = {
-  한투: {
-    account: '한투',
-    owner: '본인',
-    taxWrapper: 'general',
-    isHub: true,
-    withdrawalAllowed: true,
-    allowNewContribution: true,
-    fxOnly: false,
-    allowForeignCurrency: false,
-    allowIndividualStock: true,
-    riskyAssetLimit: null,
-    allowedMajor9: ['국내주식', '만기보유채권', '현금성자산'],
-    sellTaxPenalty: 0.15,
-    priorityForHtm: 1,
-    role: '중앙 자금 허브 · 국내주식형 · 만기보유채권 · 현금성 전용',
-  },
-  금현물: {
-    account: '금현물',
-    owner: '본인',
-    taxWrapper: 'gold_tax_free',
-    isHub: false,
-    withdrawalAllowed: true,
-    allowNewContribution: true,
-    fundedFromHub: '한투',
-    fxOnly: false,
-    allowForeignCurrency: false,
-    allowIndividualStock: false,
-    riskyAssetLimit: null,
-    allowedMajor9: ['귀금속', '현금성자산'],
-    exclusiveMajor9: '귀금속',
-    sellTaxPenalty: 0.0,
-    priorityForHtm: null,
-    role: 'KRX 금현물 비과세 귀금속 독점 계좌 (한투 허브 이체)',
-  },
-  불리오: {
-    account: '불리오',
-    owner: '본인',
-    taxWrapper: 'general',
-    isHub: false,
-    withdrawalAllowed: true,
-    allowNewContribution: true,
-    fundedFromHub: '한투',
-    fxOnly: true,
-    allowForeignCurrency: true,
-    allowIndividualStock: true,
-    riskyAssetLimit: null,
-    allowedMajor9: ['선진국주식', '신흥국주식', '원자재', '인컴자산', '시장형채권', '현금성자산'],
-    sellTaxPenalty: 0.22,
-    priorityForHtm: null,
-    role: '외화(USD·JPY) 직접투자 전용 · 원화는 일시적 현금성만 보유',
-  },
-  한투ISA: {
-    account: '한투ISA',
-    owner: '본인',
-    taxWrapper: 'isa',
-    isHub: false,
-    withdrawalAllowed: false,
-    allowNewContribution: false,
-    maturityYear: 2029,
-    fxOnly: false,
-    allowForeignCurrency: false,
-    allowIndividualStock: false,
-    riskyAssetLimit: null,
-    allowedMajor9: [
-      '선진국주식',
-      '신흥국주식',
-      '국내주식',
-      '원자재',
-      '인컴자산',
-      '만기보유채권',
-      '시장형채권',
-      '현금성자산',
-    ],
-    sellTaxPenalty: 0.0,
-    priorityForHtm: 2,
-    role: '중개형 ISA (추가납입 불가 폐쇄풀 · 외화/금 제외 전 자산 · 만기채 허용)',
-  },
-  엔투ISA: {
-    account: '엔투ISA',
-    owner: '배우자',
-    taxWrapper: 'isa',
-    isHub: false,
-    withdrawalAllowed: false,
-    allowNewContribution: true,
-    fundedFromHub: '한투',
-    annualContributionCapKrw: 20_000_000,
-    remainingTotalContributionCapKrw: 60_000_000,
-    fxOnly: false,
-    allowForeignCurrency: false,
-    allowIndividualStock: false,
-    riskyAssetLimit: null,
-    allowedMajor9: [
-      '선진국주식',
-      '신흥국주식',
-      '국내주식',
-      '원자재',
-      '인컴자산',
-      '시장형채권',
-      '현금성자산',
-    ],
-    sellTaxPenalty: 0.0,
-    priorityForHtm: null,
-    role: '배우자 중개형 ISA (연 2,000만/총 6,000만 추가납입 가능 · 외화/금/만기채 제외)',
-  },
-  한투연금저축: {
-    account: '한투연금저축',
-    owner: '본인',
-    taxWrapper: 'pension_savings',
-    isHub: false,
-    withdrawalAllowed: false,
-    allowNewContribution: false,
-    fxOnly: false,
-    allowForeignCurrency: false,
-    allowIndividualStock: false,
-    riskyAssetLimit: null,
-    allowedMajor9: ['선진국주식', '신흥국주식', '원자재', '인컴자산', '시장형채권', '현금성자산'],
-    sellTaxPenalty: 0.0,
-    priorityForHtm: null,
-    role: '개인연금저축 (추가납입 없음 · 인출잠금 · 국내주식/금/개별주/만기채/외화 불가)',
-  },
-  엔투저축연금: {
-    account: '엔투저축연금',
-    owner: '배우자',
-    taxWrapper: 'pension_savings',
-    isHub: false,
-    withdrawalAllowed: false,
-    allowNewContribution: true,
-    inflowHorizonYears: 13,
-    fxOnly: false,
-    allowForeignCurrency: false,
-    allowIndividualStock: false,
-    riskyAssetLimit: null,
-    allowedMajor9: ['선진국주식', '신흥국주식', '원자재', '인컴자산', '시장형채권', '현금성자산'],
-    sellTaxPenalty: 0.0,
-    priorityForHtm: null,
-    role: '배우자 연금저축 (13년 납입 · 인출잠금 · 국내주식/금/개별주/만기채/외화 불가)',
-  },
-  미래DC: {
-    account: '미래DC',
-    owner: '본인',
-    taxWrapper: 'dc',
-    isHub: false,
-    withdrawalAllowed: false,
-    allowNewContribution: true,
-    inflowHorizonYears: 13,
-    fxOnly: false,
-    allowForeignCurrency: false,
-    allowIndividualStock: false,
-    riskyAssetLimit: 0.7,
-    allowedMajor9: ['선진국주식', '신흥국주식', '원자재', '인컴자산', '시장형채권', '현금성자산'],
-    sellTaxPenalty: 0.0,
-    priorityForHtm: null,
-    role: '퇴직연금 DC (13년 매년초 적립 · 위험자산 70% 한도 · 국내주식/금/개별주/만기채 불가)',
-  },
-  농협IRP: {
-    account: '농협IRP',
-    owner: '본인',
-    taxWrapper: 'irp',
-    isHub: false,
-    withdrawalAllowed: false,
-    allowNewContribution: true,
-    inflowHorizonYears: 18,
-    fxOnly: false,
-    allowForeignCurrency: false,
-    allowIndividualStock: false,
-    riskyAssetLimit: 0.7,
-    allowedMajor9: ['선진국주식', '신흥국주식', '원자재', '인컴자산', '시장형채권', '현금성자산'],
-    sellTaxPenalty: 0.0,
-    priorityForHtm: null,
-    role: '개인형 퇴직연금 IRP (18년 매월 납입 · 위험자산 70% 한도 · 국내주식/금/개별주/만기채 불가)',
-  },
-  엔투IRP: {
-    account: '엔투IRP',
-    owner: '배우자',
-    taxWrapper: 'irp',
-    isHub: false,
-    withdrawalAllowed: false,
-    allowNewContribution: true,
-    inflowHorizonYears: 13,
-    fxOnly: false,
-    allowForeignCurrency: false,
-    allowIndividualStock: false,
-    riskyAssetLimit: 0.7,
-    allowedMajor9: ['선진국주식', '신흥국주식', '원자재', '인컴자산', '시장형채권', '현금성자산'],
-    sellTaxPenalty: 0.0,
-    priorityForHtm: null,
-    role: '배우자 IRP (13년 매년초 납입 · 위험자산 70% 한도 · 국내주식/금/개별주/만기채 불가)',
-  },
-  엔투하영: {
-    account: '엔투하영',
-    owner: '자녀',
-    taxWrapper: 'child_general',
-    isHub: false,
-    withdrawalAllowed: false,
-    allowNewContribution: true,
-    fundedFromHub: '한투',
-    remainingTotalContributionCapKrw: 50_000_000,
-    fxOnly: false,
-    allowForeignCurrency: false,
-    allowIndividualStock: true,
-    riskyAssetLimit: null,
-    allowedMajor9: ['국내주식', '현금성자산'],
-    sellTaxPenalty: 0.15,
-    priorityForHtm: null,
-    role: '자녀 계좌 (국내주식 ETF·종목 전용 초장기 · 10년 내 5,000만 증여 한도 · 한투 허브 이체)',
-  },
-}
-
-export const PENSION_ACCOUNTS = [
-  '한투연금저축',
-  '엔투저축연금',
-  '미래DC',
-  '농협IRP',
-  '엔투IRP',
-] as const
-
-export const NON_PENSION_WITHDRAWABLE_ACCOUNTS = ['한투', '한투ISA', '불리오', '금현물'] as const
-
-export const NON_PENSION_MORTGAGE_ACCOUNTS = ['한투', '한투ISA', '불리오'] as const
-
-export const DEFAULT_PENSION_SAFE_CODES = new Set<string>([
-  '0025N0',
-  '0082V0',
-  'K55210CO3828',
-  '0019K0',
-])
 
 export function isPensionSafeName(name: string): boolean {
   return /(TDF|채권혼합|TRF)/i.test(name)
@@ -466,10 +219,13 @@ export function sumWeights9(weights: Weights9): number {
   return MAJOR_9_KEYS.reduce((acc, k) => acc + (Number(weights[k]) || 0), 0)
 }
 
-export function computeEquityEqBeta(weights: Weights9): number {
+export function computeEquityEqBeta(
+  weights: Weights9,
+  betaEqMap: Record<Major9Key, number>
+): number {
   let beta = 0
   for (const k of MAJOR_9_KEYS) {
-    beta += (Number(weights[k]) || 0) * MAJOR_9_BETA_EQ[k]
+    beta += (Number(weights[k]) || 0) * (Number(betaEqMap[k]) || 0)
   }
   return Number((Math.round((beta + 1e-9) * 100) / 100).toFixed(2))
 }
@@ -550,6 +306,13 @@ export interface TaaScorecard4Axis {
   policyEvent: number
   manualTilts?: Partial<Record<Major9Key, number>>
   notes?: string
+  autoProposedScores?: {
+    cycle: number | null
+    inflationRates: number | null
+    valuationFx: number | null
+    policyEvent: number | null
+    computedAt?: string | null
+  }
 }
 
 export interface TaaGuardrails {
@@ -666,6 +429,7 @@ export interface AllocationPolicyRow {
   equity_eq_beta_pct: number | null
   rationale: string | null
   is_current: boolean
+  parameter_set_id?: number | null
   created_at?: string
   updated_at?: string
 }
@@ -754,6 +518,7 @@ export interface AccountLocationRequest {
   mode: 'no_sell' | 'tax_min_full'
   mortgageFloorKrw?: number
   strategyTags?: AssetStrategyTagRow[]
+  params: AllocationParameterBundle
 }
 
 export interface AccountLocationResult {

@@ -20,4 +20,6 @@ export const TABLES = {
   alm_cashflow_schedules: 'alm_cashflow_schedules',
   allocation_policies: 'allocation_policies',
   asset_strategy_tags: 'asset_strategy_tags',
+  parameter_sets: 'parameter_sets',
+  parameter_values: 'parameter_values',
 } as const

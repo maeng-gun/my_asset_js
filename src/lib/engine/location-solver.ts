@@ -1,15 +1,13 @@
 import {
-  ACCOUNT_IPS_RULES,
+  AccountIpsRule,
   AccountLocationRequest,
   AccountLocationResult,
   AccountLocationSummary,
   AccountOrderHint,
   ConstraintViolation,
-  DEFAULT_PENSION_SAFE_CODES,
   MAJOR_9_ASSETS,
   MAJOR_9_KEYS,
   Major9Key,
-  NON_PENSION_MORTGAGE_ACCOUNTS,
   TransferInstruction,
   Weights9,
   createZeroWeights9,
@@ -29,34 +27,24 @@ const CANONICAL_SUBROW: Record<Major9Key, { 자산군: string; 세부자산군: 
   현금성자산: { 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', label: '현금 원화' },
 }
 
-const BUY_PRIORITY: Record<Major9Key, string[]> = {
-  만기보유채권: ['한투', '한투ISA'],
-  시장형채권: ['농협IRP', '미래DC', '엔투IRP', '엔투저축연금', '한투ISA', '엔투ISA', '한투연금저축', '불리오'],
-  선진국주식: ['엔투ISA', '미래DC', '농협IRP', '엔투저축연금', '엔투IRP', '한투ISA', '한투연금저축', '불리오'],
-  신흥국주식: ['엔투ISA', '한투ISA', '미래DC', '농협IRP', '엔투저축연금', '엔투IRP', '불리오'],
-  국내주식: ['한투', '엔투하영', '엔투ISA', '한투ISA'],
-  귀금속: ['금현물'],
-  원자재: ['엔투ISA', '한투ISA', '미래DC', '농협IRP', '엔투저축연금', '엔투IRP', '불리오'],
-  인컴자산: ['엔투ISA', '한투ISA', '농협IRP', '미래DC', '엔투저축연금', '엔투IRP', '불리오'],
-  현금성자산: ['한투', '금현물', '불리오'],
-}
-
-const MIN_REBALANCE_UNIT_KRW = 10_000
-
 function roundKrw(val: number): number {
   return Math.round(val)
 }
 
-function getTaxNoteForAccount(acct: string, direction: 'BUY' | 'SELL'): string {
-  const rule = ACCOUNT_IPS_RULES[acct]
+function getTaxNoteForAccount(
+  acct: string,
+  direction: 'BUY' | 'SELL',
+  accountIpsRules: Record<string, AccountIpsRule>
+): string {
+  const rule = accountIpsRules[acct]
   if (!rule) return ''
   if (direction === 'SELL') {
     if (rule.sellTaxPenalty === 0) return '비과세/과세이연 계좌 내부 교체 (세금 0원)'
-    if (acct === '불리오') return '해외양도세 22% (250만 공제 후) 유의 — 최후 매도'
+    if (rule.fxOnly) return '해외양도세 22% (250만 공제 후) 유의 — 최후 매도'
     return '일반계좌 매도 (배당소득/수수료 점검)'
   }
-  if (acct === '한투') return '중앙 허브 직접 매수'
-  if (acct === '금현물') return 'KRX 금현물 비과세 매수'
+  if (rule.isHub) return '중앙 허브 직접 매수'
+  if (rule.taxWrapper === 'gold_tax_free') return 'KRX 금현물 비과세 매수'
   if (rule.taxWrapper === 'isa' || rule.taxWrapper === 'dc' || rule.taxWrapper === 'irp' || rule.taxWrapper === 'pension_savings') {
     return '절세계좌 내 적격 상품 매수'
   }
@@ -64,10 +52,21 @@ function getTaxNoteForAccount(acct: string, direction: 'BUY' | 'SELL'): string {
 }
 
 export function solveAccountLocation(req: AccountLocationRequest): AccountLocationResult {
+  const {
+    accountIpsRules,
+    nonPensionMortgageAccounts,
+    solver: {
+      buyPriority,
+      hubCashReserveRatio,
+      pensionSafeCodes,
+      minRebalanceUnitKrw,
+    },
+  } = req.params
+
   const accounts = [...ALLOCATION_ACCOUNTS]
   const holdings = req.holdings ?? []
   const mortgageFloor = req.mortgageFloorKrw ?? 0
-  const safeCodeSet = new Set<string>(DEFAULT_PENSION_SAFE_CODES)
+  const safeCodeSet = new Set<string>(pensionSafeCodes)
   for (const tag of req.strategyTags ?? []) {
     if (tag.is_pension_safe_override) {
       safeCodeSet.add(tag.ticker_code)
@@ -125,7 +124,8 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
 
   // Calculate initial DC/IRP safe assets (시장형채권 + 현금성자산 + safe TDF overrides)
   const dcIrpSafeBaseline: Record<string, number> = {}
-  for (const acct of ['미래DC', '농협IRP', '엔투IRP']) {
+  const dcIrpAccounts = accounts.filter((a) => accountIpsRules[a]?.riskyAssetLimit !== null)
+  for (const acct of dcIrpAccounts) {
     let safeTdf = 0
     for (const h of holdings) {
       if (h.계좌 !== acct || !h.종목코드) continue
@@ -148,11 +148,11 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     MAJOR_9_KEYS.reduce((acc, m) => acc + projectedVal(acct, m), 0)
 
   const canBuyInAccount = (acct: string, m: Major9Key, addAmount: number): boolean => {
-    const rule = ACCOUNT_IPS_RULES[acct]
+    const rule = accountIpsRules[acct]
     if (!rule) return false
     if (!rule.allowedMajor9.includes(m)) return false
     if (rule.exclusiveMajor9 && rule.exclusiveMajor9 !== m && m !== '현금성자산') return false
-    if (m === '귀금속' && acct !== '금현물') return false
+    if (m === '귀금속' && rule.exclusiveMajor9 !== '귀금속') return false
 
     // DC/IRP 70% risky asset cap check
     if (rule.riskyAssetLimit !== null && m !== '시장형채권' && m !== '현금성자산') {
@@ -175,28 +175,31 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
   const acctExternalFlow = (acct: string) =>
     MAJOR_9_KEYS.reduce((acc, m) => acc + delta[acct][m], 0)
 
+  const hubAcct =
+    Object.values(accountIpsRules).find((r) => r.isHub)?.account ?? '한투'
+
   if (req.mode === 'no_sell') {
     // -----------------------------------------------------------------------
     // MODE A: no_sell (Zero Sells, Cash + Expected Inflow Deployment Only)
     // -----------------------------------------------------------------------
     const remainingPositiveGap: Partial<Record<Major9Key, number>> = {}
     for (const m of MAJOR_9_KEYS) {
-      if (m !== '현금성자산' && macroGap[m] > MIN_REBALANCE_UNIT_KRW) {
+      if (m !== '현금성자산' && macroGap[m] > minRebalanceUnitKrw) {
         remainingPositiveGap[m] = macroGap[m]
       }
     }
 
     // Track deployable cash per account:
-    // - Closed/locked accounts can spend their internal cash above a 10만 buffer (or all internal cash)
+    // - Closed/locked accounts can spend their internal cash above a buffer (or all internal cash)
     // - Hub ('한투') starts with expectedInflowKrw + its own cash
     const internalCashPool: Record<string, number> = {}
     for (const acct of accounts) {
       internalCashPool[acct] = Math.max(0, curMatrix[acct].현금성자산)
     }
     let hubNewInflowPool = Math.max(0, Number(req.expectedInflowKrw) || 0)
-    const hubCashReserve = Math.max(0, targetMacro.현금성자산 * 0.4)
-    const hubDeployableCash = Math.max(0, internalCashPool['한투'] - hubCashReserve)
-    internalCashPool['한투'] = hubDeployableCash
+    const hubCashReserve = Math.max(0, targetMacro.현금성자산 * hubCashReserveRatio)
+    const hubDeployableCash = Math.max(0, internalCashPool[hubAcct] - hubCashReserve)
+    internalCashPool[hubAcct] = hubDeployableCash
 
     const buyOrder: Major9Key[] = [
       '만기보유채권',
@@ -211,15 +214,15 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
 
     for (const m of buyOrder) {
       let need = remainingPositiveGap[m] ?? 0
-      if (need < MIN_REBALANCE_UNIT_KRW) continue
+      if (need < minRebalanceUnitKrw) continue
 
-      const candidates = BUY_PRIORITY[m] ?? []
+      const candidates = buyPriority[m] ?? []
       // Pass 1: Spend internal cash already sitting inside eligible accounts
       for (const acct of candidates) {
-        if (need < MIN_REBALANCE_UNIT_KRW) break
+        if (need < minRebalanceUnitKrw) break
         if (!canBuyInAccount(acct, m, Math.min(need, internalCashPool[acct]))) continue
         const avail = internalCashPool[acct]
-        if (avail < MIN_REBALANCE_UNIT_KRW) continue
+        if (avail < minRebalanceUnitKrw) continue
         const amt = Math.min(need, avail)
         delta[acct][m] += amt
         delta[acct].현금성자산 -= amt
@@ -227,24 +230,24 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
         need -= amt
       }
 
-      // Pass 2: Deploy new expected inflow via 한투 hub (or eligible contribution accounts)
-      if (need >= MIN_REBALANCE_UNIT_KRW && hubNewInflowPool >= MIN_REBALANCE_UNIT_KRW) {
+      // Pass 2: Deploy new expected inflow via hub (or eligible contribution accounts)
+      if (need >= minRebalanceUnitKrw && hubNewInflowPool >= minRebalanceUnitKrw) {
         for (const acct of candidates) {
-          if (need < MIN_REBALANCE_UNIT_KRW || hubNewInflowPool < MIN_REBALANCE_UNIT_KRW) break
-          const rule = ACCOUNT_IPS_RULES[acct]
+          if (need < minRebalanceUnitKrw || hubNewInflowPool < minRebalanceUnitKrw) break
+          const rule = accountIpsRules[acct]
           if (!rule || !rule.allowNewContribution) continue
 
           let cap = hubNewInflowPool
           if (rule.annualContributionCapKrw) {
-            const alreadyAdded = Math.max(0, acctExternalFlow(acct))
-            cap = Math.min(cap, Math.max(0, rule.annualContributionCapKrw - alreadyAdded))
+            const added = Math.max(0, acctExternalFlow(acct))
+            cap = Math.min(cap, Math.max(0, rule.annualContributionCapKrw - added))
           }
           if (rule.remainingTotalContributionCapKrw) {
-            const alreadyAdded = Math.max(0, acctExternalFlow(acct))
-            cap = Math.min(cap, Math.max(0, rule.remainingTotalContributionCapKrw - alreadyAdded))
+            const added = Math.max(0, acctExternalFlow(acct))
+            cap = Math.min(cap, Math.max(0, rule.remainingTotalContributionCapKrw - added))
           }
           const amt = Math.min(need, cap)
-          if (amt < MIN_REBALANCE_UNIT_KRW) continue
+          if (amt < minRebalanceUnitKrw) continue
           if (!canBuyInAccount(acct, m, amt)) continue
 
           delta[acct][m] += amt
@@ -256,14 +259,18 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
       remainingPositiveGap[m] = need
     }
 
-    // Put any remaining expectedInflowKrw into 한투 현금성자산
+    // Put any remaining expectedInflowKrw into hub 현금성자산
     if (Math.abs(hubNewInflowPool) > 0) {
-      delta['한투'].현금성자산 += hubNewInflowPool
+      delta[hubAcct].현금성자산 += hubNewInflowPool
     }
-    // If expectedInflowKrw < 0 (withdrawal), deduct from 한투 -> 불리오 -> 금현물
+    // If expectedInflowKrw < 0 (withdrawal), deduct from withdrawable accounts (hub first)
     if ((Number(req.expectedInflowKrw) || 0) < 0) {
       let withdrawNeed = Math.abs(Number(req.expectedInflowKrw) || 0)
-      for (const acct of ['한투', '불리오', '금현물']) {
+      const withdrawOrder = [
+        hubAcct,
+        ...accounts.filter((a) => a !== hubAcct && accountIpsRules[a]?.withdrawalAllowed),
+      ]
+      for (const acct of withdrawOrder) {
         if (withdrawNeed <= 0) break
         const avail = Math.max(0, curMatrix[acct].현금성자산 + delta[acct].현금성자산)
         const take = Math.min(withdrawNeed, avail)
@@ -271,7 +278,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
         withdrawNeed -= take
       }
       if (withdrawNeed > 0) {
-        delta['한투'].현금성자산 -= withdrawNeed
+        delta[hubAcct].현금성자산 -= withdrawNeed
       }
     }
   } else {
@@ -280,17 +287,17 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     // -----------------------------------------------------------------------
     const workingGap: Weights9 = { ...macroGap }
 
-    // Step 1: Sell IPS-violating non-cash assets first (e.g., 국내주식 in 미래DC)
+    // Step 1: Sell IPS-violating non-cash assets first
     for (const acct of accounts) {
-      const rule = ACCOUNT_IPS_RULES[acct]
+      const rule = accountIpsRules[acct]
       if (!rule) continue
       for (const m of MAJOR_9_KEYS) {
         if (m === '현금성자산') continue
         const curVal = curMatrix[acct][m]
         if (curVal <= 0) continue
         const isViolation =
-          !rule.allowedMajor9.includes(m) || (m === '귀금속' && acct !== '금현물')
-        if (isViolation && (workingGap[m] < 0 || acct === '미래DC')) {
+          !rule.allowedMajor9.includes(m) || (m === '귀금속' && rule.exclusiveMajor9 !== '귀금속')
+        if (isViolation && (workingGap[m] < 0 || rule.riskyAssetLimit !== null)) {
           const sellAmt = curVal
           delta[acct][m] -= sellAmt
           delta[acct].현금성자산 += sellAmt
@@ -302,24 +309,24 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
 
     // Step 2: Sell over-weighted non-cash assets in tax-minimizing order
     const sellSortedAccounts = [...accounts].sort((a, b) => {
-      const pa = ACCOUNT_IPS_RULES[a]?.sellTaxPenalty ?? 0.15
-      const pb = ACCOUNT_IPS_RULES[b]?.sellTaxPenalty ?? 0.15
+      const pa = accountIpsRules[a]?.sellTaxPenalty ?? 0
+      const pb = accountIpsRules[b]?.sellTaxPenalty ?? 0
       if (pa !== pb) return pa - pb
       // Within 0% tax wrappers, prefer ISA / DC / IRP over others
-      const wa = ACCOUNT_IPS_RULES[a]?.withdrawalAllowed ? 1 : 0
-      const wb = ACCOUNT_IPS_RULES[b]?.withdrawalAllowed ? 1 : 0
+      const wa = accountIpsRules[a]?.withdrawalAllowed ? 1 : 0
+      const wb = accountIpsRules[b]?.withdrawalAllowed ? 1 : 0
       return wa - wb
     })
 
     for (const m of MAJOR_9_KEYS) {
       if (m === '현금성자산') continue
       let excess = -workingGap[m]
-      if (excess < MIN_REBALANCE_UNIT_KRW) continue
+      if (excess < minRebalanceUnitKrw) continue
 
       for (const acct of sellSortedAccounts) {
-        if (excess < MIN_REBALANCE_UNIT_KRW) break
+        if (excess < minRebalanceUnitKrw) break
         const available = Math.max(0, projectedVal(acct, m))
-        if (available < MIN_REBALANCE_UNIT_KRW) continue
+        if (available < minRebalanceUnitKrw) continue
         const sellAmt = Math.min(excess, available)
         delta[acct][m] -= sellAmt
         delta[acct].현금성자산 += sellAmt
@@ -331,7 +338,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
 
     // Step 3: Reinvest internal cash inside locked/closed accounts (keeping net external flow = 0)
     const lockedInternalAccts = accounts.filter((a) => {
-      const r = ACCOUNT_IPS_RULES[a]
+      const r = accountIpsRules[a]
       return r && !r.withdrawalAllowed
     })
 
@@ -346,14 +353,13 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     ]
 
     for (const acct of lockedInternalAccts) {
-      // Target a small cash buffer (~2% of account or existing cash min) inside locked account
       let availCash = Math.max(0, projectedVal(acct, '현금성자산'))
-      if (availCash < MIN_REBALANCE_UNIT_KRW) continue
+      if (availCash < minRebalanceUnitKrw) continue
 
       for (const m of buyOrderLocked) {
-        if (availCash < MIN_REBALANCE_UNIT_KRW) break
+        if (availCash < minRebalanceUnitKrw) break
         const need = workingGap[m]
-        if (need < MIN_REBALANCE_UNIT_KRW) continue
+        if (need < minRebalanceUnitKrw) continue
         const amt = Math.min(need, availCash)
         if (!canBuyInAccount(acct, m, amt)) continue
 
@@ -365,9 +371,13 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
       }
     }
 
-    // Step 4: Pool general withdrawable cash (한투, 금현물, 불리오) + expectedInflowKrw through 한투 Hub
+    // Step 4: Pool general withdrawable cash + expectedInflowKrw through Hub
     let hubPoolKrw = Number(req.expectedInflowKrw) || 0
-    for (const acct of ['금현물', '불리오', '한투']) {
+    const withdrawableAccts = [
+      ...accounts.filter((a) => a !== hubAcct && accountIpsRules[a]?.withdrawalAllowed),
+      hubAcct,
+    ]
+    for (const acct of withdrawableAccts) {
       const cashNow = Math.max(0, projectedVal(acct, '현금성자산'))
       if (cashNow > 0) {
         delta[acct].현금성자산 -= cashNow
@@ -389,12 +399,12 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
 
     for (const m of buyOrderHub) {
       let need = workingGap[m]
-      if (need < MIN_REBALANCE_UNIT_KRW || hubPoolKrw < MIN_REBALANCE_UNIT_KRW) continue
+      if (need < minRebalanceUnitKrw || hubPoolKrw < minRebalanceUnitKrw) continue
 
-      const candidates = BUY_PRIORITY[m] ?? []
+      const candidates = buyPriority[m] ?? []
       for (const acct of candidates) {
-        if (need < MIN_REBALANCE_UNIT_KRW || hubPoolKrw < MIN_REBALANCE_UNIT_KRW) break
-        const rule = ACCOUNT_IPS_RULES[acct]
+        if (need < minRebalanceUnitKrw || hubPoolKrw < minRebalanceUnitKrw) break
+        const rule = accountIpsRules[acct]
         if (!rule) continue
         // Closed accounts cannot accept external hub transfers
         if (!rule.allowNewContribution) continue
@@ -410,7 +420,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
         }
 
         const amt = Math.min(need, cap)
-        if (amt < MIN_REBALANCE_UNIT_KRW) continue
+        if (amt < minRebalanceUnitKrw) continue
         if (!canBuyInAccount(acct, m, amt)) continue
 
         delta[acct][m] += amt
@@ -420,8 +430,8 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
       }
     }
 
-    // Step 5: Park remaining hubPoolKrw as cash in 한투 (or distribute back if negative)
-    delta['한투'].현금성자산 += hubPoolKrw
+    // Step 5: Park remaining hubPoolKrw as cash in hub
+    delta[hubAcct].현금성자산 += hubPoolKrw
   }
 
   // -------------------------------------------------------------------------
@@ -480,7 +490,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
                 suggestedName: matchingHolding?.상품명 || matchingHolding?.종목명,
                 currentPriceKrw: px > 0 ? px : undefined,
                 estimatedShares: px > 0 ? Math.max(1, Math.round(actualTake / px)) : undefined,
-                taxNote: getTaxNoteForAccount(acct, 'SELL'),
+                taxNote: getTaxNoteForAccount(acct, 'SELL', accountIpsRules),
               })
             }
           }
@@ -531,7 +541,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
             suggestedName: matchingHolding?.상품명 || matchingHolding?.종목명,
             currentPriceKrw: px > 0 ? px : undefined,
             estimatedShares: px > 0 ? Math.max(1, Math.round(remDelta / px)) : undefined,
-            taxNote: getTaxNoteForAccount(acct, 'BUY'),
+            taxNote: getTaxNoteForAccount(acct, 'BUY', accountIpsRules),
           })
         }
       }
@@ -556,7 +566,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     }
 
     let dcIrpRiskyRatioPct: number | undefined
-    const rule = ACCOUNT_IPS_RULES[acct]
+    const rule = accountIpsRules[acct]
     if (rule && rule.riskyAssetLimit !== null && targetAcctTotal > 0) {
       const safeAssets =
         projectedVal(acct, '시장형채권') +
@@ -576,21 +586,21 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
       dcIrpRiskyRatioPct,
     })
 
-    if (acct !== '한투' && Math.abs(netFlow) >= MIN_REBALANCE_UNIT_KRW) {
+    if (acct !== hubAcct && Math.abs(netFlow) >= minRebalanceUnitKrw) {
       if (netFlow > 0) {
         transferPlan.push({
-          fromAccount: '한투',
+          fromAccount: hubAcct,
           toAccount: acct,
           amountKrw: netFlow,
           reason:
-            ACCOUNT_IPS_RULES[acct]?.fundedFromHub === '한투'
-              ? `${acct} 신규 배분 재원 이체 (${ACCOUNT_IPS_RULES[acct].role})`
+            accountIpsRules[acct]?.fundedFromHub === hubAcct
+              ? `${acct} 신규 배분 재원 이체 (${accountIpsRules[acct].role})`
               : `${acct} 목표 비중 복원 자금 이체`,
         })
       } else {
         transferPlan.push({
           fromAccount: acct,
-          toAccount: '한투',
+          toAccount: hubAcct,
           amountKrw: -netFlow,
           reason: `${acct} 초과분 매도 대금 중앙 허브 회수`,
         })
@@ -601,13 +611,13 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
   // Evaluate ALM & IPS constraints
   const violations: ConstraintViolation[] = []
   const nonPensionDebtBufferBeforeKrw = roundKrw(
-    NON_PENSION_MORTGAGE_ACCOUNTS.reduce(
+    nonPensionMortgageAccounts.reduce(
       (sum, a) => sum + (curMatrix[a]?.만기보유채권 ?? 0) + (curMatrix[a]?.현금성자산 ?? 0),
       0
     )
   )
   const nonPensionDebtBufferAfterKrw = roundKrw(
-    NON_PENSION_MORTGAGE_ACCOUNTS.reduce(
+    nonPensionMortgageAccounts.reduce(
       (sum, a) => sum + projectedVal(a, '만기보유채권') + projectedVal(a, '현금성자산'),
       0
     )
@@ -617,7 +627,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     violations.push({
       severity: 'warning',
       code: 'MATURITY_DEBT_BUFFER_SHORTFALL',
-      message: `비연금 인출가능 계좌(한투·한투ISA·불리오)의 만기보유채권+현금성 합계(${Math.round(
+      message: `비연금 인출가능 계좌(${nonPensionMortgageAccounts.join('·')})의 만기보유채권+현금성 합계(${Math.round(
         nonPensionDebtBufferAfterKrw / 10_000
       ).toLocaleString()}만 원)가 만기상환 부채 상환 하한(${Math.round(
         mortgageFloor / 10_000
@@ -628,12 +638,14 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
   }
 
   for (const s of accountSummaries) {
-    if (s.dcIrpRiskyRatioPct !== undefined && s.dcIrpRiskyRatioPct > 70.0) {
+    const rule = accountIpsRules[s.account]
+    const limitPct = rule?.riskyAssetLimit != null ? rule.riskyAssetLimit * 100 : null
+    if (s.dcIrpRiskyRatioPct !== undefined && limitPct !== null && s.dcIrpRiskyRatioPct > limitPct) {
       violations.push({
         severity: 'error',
         account: s.account,
         code: 'DC_IRP_70_CAP_BREACH',
-        message: `${s.account} 위험자산 비중(${s.dcIrpRiskyRatioPct.toFixed(1)}%)이 퇴직연금 법정 한도(70%)를 초과했습니다.`,
+        message: `${s.account} 위험자산 비중(${s.dcIrpRiskyRatioPct.toFixed(1)}%)이 퇴직연금 법정 한도(${limitPct.toFixed(0)}%)를 초과했습니다.`,
       })
     }
   }

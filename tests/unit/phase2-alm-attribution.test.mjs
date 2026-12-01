@@ -1,17 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import {
+  FIXTURE_ALM_CONFIG,
+  FIXTURE_REF_WEIGHTS_9,
+  FIXTURE_SAA_WEIGHTS_9,
+  FIXTURE_TAA_WEIGHTS_9,
+  createFixtureBundle,
+} from './fixtures/parameter-bundle-fixture.mjs'
 
 const require = createRequire(import.meta.url)
 
 const types = require('../../.tmp-test/alm-tpa-types.js')
-const opt = require('../../.tmp-test/saa-taa-optimizer.js')
+const ptypes = require('../../.tmp-test/parameter-types.js')
 const alm = require('../../.tmp-test/alm-projection.js')
 const attr = require('../../.tmp-test/attribution-engine.js')
 const bt = require('../../.tmp-test/backtest.js')
 
-test('computeHouseholdBalanceSheet computes leverage and ICR accurately', () => {
-  const bs = alm.computeHouseholdBalanceSheet(506_046_857, null, 8_790_000, 2026)
+const BUNDLE = createFixtureBundle(ptypes.hydrateParameterBundle)
+
+test('computeHouseholdBalanceSheet computes leverage and ICR accurately from DB almConfig', () => {
+  const bs = alm.computeHouseholdBalanceSheet(506_046_857, FIXTURE_ALM_CONFIG, 8_790_000, 2026)
   assert.equal(bs.investmentDebtKrw, 120_000_000)
   assert.equal(bs.maturityDebtKrw, 70_000_000)
   assert.equal(bs.netInvestmentCapitalKrw, 386_046_857)
@@ -21,7 +30,7 @@ test('computeHouseholdBalanceSheet computes leverage and ICR accurately', () => 
   assert.equal(bs.currentAge, 42)
 })
 
-test('computeMortgage2029Tracker measures non-pension buffer & shortfall correctly', () => {
+test('computeMaturityDebtTracker measures non-pension buffer & shortfall correctly', () => {
   const accountAllocation = [
     { 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 한투: 7_466_863, 한투ISA: 5_047_839 },
     { 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '안전자산', 엔투하영: 3_300_000 }, // excluded (엔투하영)
@@ -30,7 +39,13 @@ test('computeMortgage2029Tracker measures non-pension buffer & shortfall correct
     { 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 한투ISA: 252_797, 농협IRP: 3_674_809 }, // IRP excluded
   ]
 
-  const tracker = alm.computeMortgage2029Tracker(accountAllocation, null, [], '2026-11-26')
+  const tracker = alm.computeMaturityDebtTracker(
+    accountAllocation,
+    FIXTURE_ALM_CONFIG,
+    [],
+    BUNDLE.nonPensionMortgageAccounts,
+    '2026-11-26'
+  )
   const expected = 7_466_863 + 5_047_839 + 9_189_635 + 9_194_472 + 252_797
   assert.equal(tracker.currentBufferKrw, expected)
   assert.equal(tracker.shortfallKrw, 70_000_000 - expected)
@@ -41,6 +56,7 @@ test('computeMortgage2029Tracker measures non-pension buffer & shortfall correct
 test('projectAlm30Years handles Bond Tent glide path and 2029 debt payoff', () => {
   const schedules = [
     {
+      id: 1,
       title: '한투 월급 순저축',
       account: '한투',
       flow_type: 'salary_saving',
@@ -52,6 +68,7 @@ test('projectAlm30Years handles Bond Tent glide path and 2029 debt payoff', () =
       is_active: true,
     },
     {
+      id: 2,
       title: '주담대 만기 상환',
       account: '한투',
       flow_type: 'debt_principal',
@@ -65,23 +82,19 @@ test('projectAlm30Years handles Bond Tent glide path and 2029 debt payoff', () =
   ]
   const pts = alm.projectAlm30Years({
     currentTotalAssetsKrw: 506_046_857,
-    almConfig: null,
+    almConfig: FIXTURE_ALM_CONFIG,
     schedules,
     startYear: 2026,
     horizonYears: 30,
   })
   assert.equal(pts.length, 31)
-  // 2026 (age 42) -> 75% equity, debt 1.9억
   assert.equal(pts[0].targetEquityPct, 75)
   assert.equal(pts[0].remainingDebtKrw, 190_000_000)
-  // 2029 (year 2029): 7,000만 mortgage paid off -> remaining debt drops to 1.2억
   const pt2029 = pts.find((p) => p.year === 2029)
   assert.equal(pt2029.remainingDebtKrw, 120_000_000)
   assert.ok(pt2029.events.includes('주담대 만기 상환'))
-  // 2046 (age 62): Bond Tent target 60%
   const pt2046 = pts.find((p) => p.year === 2046)
   assert.equal(pt2046.targetEquityPct, 60)
-  // Optimistic > Base > Pessimistic
   assert.ok(pts[30].optimisticNetKrw > pts[30].baseNetKrw)
   assert.ok(pts[30].baseNetKrw > pts[30].pessimisticNetKrw)
 })
@@ -96,9 +109,9 @@ test('computeFiveStageAttribution satisfies exact additive identity', () => {
   bmDailyReturns.현금성자산 = [0, 0.0001, 0.0001, 0.0001]
 
   const actualDailyWeights = dates.map(() => ({
-    ...opt.DEFAULT_TAA_WEIGHTS_9,
-    선진국주식: opt.DEFAULT_TAA_WEIGHTS_9.선진국주식 + 3,
-    만기보유채권: opt.DEFAULT_TAA_WEIGHTS_9.만기보유채권 - 3,
+    ...FIXTURE_TAA_WEIGHTS_9,
+    선진국주식: FIXTURE_TAA_WEIGHTS_9.선진국주식 + 3,
+    만기보유채권: FIXTURE_TAA_WEIGHTS_9.만기보유채권 - 3,
   }))
   const myPfDailyReturns = [0, 0.011, -0.004, 0.009]
 
@@ -107,9 +120,9 @@ test('computeFiveStageAttribution satisfies exact additive identity', () => {
     bmDailyReturns,
     myPfDailyReturns,
     actualDailyWeights,
-    refWeights: opt.DEFAULT_REF_WEIGHTS_9,
-    saaWeights: opt.DEFAULT_SAA_WEIGHTS_9,
-    taaWeights: opt.DEFAULT_TAA_WEIGHTS_9,
+    refWeights: FIXTURE_REF_WEIGHTS_9,
+    saaWeights: FIXTURE_SAA_WEIGHTS_9,
+    taaWeights: FIXTURE_TAA_WEIGHTS_9,
   })
 
   const bd = res.breakdown
@@ -135,7 +148,14 @@ test('computeCoreSatelliteXRay classifies holdings and detects Satellite > 20% b
     { ticker_code: '360200', asset_name: 'ACE미국S&P500', strategy_role: 'core', factor_cluster: 'S&P500', economic_currency: 'USD', is_pension_safe_override: false, equity_beta_override: null },
     { ticker_code: '446770', asset_name: 'ACE글로벌반도체TOP4', strategy_role: 'satellite', factor_cluster: 'AI/반도체', economic_currency: 'USD', is_pension_safe_override: false, equity_beta_override: null },
   ]
-  const res = attr.computeCoreSatelliteXRay({ holdings, strategyTags })
+  const res = attr.computeCoreSatelliteXRay({
+    holdings,
+    strategyTags,
+    params: BUNDLE,
+    refWeights: FIXTURE_REF_WEIGHTS_9,
+    saaWeights: FIXTURE_SAA_WEIGHTS_9,
+    taaWeights: FIXTURE_TAA_WEIGHTS_9,
+  })
   assert.equal(res.corePct, 70)
   assert.equal(res.satellitePct, 30)
   assert.equal(res.maxClusterName, 'S&P500')

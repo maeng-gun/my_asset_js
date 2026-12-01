@@ -14,14 +14,22 @@ export function Tabs({
   activeTab,
   onChange,
   className,
+  wrap = false,
 }: {
   tabs: TabItem[]
   activeTab: string
   onChange: (id: string) => void
   className?: string
+  wrap?: boolean
 }) {
   return (
-    <div className={cn('flex items-center gap-1 p-1 bg-slate-900/90 rounded-xl border border-slate-800/80 overflow-x-auto no-scrollbar', className)}>
+    <div
+      className={cn(
+        'flex items-center gap-1 p-1 bg-slate-900/90 rounded-xl border border-slate-800/80',
+        wrap ? 'flex-wrap' : 'overflow-x-auto no-scrollbar',
+        className
+      )}
+    >
       {tabs.map((tab) => {
         const Icon = tab.icon
         const isActive = activeTab === tab.id

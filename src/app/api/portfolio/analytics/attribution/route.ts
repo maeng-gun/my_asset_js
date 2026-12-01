@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server'
-import YahooFinance from 'yahoo-finance2'
 import { format, subDays } from 'date-fns'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { TABLES } from '@/lib/supabase/tables'
@@ -12,17 +11,9 @@ import {
   createZeroWeights9,
   normalizeWeights9,
 } from '@/lib/engine/alm-tpa-types'
-import {
-  DEFAULT_REF_WEIGHTS_9,
-  DEFAULT_SAA_WEIGHTS_9,
-  DEFAULT_TAA_WEIGHTS_9,
-} from '@/lib/engine/saa-taa-optimizer'
-import {
-  MAJOR_9_BM_TICKERS,
-  computeFiveStageAttribution,
-} from '@/lib/engine/attribution-engine'
-
-const yahooFinance = new YahooFinance()
+import { computeFiveStageAttribution } from '@/lib/engine/attribution-engine'
+import { DatePricePoint, fetchKrwPriceSeries, stitchKrwSeries } from '@/lib/engine/fx-benchmark'
+import { getActiveParameterBundle } from '@/lib/actions/db'
 
 interface ReturnRow {
   기준일: string
@@ -43,8 +34,9 @@ export async function GET(req: NextRequest) {
     const startDate = searchParams.get('startDate') || defaultStart
     const endDate = searchParams.get('endDate') || todayStr
 
-    // 1. Fetch current policies + return rows in [startDate, endDate]
-    const [{ data: policyRows }, returnRows] = await Promise.all([
+    // 1. Fetch active parameter bundle, current policies & return rows in [startDate, endDate]
+    const [activeBundle, { data: policyRows }, returnRows] = await Promise.all([
+      getActiveParameterBundle(),
       supabase
         .from(TABLES.allocation_policies)
         .select('*')
@@ -74,16 +66,32 @@ export async function GET(req: NextRequest) {
       })(),
     ])
 
+    if (!activeBundle) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'NO_ACTIVE_PARAMETER_SET',
+          message:
+            '활성화된 모델 파라미터 세트가 없습니다. [배분전략 > 0. 모델 파라미터 관리]에서 세트를 승인해 주세요.',
+        },
+        { status: 422 }
+      )
+    }
+
+    const bmTickers = Object.fromEntries(
+      MAJOR_9_KEYS.map((k) => [k, activeBundle.benchmarks[k].primaryTicker])
+    ) as Record<Major9Key, string>
+
     const policies = (policyRows || []) as AllocationPolicyRow[]
     const refWeights = policies.find((p) => p.policy_type === 'REF')?.weights_9
       ? normalizeWeights9(policies.find((p) => p.policy_type === 'REF')!.weights_9)
-      : DEFAULT_REF_WEIGHTS_9
+      : activeBundle.refWeights
     const saaWeights = policies.find((p) => p.policy_type === 'SAA')?.weights_9
       ? normalizeWeights9(policies.find((p) => p.policy_type === 'SAA')!.weights_9)
-      : DEFAULT_SAA_WEIGHTS_9
+      : refWeights
     const taaWeights = policies.find((p) => p.policy_type === 'TAA')?.weights_9
       ? normalizeWeights9(policies.find((p) => p.policy_type === 'TAA')!.weights_9)
-      : DEFAULT_TAA_WEIGHTS_9
+      : saaWeights
 
     const normalized = returnRows.map((r) => ({
       ...r,
@@ -108,7 +116,7 @@ export async function GET(req: NextRequest) {
         tradingDays: uniqueDates.length,
         ...empty,
         policiesUsed: { refWeights, saaWeights, taaWeights },
-        bmTickers: MAJOR_9_BM_TICKERS,
+        bmTickers,
       })
     }
 
@@ -171,40 +179,34 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 3. Fetch benchmark prices for 8 ETFs over [startDate - 10d, endDate]
+    // 3. Fetch KRW-converted benchmark prices for 8 ETFs over [startDate - 10d, endDate]
     const fetchStart = format(subDays(new Date(uniqueDates[0]), 10), 'yyyy-MM-dd')
-    const queryOptions = {
-      period1: fetchStart,
-      period2: endDate,
-      interval: '1d' as const,
-    }
-
     const etfKeys = MAJOR_9_KEYS.filter((k) => k !== '현금성자산')
-    const bmPriceMaps = new Map<Major9Key, Array<{ date: string; px: number }>>()
+    const fxCache = new Map<string, DatePricePoint[]>()
+    const bmPriceMaps = new Map<Major9Key, DatePricePoint[]>()
 
     await Promise.all(
       etfKeys.map(async (k) => {
-        const ticker = MAJOR_9_BM_TICKERS[k]
-        const rows = await (
-          yahooFinance.historical(ticker, queryOptions) as Promise<
-            Array<{ date?: Date; adjClose?: number; close?: number }>
-          >
-        ).catch(() => [])
-        const sorted = rows
-          .filter((r) => r.date && (r.adjClose ?? r.close))
-          .map((r) => ({
-            date: format(r.date!, 'yyyy-MM-dd'),
-            px: Number(r.adjClose ?? r.close),
-          }))
-          .sort((a, b) => a.date.localeCompare(b.date))
-        bmPriceMaps.set(k, sorted)
+        const bmCfg = activeBundle.benchmarks[k]
+        const [primaryRes, proxyRes] = await Promise.all([
+          fetchKrwPriceSeries(bmCfg.primaryTicker, bmCfg.primaryCurrency, fetchStart, endDate, fxCache),
+          bmCfg.proxyTicker && bmCfg.proxyTicker !== bmCfg.primaryTicker
+            ? fetchKrwPriceSeries(bmCfg.proxyTicker, bmCfg.proxyCurrency, fetchStart, endDate, fxCache)
+            : Promise.resolve({ ticker: '', currency: 'KRW' as const, points: [] as DatePricePoint[] }),
+        ])
+        const { points } = stitchKrwSeries(
+          primaryRes.points,
+          proxyRes.points,
+          fetchStart,
+          activeBundle.estimationRules.minPrimaryCoverageRatio
+        )
+        bmPriceMaps.set(k, points)
       })
     )
 
     const bmDailyReturns = {} as Record<Major9Key, number[]>
     for (const k of etfKeys) {
       let series = bmPriceMaps.get(k) ?? []
-      // Fallback for 시장형채권 if Yahoo data is empty
       if (series.length < 2 && k === '시장형채권') {
         series = bmPriceMaps.get('만기보유채권') ?? []
       }
@@ -229,7 +231,8 @@ export async function GET(req: NextRequest) {
       }
       bmDailyReturns[k] = rets
     }
-    bmDailyReturns.현금성자산 = uniqueDates.map((_, idx) => (idx === 0 ? 0 : 0.0265 / 252))
+    const cashDailyRet = activeBundle.rates.riskFreeRatePct / 100 / 252
+    bmDailyReturns.현금성자산 = uniqueDates.map((_, idx) => (idx === 0 ? 0 : cashDailyRet))
 
     const result = computeFiveStageAttribution({
       dates: uniqueDates,
@@ -248,7 +251,7 @@ export async function GET(req: NextRequest) {
       tradingDays: uniqueDates.length,
       ...result,
       policiesUsed: { refWeights, saaWeights, taaWeights },
-      bmTickers: MAJOR_9_BM_TICKERS,
+      bmTickers,
     })
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Attribution analytics error'
