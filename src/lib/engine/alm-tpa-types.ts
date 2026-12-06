@@ -413,9 +413,50 @@ export interface AlmCashflowScheduleRow {
   start_date: string
   end_date: string | null
   is_active: boolean
+  liability_id?: number | null
   note?: string | null
   created_at?: string
   updated_at?: string
+}
+
+export type LiabilityRateType = 'fixed' | 'floating_deposit' | 'floating_market'
+export type LiabilityInterestCadence = 'annual' | 'monthly'
+export type LiabilityTxType = 'drawdown' | 'repayment' | 'interest'
+
+export interface LiabilityRow {
+  id: number
+  title: string
+  lender: string | null
+  maturity_date: string | null
+  note: string | null
+  annual_rate_pct: number
+  rate_type: LiabilityRateType
+  interest_cadence: LiabilityInterestCadence
+  repay_at_maturity: boolean
+  non_pension_only: boolean
+  interest_account: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface LiabilityTransactionRow {
+  id: number
+  liability_id: number
+  tx_date: string
+  tx_type: LiabilityTxType
+  amount_krw: number
+  note: string | null
+  created_at?: string
+  updated_at?: string
+}
+
+export interface LiabilityWithSummary extends LiabilityRow {
+  current_principal_krw: number
+  total_drawdown_krw: number
+  total_repayment_krw: number
+  total_interest_paid_krw: number
+  first_drawdown_date: string | null
+  status: 'active' | 'repaid'
 }
 
 export interface AllocationPolicyRow {

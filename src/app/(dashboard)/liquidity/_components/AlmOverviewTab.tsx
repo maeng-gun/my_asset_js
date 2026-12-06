@@ -7,6 +7,7 @@ import {
   AccountAllocationLike,
   AlmCashflowScheduleRow,
   AlmConfigRow,
+  LiabilityWithSummary,
 } from '@/lib/engine/alm-tpa-types'
 import {
   computeHouseholdBalanceSheet,
@@ -21,6 +22,7 @@ import { AlertTriangle, RotateCcw } from 'lucide-react'
 interface AlmOverviewTabProps {
   summary: LatestPortfolioSummary | undefined
   almConfig: AlmConfigRow | null
+  liabilities: LiabilityWithSummary[]
   schedules: AlmCashflowScheduleRow[]
   evalTrend: Array<{
     기준일: string
@@ -37,6 +39,7 @@ interface AlmOverviewTabProps {
 export function AlmOverviewTab({
   summary,
   almConfig,
+  liabilities,
   schedules,
   evalTrend,
   nonPensionMortgageAccounts,
@@ -65,27 +68,28 @@ export function AlmOverviewTab({
       computeHouseholdBalanceSheet(
         currentTotalAssetsKrw,
         almConfig,
+        liabilities,
         8_790_000,
         currentYear
       ),
-    [currentTotalAssetsKrw, almConfig, currentYear]
+    [currentTotalAssetsKrw, almConfig, liabilities, currentYear]
   )
 
   const maturityTracker = useMemo(
     () =>
       computeMaturityDebtTracker(
         accountAllo,
-        almConfig,
+        liabilities,
         schedules,
         nonPensionMortgageAccounts,
         asOfDate
       ),
-    [accountAllo, almConfig, schedules, nonPensionMortgageAccounts, asOfDate]
+    [accountAllo, liabilities, schedules, nonPensionMortgageAccounts, asOfDate]
   )
 
   const unmatchedMaturityDebts = useMemo(
-    () => findUnmatchedMaturityDebts(almConfig, schedules),
-    [almConfig, schedules]
+    () => findUnmatchedMaturityDebts(liabilities, schedules),
+    [liabilities, schedules]
   )
 
   const projection30Y = useMemo(
@@ -93,14 +97,16 @@ export function AlmOverviewTab({
       projectAlm30Years({
         currentTotalAssetsKrw,
         almConfig,
+        liabilities,
         schedules,
+        asOfDate,
         startYear: currentYear,
         horizonYears: 30,
         pessimisticReturnPct: pessRatePct,
         baseReturnPct: baseRatePct,
         optimisticReturnPct: optRatePct,
       }),
-    [currentTotalAssetsKrw, almConfig, schedules, currentYear, pessRatePct, baseRatePct, optRatePct]
+    [currentTotalAssetsKrw, almConfig, liabilities, schedules, asOfDate, currentYear, pessRatePct, baseRatePct, optRatePct]
   )
 
   // 1Y Pure Cashflow Trend Chart

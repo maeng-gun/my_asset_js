@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { LatestPortfolioSummary, ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { createGroupOrderComparator } from '@/lib/engine/valuation'
+import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 
 const TABS: TabItem[] = [
   { id: 'allocation', label: '계좌별 자산배분', icon: Grid },
@@ -50,6 +51,16 @@ export default function HoldingsPage() {
       groups && groups.length > 0 ? groups : summary?.account_allocation
     return [...list].sort(createGroupOrderComparator(groupOrderSource))
   }, [summary?.t_comm10, summary?.account_allocation, groups])
+
+  useRegisterAgentPageContext({
+    route: '/holdings',
+    page_title: '보유현황',
+    active_tab: activeTab,
+    summary: {
+      as_of_date: summary?.기준일 ?? null,
+      holdings_count: summary?.t_comm10?.length ?? 0,
+    },
+  })
 
   // TSV 클립보드 엑셀 복사 핸들러 (R Shiny fallbackCopyTextToClipboard 완벽 호환)
   const handleCopyExcel = () => {

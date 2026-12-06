@@ -1,0 +1,489 @@
+'use client'
+
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { usePathname } from 'next/navigation'
+import {
+  abortAgentChat,
+  approveToolExecution,
+  createAgentSession,
+  deleteAgentSession,
+  fetchAgentHealth,
+  fetchAlertsSummary,
+  getDesktopAgentConfig,
+  getSessionMessages,
+  listAgentSessions,
+  streamAgentChat,
+} from '@/lib/agent/client'
+import type {
+  AgentAlertsSummary,
+  AgentHealthResponse,
+  AgentMessage,
+  AgentModelOption,
+  AgentSession,
+  AgentStreamState,
+  DesktopAgentConfig,
+  OutputEnvelope,
+  ScreenContextSnapshot,
+} from '@/lib/agent/types'
+
+export interface LaunchModulePayload {
+  moduleId?: string
+  title: string
+  prompt: string
+  preferredModel?: string
+  includeScreenContext?: boolean
+}
+
+interface AgentContextValue {
+  isDesktopAvailable: boolean
+  health: AgentHealthResponse | null
+  alertsSummary: AgentAlertsSummary | null
+  isOpen: boolean
+  setIsOpen: (open: boolean) => void
+  sessions: AgentSession[]
+  activeSessionId: string | null
+  selectSession: (sessionId: string) => Promise<void>
+  startNewSession: (title?: string, model?: string) => Promise<AgentSession | null>
+  removeSession: (sessionId: string) => Promise<void>
+  messages: AgentMessage[]
+  streamState: AgentStreamState
+  isStreaming: boolean
+  selectedModel: string
+  setSelectedModel: (model: string) => void
+  models: AgentModelOption[]
+  contextEnabled: boolean
+  setContextEnabled: (enabled: boolean) => void
+  authError: string | null
+  registerPageContext: (ctx: ScreenContextSnapshot) => void
+  unregisterPageContext: (route: string) => void
+  sendMessage: (
+    text: string,
+    opts?: { screenshotBase64?: string | null; overrideSessionId?: string; overrideModel?: string; forceContext?: boolean }
+  ) => Promise<void>
+  abortActiveStream: () => Promise<void>
+  respondApproval: (approvalId: string, decision: 'approve' | 'reject') => Promise<void>
+  launchModule: (payload: LaunchModulePayload) => Promise<void>
+}
+
+const AgentContext = createContext<AgentContextValue | null>(null)
+
+function buildFallbackScreenContext(pathname: string): ScreenContextSnapshot {
+  let fallbackText = ''
+  if (typeof document !== 'undefined') {
+    const main = document.querySelector('main')
+    if (main) {
+      fallbackText = (main.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 2000)
+    }
+  }
+  return {
+    context_enabled: true,
+    route: pathname || '/',
+    page_title: typeof document !== 'undefined' ? document.title : undefined,
+    fallback_text: fallbackText,
+  }
+}
+
+export function AgentProvider({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname()
+  const [desktopCfg, setDesktopCfg] = useState<DesktopAgentConfig | null>(null)
+  const [health, setHealth] = useState<AgentHealthResponse | null>(null)
+  const [alertsSummary, setAlertsSummary] = useState<AgentAlertsSummary | null>(null)
+  const [isOpen, setIsOpen] = useState(false)
+  const [sessions, setSessions] = useState<AgentSession[]>([])
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [messages, setMessages] = useState<AgentMessage[]>([])
+  const [streamState, setStreamState] = useState<AgentStreamState>('idle')
+  const [selectedModel, setSelectedModel] = useState<string>('gemini-3.1-pro')
+  const [contextEnabled, setContextEnabled] = useState<boolean>(true)
+  const [authError, setAuthError] = useState<string | null>(null)
+
+  const pageContextMapRef = useRef<Map<string, ScreenContextSnapshot>>(new Map())
+  const abortControllerRef = useRef<AbortController | null>(null)
+
+  const isStreaming = streamState !== 'idle'
+  const isDesktopAvailable = Boolean(desktopCfg && health?.status === 'ok')
+
+  // Detect window.__DESKTOP_AGENT_CONFIG__ injected by pywebview
+  useEffect(() => {
+    const check = () => {
+      const cfg = getDesktopAgentConfig()
+      if (cfg) setDesktopCfg(cfg)
+    }
+    check()
+    const onReady = () => check()
+    window.addEventListener('desktop-agent-ready', onReady)
+    const timer = window.setInterval(check, 1000)
+    return () => {
+      window.removeEventListener('desktop-agent-ready', onReady)
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  // Bootstrap health, alerts badge, and sessions once desktop config is ready
+  useEffect(() => {
+    if (!desktopCfg) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const h = await fetchAgentHealth(desktopCfg)
+        if (cancelled) return
+        setHealth(h)
+        if (h.config?.default_model) {
+          setSelectedModel(h.config.default_model)
+        }
+        const [sessList, alerts] = await Promise.all([
+          listAgentSessions(desktopCfg).catch(() => []),
+          fetchAlertsSummary(desktopCfg).catch(() => null),
+        ])
+        if (cancelled) return
+        setSessions(sessList)
+        if (alerts) setAlertsSummary(alerts)
+        if (sessList.length > 0 && !activeSessionId) {
+          setActiveSessionId(sessList[0].id)
+          const msgs = await getSessionMessages(desktopCfg, sessList[0].id).catch(() => [])
+          if (!cancelled) setMessages(msgs)
+        }
+      } catch {
+        // Sidecar not ready yet
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [desktopCfg]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const registerPageContext = useCallback((ctx: ScreenContextSnapshot) => {
+    pageContextMapRef.current.set(ctx.route, ctx)
+  }, [])
+
+  const unregisterPageContext = useCallback((route: string) => {
+    pageContextMapRef.current.delete(route)
+  }, [])
+
+  const selectSession = useCallback(
+    async (sessionId: string) => {
+      if (!desktopCfg) return
+      setActiveSessionId(sessionId)
+      const found = sessions.find((s) => s.id === sessionId)
+      if (found?.model) setSelectedModel(found.model)
+      const msgs = await getSessionMessages(desktopCfg, sessionId).catch(() => [])
+      setMessages(msgs)
+    },
+    [desktopCfg, sessions]
+  )
+
+  const startNewSession = useCallback(
+    async (title?: string, model?: string): Promise<AgentSession | null> => {
+      if (!desktopCfg) return null
+      const created = await createAgentSession(desktopCfg, {
+        title: title || '새 대화',
+        model: model || selectedModel,
+      })
+      setSessions((prev) => [created, ...prev])
+      setActiveSessionId(created.id)
+      setMessages([])
+      return created
+    },
+    [desktopCfg, selectedModel]
+  )
+
+  const removeSession = useCallback(
+    async (sessionId: string) => {
+      if (!desktopCfg) return
+      await deleteAgentSession(desktopCfg, sessionId)
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId))
+      if (activeSessionId === sessionId) {
+        setActiveSessionId(null)
+        setMessages([])
+      }
+    },
+    [desktopCfg, activeSessionId]
+  )
+
+  const abortActiveStream = useCallback(async () => {
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = null
+    if (desktopCfg && activeSessionId) {
+      await abortAgentChat(desktopCfg, activeSessionId).catch(() => {})
+    }
+    setStreamState('idle')
+  }, [desktopCfg, activeSessionId])
+
+  const sendMessage = useCallback(
+    async (
+      text: string,
+      opts?: {
+        screenshotBase64?: string | null
+        overrideSessionId?: string
+        overrideModel?: string
+        forceContext?: boolean
+      }
+    ) => {
+      if (!desktopCfg || !text.trim()) return
+
+      let targetSessionId = opts?.overrideSessionId || activeSessionId
+      const targetModel = opts?.overrideModel || selectedModel
+
+      if (!targetSessionId) {
+        const created = await startNewSession(text.trim().slice(0, 32), targetModel)
+        if (!created) return
+        targetSessionId = created.id
+      }
+
+      const useCtx = opts?.forceContext ?? contextEnabled
+      let screenCtx: ScreenContextSnapshot | null = null
+      if (useCtx) {
+        const registered = pageContextMapRef.current.get(pathname)
+        screenCtx = registered
+          ? { ...registered, context_enabled: true }
+          : buildFallbackScreenContext(pathname)
+      }
+
+      const userMsg: AgentMessage = {
+        id: `user-${Date.now()}`,
+        role: 'user',
+        content: text,
+        timestamp: new Date().toISOString(),
+      }
+      const assistantId = `assistant-${Date.now()}`
+      const assistantMsg: AgentMessage = {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        timestamp: new Date().toISOString(),
+        envelopes: [],
+        tool_calls: [],
+        approvals: [],
+      }
+
+      setMessages((prev) => [...prev, userMsg, assistantMsg])
+      setStreamState('thinking')
+      setAuthError(null)
+
+      const ctrl = new AbortController()
+      abortControllerRef.current = ctrl
+
+      await streamAgentChat(
+        desktopCfg,
+        {
+          session_id: targetSessionId,
+          message: text,
+          model: targetModel,
+          screen_context: screenCtx,
+          screenshot_base64: opts?.screenshotBase64 || null,
+        },
+        {
+          onEvent: (eventName, data) => {
+            if (eventName === 'status') {
+              const st = String(data.state || 'running') as AgentStreamState
+              setStreamState(st)
+            } else if (eventName === 'token') {
+              const chunk = String(data.text || '')
+              setMessages((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + chunk } : m))
+              )
+            } else if (eventName === 'tool_call') {
+              setStreamState('tool_running')
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        tool_calls: [
+                          ...(m.tool_calls || []),
+                          {
+                            call_id: String(data.call_id || ''),
+                            tool_name: String(data.tool_name || 'tool'),
+                            args_summary: String(data.args_summary || ''),
+                            auto_approved: Boolean(data.auto_approved),
+                            status: 'running',
+                          },
+                        ],
+                      }
+                    : m
+                )
+              )
+            } else if (eventName === 'tool_result') {
+              const tName = String(data.tool_name || '')
+              const ok = Boolean(data.ok)
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        tool_calls: (m.tool_calls || []).map((tc) =>
+                          tc.tool_name === tName && tc.status === 'running'
+                            ? { ...tc, status: ok ? 'done' : 'blocked', preview: String(data.preview || '') }
+                            : tc
+                        ),
+                      }
+                    : m
+                )
+              )
+            } else if (eventName === 'tool_approval_required') {
+              setStreamState('waiting_approval')
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        approvals: [
+                          ...(m.approvals || []),
+                          {
+                            approval_id: String(data.approval_id || ''),
+                            tool_name: String(data.tool_name || ''),
+                            args_summary: String(data.args_summary || ''),
+                            reason: String(data.reason || ''),
+                          },
+                        ],
+                      }
+                    : m
+                )
+              )
+            } else if (eventName === 'envelope') {
+              const env = data as unknown as OutputEnvelope
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId ? { ...m, envelopes: [...(m.envelopes || []), env] } : m
+                )
+              )
+            } else if (eventName === 'error') {
+              const code = String(data.code || 'RUNTIME_ERROR')
+              const msg = String(data.message || '알 수 없는 오류')
+              if (code === 'AUTH_EXPIRED') {
+                setAuthError('Antigravity OAuth 로그인이 만료되었습니다. 터미널에서 `agy login` 실행 후 새로고침하세요.')
+              }
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? { ...m, content: m.content + `\n\n> ⚠️ **오류 (${code})**: ${msg}` }
+                    : m
+                )
+              )
+            }
+          },
+          onError: (err) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, content: m.content + `\n\n> ⚠️ **연결 오류**: ${err.message}` }
+                  : m
+              )
+            )
+            setStreamState('idle')
+          },
+          onComplete: () => {
+            setStreamState('idle')
+            abortControllerRef.current = null
+            if (desktopCfg) {
+              listAgentSessions(desktopCfg)
+                .then(setSessions)
+                .catch(() => {})
+            }
+          },
+        },
+        ctrl.signal
+      )
+    },
+    [desktopCfg, activeSessionId, selectedModel, contextEnabled, pathname, startNewSession]
+  )
+
+  const respondApproval = useCallback(
+    async (approvalId: string, decision: 'approve' | 'reject') => {
+      if (!desktopCfg || !activeSessionId) return
+      await approveToolExecution(desktopCfg, {
+        session_id: activeSessionId,
+        approval_id: approvalId,
+        decision,
+      })
+      setMessages((prev) =>
+        prev.map((m) => ({
+          ...m,
+          approvals: (m.approvals || []).map((a) =>
+            a.approval_id === approvalId
+              ? { ...a, resolved: decision === 'approve' ? 'approved' : 'rejected' }
+              : a
+          ),
+        }))
+      )
+    },
+    [desktopCfg, activeSessionId]
+  )
+
+  const launchModule = useCallback(
+    async (payload: LaunchModulePayload) => {
+      if (!desktopCfg) return
+      setIsOpen(true)
+      if (isStreaming) {
+        const ok = window.confirm('진행 중인 답변을 중단하고 선택한 분석 모듈을 실행할까요?')
+        if (!ok) return
+        await abortActiveStream()
+      }
+      const targetModel = payload.preferredModel || selectedModel
+      let targetSessionId = activeSessionId
+      if (!targetSessionId) {
+        const created = await startNewSession(payload.title, targetModel)
+        if (!created) return
+        targetSessionId = created.id
+      }
+      await sendMessage(payload.prompt, {
+        overrideSessionId: targetSessionId,
+        overrideModel: targetModel,
+        forceContext: payload.includeScreenContext ?? false,
+      })
+    },
+    [desktopCfg, isStreaming, abortActiveStream, selectedModel, activeSessionId, startNewSession, sendMessage]
+  )
+
+  return (
+    <AgentContext.Provider
+      value={{
+        isDesktopAvailable,
+        health,
+        alertsSummary,
+        isOpen,
+        setIsOpen,
+        sessions,
+        activeSessionId,
+        selectSession,
+        startNewSession,
+        removeSession,
+        messages,
+        streamState,
+        isStreaming,
+        selectedModel,
+        setSelectedModel,
+        models: health?.models || [
+          { id: 'gemini-4-hydrogen-low', label: 'Hydrogen Low', tier: 'pro' },
+          { id: 'gemini-4-hydrogen-medium', label: 'Hydrogen Medium', tier: 'pro' },
+          { id: 'gemini-4-hydrogen-high', label: 'Hydrogen High', tier: 'pro' },
+          { id: 'gemini-4-neon-low', label: 'Neon Low', tier: 'flash' },
+          { id: 'gemini-4-neon-medium', label: 'Neon Medium', tier: 'flash' },
+          { id: 'gemini-4-neon-high', label: 'Neon High', tier: 'flash' },
+        ],
+        contextEnabled,
+        setContextEnabled,
+        authError,
+        registerPageContext,
+        unregisterPageContext,
+        sendMessage,
+        abortActiveStream,
+        respondApproval,
+        launchModule,
+      }}
+    >
+      {children}
+    </AgentContext.Provider>
+  )
+}
+
+export function useAgent() {
+  const ctx = useContext(AgentContext)
+  if (!ctx) throw new Error('useAgent must be used inside AgentProvider')
+  return ctx
+}
+
+export function useDesktopAgentGate() {
+  const ctx = useContext(AgentContext)
+  return ctx?.isDesktopAvailable ?? false
+}

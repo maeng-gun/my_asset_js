@@ -65,6 +65,9 @@ MyAsset.exe
 # local secret & essential ignored files vault (Google Drive junction)
 /secret/
 
+# local desktop agent sessions
+/.local_agent_sessions/
+
 # supabase cli temp
 /supabase/.temp/
 

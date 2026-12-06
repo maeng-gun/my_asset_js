@@ -2,6 +2,7 @@
 
 import {
   AlmConfigRow,
+  LiabilityWithSummary,
   MAJOR_9_KEYS,
   Weights9,
   computeEquityEqBeta,
@@ -21,6 +22,7 @@ interface SatelliteSummary {
 interface AlmTpaBannerProps {
   currentTotalEval: number
   almConfig: AlmConfigRow | null
+  liabilities?: LiabilityWithSummary[]
   currentWeights: Weights9
   saaWeights: Weights9
   taaWeights: Weights9
@@ -33,6 +35,7 @@ interface AlmTpaBannerProps {
 export function AlmTpaBanner({
   currentTotalEval,
   almConfig,
+  liabilities = [],
   currentWeights,
   saaWeights,
   taaWeights,
@@ -48,15 +51,19 @@ export function AlmTpaBanner({
     return `${Math.round(val).toLocaleString('ko-KR')}원`
   }
 
-  const liabilities = almConfig?.liabilities ?? []
-
   const longTermDebt = liabilities
-    .filter((l) => !l.repay_at_maturity)
-    .reduce((acc, l) => acc + (Number(l.principal_krw) || 0), 0)
+    .filter((l) => !l.repay_at_maturity && (Number(l.current_principal_krw) || 0) > 0)
+    .reduce((acc, l) => acc + (Number(l.current_principal_krw) || 0), 0)
   const maturityDebts = liabilities.filter(
-    (l) => l.repay_at_maturity && l.non_pension_only && (Number(l.principal_krw) || 0) > 0
+    (l) =>
+      l.repay_at_maturity &&
+      l.non_pension_only &&
+      (Number(l.current_principal_krw) || 0) > 0
   )
-  const maturityTarget = maturityDebts.reduce((acc, l) => acc + (Number(l.principal_krw) || 0), 0)
+  const maturityTarget = maturityDebts.reduce(
+    (acc, l) => acc + (Number(l.current_principal_krw) || 0),
+    0
+  )
   const hasMaturityBuffer = maturityTarget > 0
 
   const netEquity = Math.max(1, currentTotalEval - longTermDebt)

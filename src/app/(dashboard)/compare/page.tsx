@@ -17,6 +17,7 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
+import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 
 interface AccountCashComparison {
   account: string
@@ -32,6 +33,12 @@ export default function ComparePage() {
   const supabase = createClient()
   const [filterDiffOnly, setFilterDiffOnly] = useState(false)
   const [selectedCurrency, setSelectedCurrency] = useState<'전체' | '원화' | '외화'>('전체')
+
+  useRegisterAgentPageContext({
+    route: '/compare',
+    page_title: '운영/개발 비교',
+    filters: { currency: selectedCurrency, filter_diff_only: filterDiffOnly },
+  })
 
   // 1. 운영(Prod) 최신 스냅샷 직접 조회
   const { data: prodSummary, isLoading: isProdLoading } = useQuery({

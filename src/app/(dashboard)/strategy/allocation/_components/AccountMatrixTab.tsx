@@ -338,7 +338,7 @@ export function AccountMatrixTab({
       {/* 실시간 IPS 제약 검증 칩 */}
       <div className="p-3 bg-slate-900/70 border border-slate-800 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {maturityFloorKrw > 0 ? (
+          {maturityFloorKrw > 0 && (
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono ${
                 nonPensionBufferAfter >= maturityFloorKrw
@@ -353,11 +353,6 @@ export function AccountMatrixTab({
               )}
               만기부채 비연금 버퍼: {fmtMoney(nonPensionBufferAfter, true)} /{' '}
               {fmtMoney(maturityFloorKrw, true)}
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono bg-slate-950 text-slate-300 border-slate-800">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              비연금 만기채+현금: {fmtMoney(nonPensionBufferAfter, true)}
             </span>
           )}
           <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">

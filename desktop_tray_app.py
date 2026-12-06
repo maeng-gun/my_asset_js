@@ -1,7 +1,9 @@
 import os
 import sys
 import time
+import json
 import socket
+import secrets
 import argparse
 import threading
 import subprocess
@@ -143,6 +145,13 @@ def is_port_in_use(port=3000):
         s.settimeout(0.5)
         return s.connect_ex(('127.0.0.1', port)) == 0
 
+def find_free_port(preferred=3005):
+    if not is_port_in_use(preferred):
+        return preferred
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
 def wait_for_server(url='http://localhost:3000', timeout=90, process=None):
     start = time.time()
     while time.time() - start < timeout:
@@ -182,6 +191,10 @@ class MyAssetDesktopApp:
         self.app_dir = get_base_dir()
         self.icon_path = get_resource_path("app_icon.ico")
         self.node_process = None
+        self.agent_process = None
+        self.agent_port = find_free_port(3005)
+        self.agent_token = secrets.token_urlsafe(32)
+        self.agent_url = f"http://127.0.0.1:{self.agent_port}"
         self.job_handle = create_kill_on_close_job()
         self.window = None
         self.tray = None
@@ -241,6 +254,60 @@ class MyAssetDesktopApp:
                 raise RuntimeError(f"Next.js 서버 프로세스가 비정상 종료되었습니다. (종료 코드: {self.node_process.poll()})")
             raise RuntimeError("Next.js 서버가 제한 시간(90초) 내에 응답하지 않습니다. 부팅 직후 리소스 지연일 수 있습니다.")
         print("[Info] Next.js 서버가 준비되었습니다.")
+
+    def start_agent_sidecar(self):
+        if getattr(sys, 'frozen', False):
+            python_exe = os.path.join(self.app_dir, ".venv", "Scripts", "python.exe")
+        else:
+            venv_py = os.path.join(self.app_dir, ".venv", "Scripts", "python.exe")
+            python_exe = venv_py if os.path.exists(venv_py) else sys.executable
+
+        if not os.path.exists(python_exe):
+            print(f"[Warning] Python 실행 파일을 찾을 수 없어 에이전트 사이드카를 생략합니다: {python_exe}")
+            return
+
+        env = os.environ.copy()
+        env["DESKTOP_AGENT_TOKEN"] = self.agent_token
+        cmd = [
+            python_exe,
+            "-m",
+            "agent_server.server",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(self.agent_port),
+            "--project-root",
+            self.app_dir,
+        ]
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+        try:
+            self.agent_process = subprocess.Popen(
+                cmd,
+                cwd=self.app_dir,
+                env=env,
+                creationflags=creationflags,
+            )
+            if self.job_handle and self.agent_process:
+                assign_process_to_job(self.job_handle, self.agent_process._handle)
+            if wait_for_server(f"{self.agent_url}/health", timeout=20, process=self.agent_process):
+                print(f"[Info] Desktop Agent 사이드카 준비 완료 ({self.agent_url})")
+            else:
+                print("[Warning] Desktop Agent 사이드카가 시간 내에 응답하지 않았습니다.")
+        except Exception as exc:
+            print(f"[Warning] Desktop Agent 사이드카 기동 실패: {exc}")
+
+    def inject_agent_config(self):
+        if not self.window:
+            return
+        payload = json.dumps({"baseUrl": self.agent_url, "token": self.agent_token})
+        js = (
+            f"window.__DESKTOP_AGENT_CONFIG__ = {payload};"
+            "window.dispatchEvent(new CustomEvent('desktop-agent-ready', { detail: window.__DESKTOP_AGENT_CONFIG__ }));"
+        )
+        try:
+            self.window.evaluate_js(js)
+        except Exception as exc:
+            print(f"[Warning] Agent config 주입 실패: {exc}")
 
     def on_window_closing(self):
         if not self.is_quitting:
@@ -323,11 +390,16 @@ class MyAssetDesktopApp:
             pass
 
         # 2. 서브프로세스 종료
-        if self.node_process:
-            try:
-                self.node_process.terminate()
-            except Exception:
-                pass
+        for proc in (self.agent_process, self.node_process):
+            if proc:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
 
         # 3. 트레이 및 윈도우 파괴
         if self.tray:
@@ -362,6 +434,7 @@ class MyAssetDesktopApp:
 
     def run(self):
         self.start_node_server()
+        self.start_agent_sidecar()
         self.setup_tray()
 
         self.window = webview.create_window(
@@ -375,6 +448,7 @@ class MyAssetDesktopApp:
         )
         self.window.events.closing += self.on_window_closing
         self.window.events.shown += self.apply_window_icon
+        self.window.events.loaded += self.inject_agent_config
         
         # private_mode=False 및 전용 storage_path 지정으로 로그인 쿠키/세션 영속 보존
         webview.start(

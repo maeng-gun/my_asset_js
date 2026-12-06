@@ -14,7 +14,9 @@ import {
   AlmCashflowScheduleRow,
   AlmConfigRow,
   AlmFlowType,
-  AlmLiability,
+  LiabilityInterestCadence,
+  LiabilityRateType,
+  LiabilityWithSummary,
 } from '@/lib/engine/alm-tpa-types'
 import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { formatKRW } from '@/lib/utils'
@@ -51,12 +53,18 @@ const OUTFLOW_TYPES = new Set<AlmFlowType>([
 ])
 
 const CADENCE_LABELS: Record<AlmCadence, string> = {
-  monthly: '매월',
-  annual: '매년 (시작일)',
-  annual_jan: '매년 1월',
-  annual_dec: '매년 12월',
-  one_off: '일회성',
+  monthly: '매월 (monthly)',
+  annual: '매년 (annual)',
+  annual_jan: '매년 (annual)',
+  annual_dec: '매년 (annual)',
+  one_off: '일회성 (one_off)',
 }
+
+const SELECTABLE_CADENCES: Array<'monthly' | 'annual' | 'one_off'> = [
+  'monthly',
+  'annual',
+  'one_off',
+]
 
 const DEFAULT_ALM_CONFIG: AlmConfigRow = {
   id: 'default',
@@ -143,6 +151,7 @@ const EMPTY_SCHEDULE_FORM: ScheduleFormState = {
 
 interface CashflowAndAlmConfigTabProps {
   almConfig: AlmConfigRow | null
+  liabilities: LiabilityWithSummary[]
   schedules: AlmCashflowScheduleRow[]
   maturityList: Array<{
     계좌: string
@@ -155,6 +164,7 @@ interface CashflowAndAlmConfigTabProps {
 
 export function CashflowAndAlmConfigTab({
   almConfig,
+  liabilities,
   schedules,
   maturityList,
 }: CashflowAndAlmConfigTabProps) {
@@ -164,10 +174,13 @@ export function CashflowAndAlmConfigTab({
 
   const [schedForm, setSchedForm] = useState<ScheduleFormState>(EMPTY_SCHEDULE_FORM)
   const [schedFilter, setSchedFilter] = useState<'all' | 'recurring' | 'one_off' | 'active'>('all')
+  const [showRepaidLiabilities, setShowRepaidLiabilities] = useState(false)
+  const [liabDrafts, setLiabDrafts] = useState<Record<number, Partial<LiabilityWithSummary>>>({})
 
   const invalidateAllCashflowQueries = () => {
     queryClient.invalidateQueries({ queryKey: ['alm-cashflow-schedules'] })
     queryClient.invalidateQueries({ queryKey: ['liquidity-analytics'] })
+    queryClient.invalidateQueries({ queryKey: ['liabilities'] })
   }
 
   // Mutations
@@ -243,104 +256,39 @@ export function CashflowAndAlmConfigTab({
     onError: (err: Error) => toast.error(`삭제 오류: ${err.message}`),
   })
 
-  const syncDebtSchedulesMutation = useMutation({
-    mutationFn: async (targetLiabilities: AlmLiability[]) => {
-      const retirementEndYear =
-        (activeConfig.birth_year || 1985) + (activeConfig.accumulation_end_age || 60)
-      const defaultEndDate = `${retirementEndYear}-12-31`
-
-      let createdCount = 0
-      let updatedCount = 0
-
-      for (const l of targetLiabilities) {
-        const principal = Math.round(Number(l.principal_krw) || 0)
-        if (principal <= 0) continue
-
-        const tag = `[debt:${l.id}]`
-        const annualRate = Number(l.annual_rate_pct) || 0
-
-        // 1) Annual interest outflow schedule
-        if (annualRate > 0) {
-          const annualInterest = -Math.round(principal * (annualRate / 100))
-          const interestTitle = `${l.title} 이자 (연 ${annualRate}%)`
-          const interestEnd = l.maturity_date || defaultEndDate
-          const existingInt = schedules.find(
-            (s) =>
-              s.flow_type === 'debt_interest' &&
-              ((s.note && s.note.includes(tag)) ||
-                s.title.startsWith(l.title) ||
-                (l.id === 'parents_loan' && s.title.includes('부모님 차입금 이자')))
-          )
-          if (existingInt?.id) {
-            await updateAlmCashflowSchedule(existingInt.id, {
-              title: interestTitle,
-              amount_krw: annualInterest,
-              end_date: interestEnd,
-              is_active: true,
-              note: `${tag} 자동 동기화`,
-            })
-            updatedCount++
-          } else {
-            await addAlmCashflowSchedule({
-              title: interestTitle,
-              account: '한투',
-              flow_type: 'debt_interest',
-              cadence: 'annual_dec',
-              amount_krw: annualInterest,
-              growth_rate_pct: 0,
-              start_date: l.start_date || TODAY_STR,
-              end_date: interestEnd,
-              is_active: true,
-              note: `${tag} 자동 동기화`,
-            })
-            createdCount++
-          }
-        }
-
-        // 2) Maturity principal repayment schedule
-        if (l.repay_at_maturity && l.maturity_date) {
-          const matDate = l.maturity_date.slice(0, 10)
-          const principalTitle = `${l.title} 만기 원금 상환`
-          const existingPrinc = schedules.find(
-            (s) =>
-              s.flow_type === 'debt_principal' &&
-              ((s.note && s.note.includes(tag)) || s.title.startsWith(l.title))
-          )
-          if (existingPrinc?.id) {
-            await updateAlmCashflowSchedule(existingPrinc.id, {
-              title: principalTitle,
-              amount_krw: -principal,
-              start_date: matDate,
-              end_date: matDate,
-              is_active: true,
-              note: `${tag} 만기상환 자동 동기화`,
-            })
-            updatedCount++
-          } else {
-            await addAlmCashflowSchedule({
-              title: principalTitle,
-              account: '한투',
-              flow_type: 'debt_principal',
-              cadence: 'one_off',
-              amount_krw: -principal,
-              growth_rate_pct: 0,
-              start_date: matDate,
-              end_date: matDate,
-              is_active: true,
-              note: `${tag} 만기상환 자동 동기화`,
-            })
-            createdCount++
-          }
-        }
+  const saveLiabilityAlmMutation = useMutation({
+    mutationFn: async (l: LiabilityWithSummary) => {
+      const merged = { ...l, ...(liabDrafts[l.id] || {}) }
+      const res = await fetch('/api/liabilities', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: l.id,
+          scope: 'alm',
+          annual_rate_pct: Number(merged.annual_rate_pct) || 0,
+          rate_type: merged.rate_type,
+          interest_cadence: merged.interest_cadence,
+          repay_at_maturity: Boolean(merged.repay_at_maturity),
+          non_pension_only: Boolean(merged.non_pension_only),
+          interest_account: merged.interest_account || '한투',
+        }),
+      })
+      const json = await res.json()
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || '부채 ALM 설정 저장 실패')
       }
-
-      return { createdCount, updatedCount }
+      return l.id
     },
-    onSuccess: ({ createdCount, updatedCount }) => {
-      toast.success(`부채 스케줄 반영 완료 (신규 ${createdCount}건 / 업데이트 ${updatedCount}건)`)
+    onSuccess: (savedId) => {
+      toast.success('부채 ALM 설정 저장 및 현금흐름 스케줄 동기화가 완료되었습니다.')
+      setLiabDrafts((prev) => {
+        const next = { ...prev }
+        delete next[savedId]
+        return next
+      })
       invalidateAllCashflowQueries()
     },
-    onError: (err: Error) => toast.error(`부채 스케줄 반영 오류: ${err.message}`),
+    onError: (err: Error) => toast.error(err.message),
   })
 
   const filteredSchedules = schedules.filter((s) => {
@@ -350,15 +298,21 @@ export function CashflowAndAlmConfigTab({
     return true
   })
 
+  const visibleLiabilities = showRepaidLiabilities
+    ? liabilities
+    : liabilities.filter((l) => l.current_principal_krw > 0)
+
   const totalMaturityKrw = maturityList.reduce((acc, m) => acc + (Number(m.평가금액) || 0), 0)
 
   const updateConfigField = <K extends keyof AlmConfigRow>(key: K, val: AlmConfigRow[K]) => {
     setConfigDraft((prev) => ({ ...(prev ?? activeConfig), [key]: val }))
   }
 
-  const updateLiability = (idx: number, patch: Partial<AlmLiability>) => {
-    const next = activeConfig.liabilities.map((l, i) => (i === idx ? { ...l, ...patch } : l))
-    updateConfigField('liabilities', next)
+  const updateLiabilityDraft = (id: number, patch: Partial<LiabilityWithSummary>) => {
+    setLiabDrafts((prev) => ({
+      ...prev,
+      [id]: { ...(prev[id] || {}), ...patch },
+    }))
   }
 
   return (
@@ -441,7 +395,7 @@ export function CashflowAndAlmConfigTab({
                 }}
                 className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100"
               >
-                {(Object.keys(CADENCE_LABELS) as AlmCadence[]).map((cd) => (
+                {SELECTABLE_CADENCES.map((cd) => (
                   <option key={cd} value={cd}>
                     {CADENCE_LABELS[cd]}
                   </option>
@@ -639,7 +593,14 @@ export function CashflowAndAlmConfigTab({
                       />
                     </td>
                     <td className="py-2 px-3">
-                      <div className="font-medium text-slate-100">{s.title}</div>
+                      <div className="flex items-center gap-1.5 font-medium text-slate-100">
+                        <span>{s.title}</span>
+                        {s.liability_id != null && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-semibold whitespace-nowrap">
+                            부채 자동연동
+                          </span>
+                        )}
+                      </div>
                       {s.note && <div className="text-[10px] text-slate-500">{s.note}</div>}
                     </td>
                     <td className="py-2 px-3 text-slate-300">{s.account}</td>
@@ -674,7 +635,10 @@ export function CashflowAndAlmConfigTab({
                               title: s.title,
                               account: s.account,
                               flow_type: s.flow_type,
-                              cadence: s.cadence,
+                              cadence:
+                                s.cadence === 'annual_jan' || s.cadence === 'annual_dec'
+                                  ? 'annual'
+                                  : s.cadence,
                               direction: s.amount_krw < 0 ? 'outflow' : 'inflow',
                               amount_abs_krw: Math.abs(s.amount_krw),
                               growth_rate_pct: Number(s.growth_rate_pct) || 0,
@@ -847,158 +811,160 @@ export function CashflowAndAlmConfigTab({
             </div>
           </div>
 
-          {/* 차입 부채 목록 편집 */}
+          {/* 차입 부채 ALM 설정 (원장은 [운용기록] -> 부채 관리에서 관리) */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-                가계 차입 부채 내역 (liabilities)
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    if (
-                      activeConfig.liabilities.length > 0 &&
-                      confirm(
-                        '등록된 부채의 연간 이자 및 만기상환 원금을 위 통합 현금흐름 스케줄러에 자동 생성/동기화하시겠습니까?'
-                      )
-                    ) {
-                      syncDebtSchedulesMutation.mutate(activeConfig.liabilities)
-                    }
-                  }}
-                  disabled={
-                    syncDebtSchedulesMutation.isPending || activeConfig.liabilities.length === 0
-                  }
-                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-700/40 text-emerald-300 font-semibold disabled:opacity-50"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  이자·만기상환 스케줄 자동 반영
-                </button>
-                <button
-                  onClick={() =>
-                    updateConfigField('liabilities', [
-                      ...activeConfig.liabilities,
-                      {
-                        id: `debt_${Date.now()}`,
-                        title: '신규 차입금',
-                        principal_krw: 0,
-                        annual_rate_pct: 3.0,
-                        rate_type: 'fixed',
-                        start_date: TODAY_STR,
-                        maturity_date: null,
-                        repay_at_maturity: false,
-                        non_pension_only: false,
-                      },
-                    ])
-                  }
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold"
-                >
-                  + 부채 추가
-                </button>
+              <div>
+                <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                  가계 차입 부채 ALM 설정 (부채 원장 SSOT 연동)
+                </span>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  신규 부채 등록 및 차입·상환 거래 입력은 [운용기록] &gt; 부채 관리 탭에서 진행하며, 여기서는 미래 이자·만기 추정 속성만 관리합니다.
+                </p>
               </div>
+              <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showRepaidLiabilities}
+                  onChange={(e) => setShowRepaidLiabilities(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                완제 부채 보기
+              </label>
             </div>
             <div className="overflow-auto">
               <table className="w-full text-xs text-left border-collapse">
                 <thead>
-                  <tr className="bg-slate-900 text-slate-400 border-b border-slate-800">
-                    <th className="py-2 px-2">부채명</th>
-                    <th className="py-2 px-2 text-right">원금(원)</th>
-                    <th className="py-2 px-2 text-right">연이율(%)</th>
+                  <tr className="bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                    <th className="py-2 px-2">종목명</th>
+                    <th className="py-2 px-2 text-right">잔여원금(원)</th>
                     <th className="py-2 px-2">만기일</th>
+                    <th className="py-2 px-2 text-right">연이율(%)</th>
+                    <th className="py-2 px-2">금리유형</th>
+                    <th className="py-2 px-2">이자주기</th>
+                    <th className="py-2 px-2">이자계좌</th>
                     <th className="py-2 px-2 text-center">만기상환</th>
                     <th className="py-2 px-2 text-center">비연금하한</th>
-                    <th className="py-2 px-2 text-center">삭제</th>
+                    <th className="py-2 px-2 text-center">저장</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {activeConfig.liabilities.length === 0 ? (
+                  {visibleLiabilities.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-6 text-center text-slate-500">
-                        등록된 차입 부채가 없습니다.
+                      <td colSpan={10} className="py-6 text-center text-slate-500">
+                        표시할 차입 부채가 없습니다. [운용기록] &gt; 부채 관리에서 부채 및 차입 거래를 등록하세요.
                       </td>
                     </tr>
                   ) : (
-                    activeConfig.liabilities.map((l, idx) => (
-                      <tr key={l.id}>
-                        <td className="py-1.5 px-2">
-                          <input
-                            type="text"
-                            value={l.title}
-                            onChange={(e) => updateLiability(idx, { title: e.target.value })}
-                            className="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-100"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <input
-                            type="number"
-                            step={1_000_000}
-                            value={l.principal_krw}
-                            onChange={(e) =>
-                              updateLiability(idx, {
-                                principal_krw: parseInt(e.target.value, 10) || 0,
-                              })
-                            }
-                            className="w-32 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-rose-300"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <input
-                            type="number"
-                            step={0.05}
-                            value={l.annual_rate_pct}
-                            onChange={(e) =>
-                              updateLiability(idx, {
-                                annual_rate_pct: parseFloat(e.target.value) || 0,
-                              })
-                            }
-                            className="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-slate-100"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <input
-                            type="date"
-                            value={l.maturity_date || ''}
-                            onChange={(e) =>
-                              updateLiability(idx, { maturity_date: e.target.value || null })
-                            }
-                            className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200 [color-scheme:dark]"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 text-center">
-                          <input
-                            type="checkbox"
-                            checked={l.repay_at_maturity}
-                            onChange={(e) =>
-                              updateLiability(idx, { repay_at_maturity: e.target.checked })
-                            }
-                            className="accent-emerald-500"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 text-center">
-                          <input
-                            type="checkbox"
-                            checked={l.non_pension_only}
-                            onChange={(e) =>
-                              updateLiability(idx, { non_pension_only: e.target.checked })
-                            }
-                            className="accent-emerald-500"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 text-center">
-                          <button
-                            onClick={() =>
-                              updateConfigField(
-                                'liabilities',
-                                activeConfig.liabilities.filter((_, i) => i !== idx)
-                              )
-                            }
-                            className="p-1 text-slate-500 hover:text-rose-400"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                    visibleLiabilities.map((l) => {
+                      const d = { ...l, ...(liabDrafts[l.id] || {}) }
+                      const isDirty = Boolean(liabDrafts[l.id])
+                      return (
+                        <tr key={l.id}>
+                          <td className="py-1.5 px-2 font-medium text-slate-100 whitespace-nowrap">
+                            {l.title}
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-mono text-rose-300 whitespace-nowrap">
+                            {formatKRW(l.current_principal_krw)}
+                          </td>
+                          <td className="py-1.5 px-2 font-mono text-slate-400 whitespace-nowrap">
+                            {l.maturity_date || '무만기'}
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <input
+                              type="number"
+                              step={0.05}
+                              value={d.annual_rate_pct}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, {
+                                  annual_rate_pct: parseFloat(e.target.value) || 0,
+                                })
+                              }
+                              className="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-slate-100"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <select
+                              value={d.rate_type}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, {
+                                  rate_type: e.target.value as LiabilityRateType,
+                                })
+                              }
+                              className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200"
+                            >
+                              <option value="fixed">고정금리</option>
+                              <option value="floating_deposit">예금연동</option>
+                              <option value="floating_market">시장연동</option>
+                            </select>
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <select
+                              value={d.interest_cadence}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, {
+                                  interest_cadence: e.target.value as LiabilityInterestCadence,
+                                })
+                              }
+                              className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200"
+                            >
+                              <option value="annual">연간</option>
+                              <option value="monthly">매월</option>
+                            </select>
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <select
+                              value={d.interest_account}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, { interest_account: e.target.value })
+                              }
+                              className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200"
+                            >
+                              {ALLOCATION_ACCOUNTS.map((acct) => (
+                                <option key={acct} value={acct}>
+                                  {acct}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="py-1.5 px-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={d.repay_at_maturity}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, { repay_at_maturity: e.target.checked })
+                              }
+                              className="accent-emerald-500"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={d.non_pension_only}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, { non_pension_only: e.target.checked })
+                              }
+                              className="accent-emerald-500"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2 text-center">
+                            <button
+                              onClick={() => saveLiabilityAlmMutation.mutate(l)}
+                              disabled={saveLiabilityAlmMutation.isPending}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition ${
+                                isDirty
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                              }`}
+                            >
+                              <Save className="w-3 h-3" />
+                              저장
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })
                   )}
                 </tbody>
               </table>

@@ -1,11 +1,22 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
-import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
+import { buildAccountMonthlyProjection } from '@/lib/engine/alm-projection'
+import { AlmCashflowScheduleRow } from '@/lib/engine/alm-tpa-types'
+import { ALLOCATION_ACCOUNTS, BalanceSheetRecord, LatestPortfolioSummary } from '@/lib/engine/types'
 import { formatKRW } from '@/lib/utils'
 
 interface AccountProjectionTabProps {
+  summary?: LatestPortfolioSummary
+  schedules: AlmCashflowScheduleRow[]
+  maturityList?: Array<{
+    계좌: string
+    종목명: string
+    종목코드: string
+    평가금액: number
+    만기일: string
+  }>
   liquidityData?: {
     currentStatus?: Array<Record<string, string | number>>
     totalProjection?: Array<Record<string, string | number>>
@@ -18,6 +29,9 @@ interface AccountProjectionTabProps {
 }
 
 export function AccountProjectionTab({
+  summary,
+  schedules,
+  maturityList = [],
   liquidityData,
   horizonMonths,
   setHorizonMonths,
@@ -25,7 +39,27 @@ export function AccountProjectionTab({
 }: AccountProjectionTabProps) {
   const [unitMode, setUnitMode] = useState<'won' | 'man'>('man')
 
-  const accounts = liquidityData?.acctOrder || [...ALLOCATION_ACCOUNTS]
+  const computedProjection = useMemo(() => {
+    if (!summary?.t_comm2) return null
+    const asOfDate = (summary.기준일 || new Date().toISOString().slice(0, 10)).slice(0, 10)
+    return buildAccountMonthlyProjection({
+      tComm2: summary.t_comm2 as Array<BalanceSheetRecord & { 평가수익률?: number }>,
+      schedules,
+      maturityRows: maturityList,
+      asOfDate,
+      acctOrder: [...ALLOCATION_ACCOUNTS],
+      horizonMonths,
+    })
+  }, [summary, schedules, maturityList, horizonMonths])
+
+  const activeData = computedProjection ?? liquidityData
+  const accounts = activeData?.acctOrder || [...ALLOCATION_ACCOUNTS]
+
+  const getCellClass = (val: number) => {
+    if (val < 0) return 'text-rose-400 font-semibold bg-rose-950/20'
+    if (val === 0) return 'text-slate-600'
+    return 'text-slate-200'
+  }
 
   const fmtCell = (val: number) => {
     if (val === 0) return '-'
@@ -105,7 +139,7 @@ export function AccountProjectionTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 font-mono">
-              {(liquidityData?.currentStatus || []).map((r, i) => (
+              {(activeData?.currentStatus || []).map((r, i) => (
                 <tr key={i} className="hover:bg-slate-800/40 transition">
                   <td className="py-3 px-4 font-sans font-semibold text-slate-200 whitespace-nowrap">
                     {r.구분}
@@ -115,9 +149,7 @@ export function AccountProjectionTab({
                     return (
                       <td
                         key={a}
-                        className={`py-3 px-3 text-right whitespace-nowrap ${
-                          val === 0 ? 'text-slate-600' : 'text-slate-200'
-                        }`}
+                        className={`py-3 px-3 text-right whitespace-nowrap ${getCellClass(val)}`}
                       >
                         {fmtCell(val)}
                       </td>
@@ -155,7 +187,7 @@ export function AccountProjectionTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 font-mono">
-              {(liquidityData?.totalProjection || []).map((r, i) => (
+              {(activeData?.totalProjection || []).map((r, i) => (
                 <tr key={i} className="hover:bg-slate-800/40 transition">
                   <td className="py-2.5 px-4 font-sans font-semibold text-emerald-400 whitespace-nowrap">
                     {r.거래월}
@@ -165,15 +197,17 @@ export function AccountProjectionTab({
                     return (
                       <td
                         key={a}
-                        className={`py-2.5 px-3 text-right whitespace-nowrap ${
-                          val === 0 ? 'text-slate-600' : 'text-slate-200'
-                        }`}
+                        className={`py-2.5 px-3 text-right whitespace-nowrap ${getCellClass(val)}`}
                       >
                         {fmtCell(val)}
                       </td>
                     )
                   })}
-                  <td className="py-2.5 px-4 text-right font-bold text-emerald-400 border-l border-slate-800 bg-slate-900/40 whitespace-nowrap">
+                  <td
+                    className={`py-2.5 px-4 text-right font-bold border-l border-slate-800 bg-slate-900/40 whitespace-nowrap ${
+                      (Number(r.합계) || 0) < 0 ? 'text-rose-400' : 'text-emerald-400'
+                    }`}
+                  >
                     {fmtCell(Number(r.합계) || 0)}
                   </td>
                 </tr>
@@ -205,7 +239,7 @@ export function AccountProjectionTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 font-mono">
-              {(liquidityData?.cashProjection || []).map((r, i) => (
+              {(activeData?.cashProjection || []).map((r, i) => (
                 <tr key={i} className="hover:bg-slate-800/40 transition">
                   <td className="py-2.5 px-4 font-sans font-semibold text-sky-400 whitespace-nowrap">
                     {r.거래월}
@@ -215,15 +249,17 @@ export function AccountProjectionTab({
                     return (
                       <td
                         key={a}
-                        className={`py-2.5 px-3 text-right whitespace-nowrap ${
-                          val === 0 ? 'text-slate-600' : 'text-slate-200'
-                        }`}
+                        className={`py-2.5 px-3 text-right whitespace-nowrap ${getCellClass(val)}`}
                       >
                         {fmtCell(val)}
                       </td>
                     )
                   })}
-                  <td className="py-2.5 px-4 text-right font-bold text-sky-400 border-l border-slate-800 bg-slate-900/40 whitespace-nowrap">
+                  <td
+                    className={`py-2.5 px-4 text-right font-bold border-l border-slate-800 bg-slate-900/40 whitespace-nowrap ${
+                      (Number(r.합계) || 0) < 0 ? 'text-rose-400' : 'text-sky-400'
+                    }`}
+                  >
                     {fmtCell(Number(r.합계) || 0)}
                   </td>
                 </tr>

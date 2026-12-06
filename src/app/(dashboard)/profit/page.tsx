@@ -7,6 +7,8 @@ import { Tabs, TabItem } from '@/components/ui/tabs'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import { formatKRW, formatPercent } from '@/lib/utils'
 import { buildProfitTrendData, buildAssetProfitData } from '@/lib/engine/analytics'
+import { computeAnnualNetEquitySummary } from '@/lib/engine/liability-engine'
+import { LiabilityTransactionRow } from '@/lib/engine/alm-tpa-types'
 import { getLatestPortfolioSummary, getReturnData } from '@/lib/actions/db'
 import { subMonths, format } from 'date-fns'
 import {
@@ -17,6 +19,7 @@ import {
   Coins,
   Receipt,
   Calendar,
+  Scale,
 } from 'lucide-react'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
 import {
@@ -25,9 +28,11 @@ import {
   CLASS3_ORDER,
   ACCOUNT_ORDER,
 } from '@/lib/engine/valuation'
+import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 
 const TABS: TabItem[] = [
   { id: 'total', label: '종합손익', icon: TrendingUp },
+  { id: 'net-equity', label: '순자산 & 순이익', icon: Scale },
   { id: 'trend', label: '손익변동', icon: BarChart3 },
   { id: 'by-asset', label: '자산군별', icon: Layers },
   { id: 'by-account', label: '계좌별', icon: Wallet },
@@ -41,6 +46,13 @@ export default function ProfitPage() {
     `${new Date().getFullYear() - 1}-12-31`
   )
   const [endDate, setEndDate] = useState(format(new Date(), 'yyyy-MM-dd'))
+
+  useRegisterAgentPageContext({
+    route: '/profit',
+    page_title: '손익분석',
+    active_tab: activeTab,
+    filters: { start_date: startDate, end_date: endDate },
+  })
 
   // 1. 최신 포트폴리오 스냅샷 쿼리 (0.01초 로딩)
   const { data: summary } = useQuery({
@@ -59,6 +71,24 @@ export default function ProfitPage() {
       return data || []
     },
   })
+
+  // 3. 부채 거래원장 쿼리 (순자산 & 순이익 탭용)
+  const { data: liabilityTxRes } = useQuery({
+    queryKey: ['liability-transactions', 'ALL'],
+    queryFn: async () => {
+      const res = await fetch('/api/liabilities/transactions')
+      if (!res.ok) throw new Error('부채 거래내역 조회 실패')
+      return (await res.json()) as { transactions: LiabilityTransactionRow[] }
+    },
+  })
+
+  const netEquityRows = computeAnnualNetEquitySummary(
+    summary?.total_profit || [],
+    liabilityTxRes?.transactions || [],
+    summary?.기준일 || endDate
+  )
+  const latestNetEquity =
+    netEquityRows.length > 0 ? netEquityRows[netEquityRows.length - 1] : null
 
   // 차트 데이터 계산
   const trendData = returnDataRows ? buildProfitTrendData(returnDataRows, startDate, endDate) : []
@@ -750,6 +780,145 @@ export default function ProfitPage() {
             </table>
           </CardBody>
         </Card>
+      )}
+
+      {/* TAB 2: 순자산 & 순이익 (부채 원장 반영 연도별 재무제표) */}
+      {activeTab === 'net-equity' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <Card>
+              <CardBody className="p-4">
+                <div className="text-xs text-slate-400">
+                  최신 순자산평잔 ({latestNetEquity?.연도 ?? '-'}년 기준)
+                </div>
+                <div className="text-lg font-bold font-mono text-slate-100 mt-1">
+                  {latestNetEquity ? formatKRW(latestNetEquity.순자산평잔) : '-'}
+                </div>
+              </CardBody>
+            </Card>
+            <Card>
+              <CardBody className="p-4">
+                <div className="text-xs text-slate-400">
+                  최신 부채장부금액 / 연중 부채평잔
+                </div>
+                <div className="text-lg font-bold font-mono text-rose-400 mt-1">
+                  {latestNetEquity
+                    ? `${formatKRW(latestNetEquity.부채장부금액)} / ${formatKRW(latestNetEquity.부채평잔)}`
+                    : '-'}
+                </div>
+              </CardBody>
+            </Card>
+            <Card>
+              <CardBody className="p-4">
+                <div className="text-xs text-slate-400">
+                  순자산수익률 ({latestNetEquity?.연도 ?? '-'}년)
+                </div>
+                <div
+                  className={`text-lg font-bold font-mono mt-1 ${
+                    (latestNetEquity?.순자산수익률 ?? 0) >= 0
+                      ? 'text-emerald-400'
+                      : 'text-rose-400'
+                  }`}
+                >
+                  {latestNetEquity && latestNetEquity.순자산수익률 !== null
+                    ? formatPercent(latestNetEquity.순자산수익률)
+                    : '-'}
+                </div>
+              </CardBody>
+            </Card>
+          </div>
+
+          <Card>
+            <CardHeader
+              title="연도별 순자산 & 순이익"
+              subtitle="기존 자산 총손익(total_profit)에서 부채 거래원장의 일평균 부채평잔 및 현금주의 이자비용을 반영한 순자산 기준 수익률"
+            />
+            <CardBody className="p-0 overflow-auto max-h-[calc(100vh-350px)]">
+              <table className="w-full text-xs sm:text-sm text-left border-collapse">
+                <thead className="sticky top-0 z-10">
+                  <tr className="bg-slate-900 text-slate-400 border-b border-slate-800 font-medium whitespace-nowrap">
+                    <th className="py-3 px-4">연도</th>
+                    <th className="py-3 px-4 text-right">자산장부금액</th>
+                    <th className="py-3 px-4 text-right">부채장부금액</th>
+                    <th className="py-3 px-4 text-right">자산평잔</th>
+                    <th className="py-3 px-4 text-right">부채평잔</th>
+                    <th className="py-3 px-4 text-right font-semibold text-slate-200">
+                      순자산평잔
+                    </th>
+                    <th className="py-3 px-4 text-right">총손익</th>
+                    <th className="py-3 px-4 text-right">총이자비용</th>
+                    <th className="py-3 px-4 text-right font-bold text-slate-200 border-x border-slate-800 bg-slate-900/50">
+                      순이익
+                    </th>
+                    <th className="py-3 px-4 text-right font-bold text-slate-200">
+                      순자산수익률(%)
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {netEquityRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="py-8 text-center text-slate-500">
+                        집계할 연도별 손익 데이터가 없습니다.
+                      </td>
+                    </tr>
+                  ) : (
+                    netEquityRows.map((r) => (
+                      <tr key={r.연도} className="hover:bg-slate-800/40 transition">
+                        <td className="py-3 px-4 font-semibold text-emerald-400">
+                          {r.연도}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono">
+                          {formatKRW(r.자산장부금액)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-rose-400">
+                          {formatKRW(r.부채장부금액)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono">
+                          {formatKRW(r.자산평잔)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-rose-400">
+                          {formatKRW(r.부채평잔)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-semibold text-slate-100">
+                          {formatKRW(r.순자산평잔)}
+                        </td>
+                        <td
+                          className={`py-3 px-4 text-right font-mono ${
+                            r.총손익 >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {formatKRW(r.총손익)}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono text-amber-400">
+                          {formatKRW(r.총이자비용)}
+                        </td>
+                        <td
+                          className={`py-3 px-4 text-right font-mono font-bold border-x border-slate-800 bg-slate-900/30 ${
+                            r.순이익 >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {formatKRW(r.순이익)}
+                        </td>
+                        <td
+                          className={`py-3 px-4 text-right font-mono font-bold ${
+                            r.순자산수익률 === null
+                              ? 'text-slate-500'
+                              : r.순자산수익률 >= 0
+                                ? 'text-emerald-400'
+                                : 'text-rose-400'
+                          }`}
+                        >
+                          {r.순자산수익률 === null ? '-' : formatPercent(r.순자산수익률)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </CardBody>
+          </Card>
+        </div>
       )}
     </div>
   )

@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from agent_server.config_loader import AgentRuntimeConfig
+from agent_server.policy_hooks import ApprovalCoordinator, evaluate_tool_policy
+from agent_server.server import create_app
+from agent_server.tools.portfolio_db import query_portfolio_db, validate_readonly_sql
+
+
+@pytest.fixture
+def sample_cfg(tmp_path: Path) -> AgentRuntimeConfig:
+    proj = tmp_path / "my_asset_js"
+    vault = tmp_path / "My-Wiki"
+    sessions = tmp_path / "sessions"
+    (proj / "src").mkdir(parents=True)
+    (vault / "000. Inbox").mkdir(parents=True)
+    (vault / "100. Concepts").mkdir(parents=True)
+    (vault / "400. Wiki").mkdir(parents=True)
+    (vault / "900. config" / "910. Attached").mkdir(parents=True)
+    sessions.mkdir(parents=True)
+
+    return AgentRuntimeConfig(
+        project_root=proj,
+        obsidian_vault_path=vault,
+        skills_paths=[],
+        sessions_save_dir=sessions,
+        default_model="gemini-3.1-pro",
+        fast_model="gemini-3.8-flash",
+        portfolio_cio_cli_prefix="python -m portfolio_cio",
+        allowed_write_globs=["000. Inbox/*.md", "900. config/910. Attached/**/*"],
+    )
+
+
+def test_sql_readonly_and_deprecated_table_blocking():
+    ok, _ = validate_readonly_sql("SELECT * FROM asset_transactions LIMIT 10")
+    assert ok is True
+
+    ok, msg = validate_readonly_sql("DELETE FROM asset_transactions")
+    assert ok is False and "읽기 전용" in msg
+
+    ok, msg = validate_readonly_sql("SELECT * FROM holdings LIMIT 5")
+    assert ok is False and "폐기된 테이블" in msg
+
+    ok, msg = validate_readonly_sql("SELECT * FROM macro_scores")
+    assert ok is False and "폐기된 테이블" in msg
+
+    ok, msg = validate_readonly_sql("SELECT 1; DROP TABLE assets;")
+    assert ok is False
+
+
+def test_query_portfolio_db_rejects_deprecated_and_unknown_tables():
+    res1 = query_portfolio_db("holdings")
+    assert "폐기된 테이블" in res1
+
+    res2 = query_portfolio_db("unknown_secret_table")
+    assert "허용되지 않은 테이블" in res2
+
+
+def test_policy_hooks_three_tier_decisions(sample_cfg: AgentRuntimeConfig):
+    # Auto-approve read inside project & vault
+    assert evaluate_tool_policy("view_file", {"Path": str(sample_cfg.project_root / "src" / "a.ts")}, sample_cfg).decision == "allow"
+    assert evaluate_tool_policy("view_file", {"Path": str(sample_cfg.obsidian_vault_path / "400. Wiki" / "x.md")}, sample_cfg).decision == "allow"
+
+    # Auto-approve custom tools (including MCP-prefixed names)
+    assert evaluate_tool_policy("query_portfolio_db", {"table_name": "assets"}, sample_cfg).decision == "allow"
+    assert evaluate_tool_policy("cio_overview", {}, sample_cfg).decision == "allow"
+    assert evaluate_tool_policy("mcp__portfolio_cio__cio_overview", {}, sample_cfg).decision == "allow"
+    assert evaluate_tool_policy("portfolio_cio/query_portfolio_db", {}, sample_cfg).decision == "allow"
+
+    # Auto-approve My-Wiki 000. Inbox/*.md and 910. Attached
+    assert evaluate_tool_policy(
+        "write_to_file",
+        {"TargetFile": str(sample_cfg.obsidian_vault_path / "000. Inbox" / "daily_brief.md")},
+        sample_cfg,
+    ).decision == "allow"
+    assert evaluate_tool_policy(
+        "write_to_file",
+        {"TargetFile": str(sample_cfg.obsidian_vault_path / "900. config" / "910. Attached" / "c1.png")},
+        sample_cfg,
+    ).decision == "allow"
+
+    # Hard deny my_asset_js code modification
+    assert evaluate_tool_policy(
+        "replace_file_content",
+        {"TargetFile": str(sample_cfg.project_root / "src" / "page.tsx")},
+        sample_cfg,
+    ).decision == "deny"
+
+    # Hard deny My-Wiki protected folders
+    assert evaluate_tool_policy(
+        "write_to_file",
+        {"TargetFile": str(sample_cfg.obsidian_vault_path / "400. Wiki" / "note.md")},
+        sample_cfg,
+    ).decision == "deny"
+    assert evaluate_tool_policy(
+        "write_to_file",
+        {"TargetFile": str(sample_cfg.obsidian_vault_path / "100. Concepts" / "note.md")},
+        sample_cfg,
+    ).decision == "deny"
+
+    # Shell commands: portfolio_cio CLI auto-approved, general shell asks HITL
+    assert evaluate_tool_policy("run_command", {"CommandLine": "python -m portfolio_cio overview"}, sample_cfg).decision == "allow"
+    assert evaluate_tool_policy("run_command", {"CommandLine": "python -m portfolio_cio overview && dir"}, sample_cfg).decision == "ask"
+    assert evaluate_tool_policy("run_command", {"CommandLine": "git status"}, sample_cfg).decision == "ask"
+
+
+def test_hitl_approval_coordinator():
+    async def _run():
+        coord = ApprovalCoordinator(timeout_seconds=0.2)
+        events = []
+
+        async def emit(ev):
+            events.append(ev)
+
+        task = asyncio.create_task(
+            coord.request_approval("s1", "run_command", "git status", "needs approval", emit)
+        )
+        await asyncio.sleep(0.02)
+        assert len(events) == 1
+        approval_id = events[0]["data"]["approval_id"]
+        assert coord.resolve(approval_id, True) is True
+        assert await task is True
+
+        # Timeout case
+        timed_out = await coord.request_approval("s1", "run_command", "dir", "needs approval", emit)
+        assert timed_out is False
+
+    asyncio.run(_run())
+
+
+def test_sidecar_auth_and_sessions_api(sample_cfg: AgentRuntimeConfig):
+    app = create_app(cfg=sample_cfg, token="secret-token-123")
+    client = TestClient(app)
+
+    # /health works without token
+    res_health = client.get("/health")
+    assert res_health.status_code == 200
+    assert res_health.json()["status"] == "ok"
+
+    # /sessions requires X-Agent-Token
+    assert client.get("/sessions").status_code == 401
+    assert client.get("/sessions", headers={"X-Agent-Token": "wrong"}).status_code == 401
+
+    headers = {"X-Agent-Token": "secret-token-123"}
+    created = client.post("/sessions", json={"title": "테스트 세션"}, headers=headers)
+    assert created.status_code == 200
+    sid = created.json()["id"]
+
+    listed = client.get("/sessions", headers=headers)
+    assert listed.status_code == 200
+    assert any(s["id"] == sid for s in listed.json())
+
+    deleted = client.delete(f"/sessions/{sid}", headers=headers)
+    assert deleted.status_code == 200

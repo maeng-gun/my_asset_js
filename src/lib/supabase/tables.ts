@@ -18,6 +18,8 @@ export const TABLES = {
   allo_table: 'allo_table',
   alm_config: 'alm_config',
   alm_cashflow_schedules: 'alm_cashflow_schedules',
+  liabilities: 'liabilities',
+  liability_transactions: 'liability_transactions',
   allocation_policies: 'allocation_policies',
   asset_strategy_tags: 'asset_strategy_tags',
   parameter_sets: 'parameter_sets',

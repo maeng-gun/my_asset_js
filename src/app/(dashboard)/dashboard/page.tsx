@@ -18,6 +18,7 @@ import {
   TrendingDown,
 } from 'lucide-react'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
+import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 
 export default function DashboardPage() {
   const [scheduleTab, setScheduleTab] = useState<'all' | 'inflow' | 'maturity'>('all')
@@ -58,6 +59,18 @@ export default function DashboardPage() {
   const { data: cashflowSchedules = [] } = useQuery({
     queryKey: ['alm-cashflow-schedules'],
     queryFn: async () => (await getAlmCashflowSchedules()) as AlmCashflowScheduleRow[],
+  })
+
+  useRegisterAgentPageContext({
+    route: '/dashboard',
+    page_title: '대시보드 홈',
+    active_tab: scheduleTab,
+    filters: { start_date: startDate, end_date: endDate },
+    summary: {
+      as_of_date: summary?.기준일 ?? null,
+      holdings_count: summary?.t_comm10?.length ?? 0,
+      schedules_count: cashflowSchedules.length,
+    },
   })
 
   // 데이터 가공: 요약 수치

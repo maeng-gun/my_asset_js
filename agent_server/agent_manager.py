@@ -1,0 +1,282 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from datetime import datetime, timezone
+from typing import Any, AsyncIterator
+
+from .acp_client import AcpBridgeClient
+from .config_loader import AgentRuntimeConfig
+from .policy_hooks import ApprovalCoordinator
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class AgentSessionManager:
+    """Manages sessions, persistence, streaming, and HITL approvals via agy acp."""
+
+    def __init__(
+        self,
+        cfg: AgentRuntimeConfig,
+        acp_command_override: list[str] | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self.index_path = cfg.sessions_save_dir / "sessions_index.json"
+        self.approvals = ApprovalCoordinator(timeout_seconds=120.0)
+        self.acp = AcpBridgeClient(
+            cfg=cfg,
+            approvals=self.approvals,
+            command_override=acp_command_override,
+        )
+        self._active_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._active_acp_sessions: dict[str, str] = {}
+        self._sessions: dict[str, dict[str, Any]] = self._load_index()
+
+    def _load_index(self) -> dict[str, dict[str, Any]]:
+        if not self.index_path.exists():
+            return {}
+        try:
+            data = json.loads(self.index_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+        return {}
+
+    def _save_index(self) -> None:
+        self.index_path.write_text(
+            json.dumps(self._sessions, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+    def _load_system_instructions(self) -> str:
+        parts: list[str] = []
+        persona_path = (
+            self.cfg.project_root
+            / ".agents"
+            / "skills"
+            / "portfolio_cio"
+            / "references"
+            / "core_persona.md"
+        )
+        if persona_path.exists():
+            parts.append(persona_path.read_text(encoding="utf-8"))
+        else:
+            parts.append(
+                "당신은 사용자의 개인 포트폴리오 CIO 및 자산관리 AI 어시스턴트입니다. "
+                "모든 수치 계산은 제공된 Python 엔진/DB 도구에 위임하고 근거 없는 추정을 피하세요."
+            )
+
+        vault_str = str(self.cfg.obsidian_vault_path) if self.cfg.obsidian_vault_path else "(미연결)"
+        parts.append(
+            "\n\n[로컬 데스크톱 환경 및 보안 규칙]\n"
+            f"- 프로젝트 루트(읽기 전용): {self.cfg.project_root}\n"
+            f"- 옵시디언 볼트(읽기 및 `000. Inbox/*.md`, `900. config/910. Attached/**` 저장만 허용): {vault_str}\n"
+            "- `my_asset_js` 소스코드 수정, DB 쓰기, 폐기 테이블(`asset_ratio`, `holdings`, `pension`, `pension_daily`, `macro_*`) 조회는 금지됩니다.\n"
+            "- 포트폴리오 정량 분석 시 MCP `portfolio_cio` 도구(`cio_*` 또는 `query_portfolio_db`)를 우선 사용하여 정확한 수치와 Level 3 차트/딥링크를 제공하세요."
+        )
+        return "\n".join(parts)
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        items = [
+            {
+                "id": s["id"],
+                "title": s["title"],
+                "model": s["model"],
+                "updated_at": s["updated_at"],
+                "message_count": len(s.get("messages", [])),
+            }
+            for s in self._sessions.values()
+        ]
+        items.sort(key=lambda x: x["updated_at"], reverse=True)
+        return items
+
+    def create_session(self, title: str | None = None, model: str | None = None) -> dict[str, Any]:
+        sid = str(uuid.uuid4())
+        now = _now_iso()
+        session = {
+            "id": sid,
+            "title": (title or "새 대화").strip() or "새 대화",
+            "model": model or self.cfg.default_model,
+            "created_at": now,
+            "updated_at": now,
+            "messages": [],
+        }
+        self._sessions[sid] = session
+        self._save_index()
+        return {
+            "id": sid,
+            "title": session["title"],
+            "model": session["model"],
+            "updated_at": now,
+            "message_count": 0,
+        }
+
+    def get_messages(self, session_id: str) -> list[dict[str, Any]]:
+        session = self._sessions.get(session_id)
+        if not session:
+            raise KeyError(session_id)
+        return list(session.get("messages", []))
+
+    def delete_session(self, session_id: str) -> bool:
+        if session_id not in self._sessions:
+            return False
+        self._sessions.pop(session_id, None)
+        self._active_acp_sessions.pop(session_id, None)
+        self._save_index()
+        return True
+
+    async def abort_session(self, session_id: str) -> bool:
+        acp_sid = self._active_acp_sessions.get(session_id)
+        if acp_sid:
+            try:
+                await self.acp.cancel(acp_sid)
+            except Exception:
+                pass
+        task = self._active_tasks.get(session_id)
+        if task is not None and not task.done():
+            task.cancel()
+            return True
+        return bool(acp_sid)
+
+    async def shutdown(self) -> None:
+        self.approvals.cancel_all()
+        await self.acp.close()
+
+    async def stream_chat(
+        self,
+        session_id: str,
+        message: str,
+        model: str | None = None,
+        screen_context: dict[str, Any] | None = None,
+        screenshot_base64: str | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        if session_id not in self._sessions:
+            raise KeyError(session_id)
+
+        session = self._sessions[session_id]
+        chosen_model = model or session.get("model") or self.cfg.default_model
+        session["model"] = chosen_model
+
+        if session["title"] == "새 대화" and message.strip():
+            session["title"] = message.strip().splitlines()[0][:36]
+
+        user_msg = {
+            "id": str(uuid.uuid4()),
+            "role": "user",
+            "content": message,
+            "timestamp": _now_iso(),
+        }
+        session["messages"].append(user_msg)
+        session["updated_at"] = _now_iso()
+        self._save_index()
+
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+        async def emit(ev: dict[str, Any]) -> None:
+            await queue.put(ev)
+
+        async def _runner() -> None:
+            assistant_chunks: list[str] = []
+            envelopes: list[dict[str, Any]] = []
+            tool_calls_log: list[dict[str, Any]] = []
+
+            async def _intercept_emit(ev: dict[str, Any]) -> None:
+                etype = ev.get("event")
+                edata = ev.get("data") or {}
+                if etype == "token":
+                    txt = str(edata.get("text") or "")
+                    if txt:
+                        assistant_chunks.append(txt)
+                elif etype == "envelope":
+                    envelopes.append(edata)
+                elif etype == "tool_call":
+                    tool_calls_log.append(edata)
+                await emit(ev)
+
+            try:
+                await emit({"event": "status", "data": {"state": "thinking"}})
+
+                acp_sid = self._active_acp_sessions.get(session_id)
+                is_new_acp = False
+                if not acp_sid or not self.acp.initialized:
+                    acp_sid = await self.acp.create_acp_session(session_id)
+                    self._active_acp_sessions[session_id] = acp_sid
+                    is_new_acp = True
+
+                await self.acp.set_model(acp_sid, chosen_model)
+
+                prompt_parts: list[str] = []
+                if is_new_acp:
+                    prompt_parts.append(f"[시스템 지침]\n{self._load_system_instructions()}")
+                if screen_context:
+                    ctx_json = json.dumps(screen_context, ensure_ascii=False)
+                    prompt_parts.append(f"[현재 화면 컨텍스트(Screen Context)]\n```json\n{ctx_json}\n```")
+                prompt_parts.append(f"[사용자 질문]\n{message}")
+
+                prompt_blocks: list[dict[str, Any]] = [
+                    {"type": "text", "text": "\n\n".join(prompt_parts)}
+                ]
+                if screenshot_base64:
+                    raw_b64 = screenshot_base64.split(",")[-1]
+                    prompt_blocks.append(
+                        {"type": "image", "mimeType": "image/png", "data": raw_b64}
+                    )
+
+                await emit({"event": "status", "data": {"state": "running"}})
+                await self.acp.send_prompt(acp_sid, prompt_blocks, _intercept_emit)
+
+                full_text = "".join(assistant_chunks).strip()
+                if full_text or envelopes:
+                    session["messages"].append(
+                        {
+                            "id": str(uuid.uuid4()),
+                            "role": "assistant",
+                            "content": full_text,
+                            "envelopes": envelopes,
+                            "tool_calls": tool_calls_log,
+                            "timestamp": _now_iso(),
+                        }
+                    )
+                    session["updated_at"] = _now_iso()
+                    self._save_index()
+
+                await emit({"event": "done", "data": {"session_id": session_id}})
+
+            except asyncio.CancelledError:
+                partial = "".join(assistant_chunks).strip()
+                if partial:
+                    session["messages"].append(
+                        {
+                            "id": str(uuid.uuid4()),
+                            "role": "assistant",
+                            "content": partial + "\n\n*(응답이 사용자에 의해 중단되었습니다)*",
+                            "timestamp": _now_iso(),
+                        }
+                    )
+                    session["updated_at"] = _now_iso()
+                    self._save_index()
+                await emit({"event": "done", "data": {"session_id": session_id, "aborted": True}})
+            except FileNotFoundError as exc:
+                await emit({"event": "error", "data": {"code": "CLI_NOT_FOUND", "message": str(exc)}})
+            except Exception as exc:
+                err_str = str(exc)
+                code = "RUNTIME_ERROR"
+                if any(k in err_str.lower() for k in ("auth", "oauth", "login", "unauthorized", "401")):
+                    code = "AUTH_EXPIRED"
+                await emit({"event": "error", "data": {"code": code, "message": err_str}})
+            finally:
+                self._active_tasks.pop(session_id, None)
+                await queue.put(None)
+
+        task = asyncio.create_task(_runner())
+        self._active_tasks[session_id] = task
+
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            yield item

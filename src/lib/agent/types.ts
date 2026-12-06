@@ -1,0 +1,137 @@
+export interface DesktopAgentConfig {
+  baseUrl: string
+  token: string
+}
+
+declare global {
+  interface Window {
+    __DESKTOP_AGENT_CONFIG__?: DesktopAgentConfig
+  }
+}
+
+export interface AgentModelOption {
+  id: string
+  label: string
+  tier: 'pro' | 'flash' | string
+}
+
+export interface AgentHealthResponse {
+  status: string
+  auth_ready: boolean
+  warnings: string[]
+  models: AgentModelOption[]
+  config?: {
+    default_model: string
+    fast_model: string
+  }
+}
+
+export interface AgentAlertItem {
+  severity: 'Critical' | 'Warning' | 'Info' | string
+  category: string
+  title: string
+  detail: string
+  route?: string
+  tab?: string
+}
+
+export interface AgentAlertsSummary {
+  count: number
+  alerts: AgentAlertItem[]
+  available: boolean
+  error?: string
+}
+
+export interface AgentSession {
+  id: string
+  title: string
+  model: string
+  updated_at: string
+  message_count: number
+}
+
+export interface EnvelopeChart {
+  id: string
+  type: 'bar' | 'line' | 'waterfall' | 'pie' | 'heatmap' | 'scatter' | 'fan' | 'radar' | string
+  title: string
+  x_axis?: unknown[]
+  y_axis?: unknown[]
+  series?: Array<Record<string, unknown>>
+  echarts_hint?: Record<string, unknown>
+}
+
+export interface EnvelopeDeeplink {
+  label: string
+  route: string
+  tab?: string | null
+  filters?: Record<string, unknown>
+}
+
+export interface EnvelopeDraftAction {
+  type: 'allocation_matrix_override' | 'pretrade_proposal' | 'alert_ack' | string
+  preview_only: boolean
+  storage_key?: string
+  label?: string
+  payload: Record<string, unknown>
+}
+
+export interface OutputEnvelope {
+  command: string
+  meta?: Record<string, unknown>
+  summary?: Record<string, unknown>
+  tables?: Array<{
+    id: string
+    title: string
+    columns: string[]
+    rows: Array<Record<string, unknown>>
+  }>
+  charts: EnvelopeChart[]
+  deeplinks: EnvelopeDeeplink[]
+  draft_actions: EnvelopeDraftAction[]
+}
+
+export interface ToolCallBadge {
+  call_id?: string
+  tool_name: string
+  args_summary: string
+  auto_approved?: boolean
+  status: 'running' | 'done' | 'blocked'
+  preview?: string
+}
+
+export interface PendingApproval {
+  approval_id: string
+  tool_name: string
+  args_summary: string
+  reason: string
+  resolved?: 'approved' | 'rejected'
+}
+
+export interface AgentMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  timestamp: string
+  envelopes?: OutputEnvelope[]
+  tool_calls?: ToolCallBadge[]
+  approvals?: PendingApproval[]
+}
+
+export interface ScreenContextSnapshot {
+  context_enabled?: boolean
+  route: string
+  page_title?: string
+  active_tab?: string | null
+  filters?: Record<string, unknown>
+  selected_rows?: Array<{
+    account?: string
+    ticker?: string
+    name?: string
+    extra?: Record<string, unknown>
+  }>
+  unsaved_overrides?: Record<string, unknown> | null
+  summary?: Record<string, unknown>
+  fallback_text?: string
+}
+
+export type AgentStreamState = 'idle' | 'thinking' | 'running' | 'tool_running' | 'waiting_approval'

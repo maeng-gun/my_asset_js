@@ -6,6 +6,7 @@ import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import { Tabs, TabItem } from '@/components/ui/tabs'
 import AssetSettings from './AssetSettings'
 import GroupSettings from './GroupSettings'
+import LiabilityManager from './LiabilityManager'
 import { getTickers, getTradeHistory, getCategories, addTrade, updateTrade, deleteTrade } from '@/lib/actions/db'
 import { formatKRW } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -18,6 +19,7 @@ import {
   Edit2,
   Trash2,
   Calendar,
+  Landmark,
 } from 'lucide-react'
 import { ACCOUNT_ORDER } from '@/lib/engine/types'
 import {
@@ -26,9 +28,11 @@ import {
   useTradingTabStore,
   resetTradingForm,
 } from '@/lib/stores/navigation-state'
+import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 
 const TABS: TabItem[] = [
   { id: 'history', label: '거래내역', icon: Receipt },
+  { id: 'liability', label: '부채 관리', icon: Landmark },
   { id: 'asset', label: '투자종목 관리', icon: Tag },
   { id: 'group', label: '구분항목 관리', icon: Tag },
   { id: 'total', label: '종합거래내역', icon: ListFilter },
@@ -111,6 +115,19 @@ export default function TradingPage() {
     selAccount,
     selProductName,
   } = tradingFilters
+
+  useRegisterAgentPageContext({
+    route: '/trading',
+    page_title: '매매·종목',
+    active_tab: activeTab,
+    filters: {
+      account: selAccount,
+      asset_class: selAssetClass,
+      start_date: totalStartDate,
+      end_date: totalEndDate,
+      search_ticker: selProductName || null,
+    },
+  })
 
   const setTotalStartDate = (val: string) => setTradingFilters({ totalStartDate: val })
   const setTotalEndDate = (val: string) => setTradingFilters({ totalEndDate: val })
@@ -746,6 +763,8 @@ export default function TradingPage() {
       )}
 
       {/* 탭 2: 투자종목 관리 */}
+      {activeTab === 'liability' && <LiabilityManager />}
+
       {activeTab === 'asset' && <AssetSettings />}
 
       {/* 탭 3: 구분항목 관리 */}

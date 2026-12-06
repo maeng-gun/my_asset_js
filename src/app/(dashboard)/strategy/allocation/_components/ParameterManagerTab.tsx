@@ -1867,7 +1867,7 @@ export function ParameterManagerTab({
               <Card>
                 <CardHeader
                   title="11계좌별 IPS 규정 (account_ips.account_rule)"
-                  subtitle="허용 자산군, 세율 페널티, 추가납입·인출 가능 여부, 위험자산 한도(70%), 주담대 상환 버퍼 포함 여부"
+                  subtitle="허용 자산군, 세율 페널티, 추가납입·인출 가능 여부, 위험자산 한도(70%), 만기부채 상환 버퍼 포함 여부"
                 />
                 <CardBody className="p-0 overflow-auto">
                   <table className="w-full text-xs text-left border-collapse">
@@ -1877,7 +1877,7 @@ export function ParameterManagerTab({
                         <th className="py-2.5 px-2">명의 / Wrapper</th>
                         <th className="py-2.5 px-2 text-center">추가납입</th>
                         <th className="py-2.5 px-2 text-center">인출</th>
-                        <th className="py-2.5 px-2 text-center">주담대버퍼</th>
+                        <th className="py-2.5 px-2 text-center">만기부채버퍼</th>
                         <th className="py-2.5 px-2 text-right">위험자산한도</th>
                         <th className="py-2.5 px-2 text-right">매도세율</th>
                         <th className="py-2.5 px-3">허용 9대 자산군</th>

@@ -1,0 +1,17 @@
+{
+  "project_root": "C:/Users/maeng-gun/Desktop/python/my_asset_js",
+  "obsidian_vault_path": "G:/내 드라이브/My-Wiki",
+  "skills_paths": [
+    "C:/Users/maeng-gun/Desktop/python/my_asset_js/.agents/skills",
+    "G:/내 드라이브/Antigravity_Workspaces/my_asset_js/portfolio_cio"
+  ],
+  "sessions_save_dir": "C:/Users/maeng-gun/Desktop/python/my_asset_js/.local_agent_sessions",
+  "default_model": "gemini-4-hydrogen-medium",
+  "fast_model": "gemini-4-neon-low",
+  "agy_cli_path": "",
+  "portfolio_cio_cli_prefix": "python -m portfolio_cio",
+  "allowed_write_globs": [
+    "000. Inbox/*.md",
+    "900. config/910. Attached/**/*"
+  ]
+}

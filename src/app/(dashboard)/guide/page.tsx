@@ -1,5 +1,6 @@
 import { notFound } from 'next/navigation'
 import { readLocalGuideHtml } from '@/lib/local-guide'
+import { GuideInteractiveFrame } from './GuideInteractiveFrame'
 
 export const dynamic = 'force-dynamic'
 
@@ -19,12 +20,7 @@ export default function LocalCioGuidePage() {
           </p>
         </div>
       </div>
-      <iframe
-        srcDoc={html}
-        title="portfolio-cio 개인 CIO 사용설명서"
-        sandbox="allow-scripts allow-same-origin"
-        className="w-full h-[calc(100vh-165px)] min-h-[640px] rounded-2xl border border-slate-800 bg-slate-950 shadow-lg"
-      />
+      <GuideInteractiveFrame html={html} />
     </div>
   )
 }

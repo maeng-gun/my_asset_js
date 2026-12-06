@@ -22,6 +22,7 @@ import {
   AccountLocationResult,
   AlmCashflowScheduleRow,
   AlmConfigRow,
+  LiabilityWithSummary,
   AssetStrategyTagRow,
   CorridorRule,
   HoldingLike,
@@ -43,6 +44,7 @@ import { solveAccountLocation } from '@/lib/engine/location-solver'
 import { Card, CardBody } from '@/components/ui/card'
 import { ParameterManagerTab } from './_components/ParameterManagerTab'
 import { AlmTpaBanner } from './_components/AlmTpaBanner'
+import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 import { SaaDesignerTab } from './_components/SaaDesignerTab'
 import { TaaScorecardTab } from './_components/TaaScorecardTab'
 import { AccountMatrixTab } from './_components/AccountMatrixTab'
@@ -117,6 +119,13 @@ export default function AllocationStrategyPage() {
   const [unitMode, setUnitMode] = useState<'won' | 'man'>('man')
   const [selectedSetId, setSelectedSetId] = useState<number | null>(null)
 
+  useRegisterAgentPageContext({
+    route: '/strategy/allocation',
+    page_title: '배분전략',
+    active_tab: activeTab,
+    filters: { unit_mode: unitMode, selected_set_id: selectedSetId },
+  })
+
   // 1. Queries
   const { data: summary } = useQuery({
     queryKey: ['latest-portfolio-summary'],
@@ -137,6 +146,16 @@ export default function AllocationStrategyPage() {
     queryKey: ['alm-config'],
     queryFn: async () => (await getAlmConfig()) as AlmConfigRow | null,
   })
+
+  const { data: liabilitiesRes } = useQuery({
+    queryKey: ['liabilities'],
+    queryFn: async () => {
+      const res = await fetch('/api/liabilities')
+      if (!res.ok) throw new Error('부채 목록 조회 실패')
+      return (await res.json()) as { liabilities: LiabilityWithSummary[] }
+    },
+  })
+  const liabilities = liabilitiesRes?.liabilities ?? []
 
   const { data: cashflowSchedules = [] } = useQuery({
     queryKey: ['alm-cashflow-schedules'],
@@ -395,10 +414,10 @@ export default function AllocationStrategyPage() {
   )
 
   const mortgageFloorKrw = useMemo(() => {
-    return (almConfig?.liabilities || [])
-      .filter((l) => l.repay_at_maturity && l.non_pension_only)
-      .reduce((acc, l) => acc + (Number(l.principal_krw) || 0), 0)
-  }, [almConfig])
+    return liabilities
+      .filter((l) => l.repay_at_maturity && l.non_pension_only && (Number(l.current_principal_krw) || 0) > 0)
+      .reduce((acc, l) => acc + (Number(l.current_principal_krw) || 0), 0)
+  }, [liabilities])
 
   const minNonPensionDebtFloorPct = useMemo(
     () => Number(((mortgageFloorKrw / Math.max(1, currentTotalEval)) * 100).toFixed(2)),
@@ -523,6 +542,7 @@ export default function AllocationStrategyPage() {
         <AlmTpaBanner
           currentTotalEval={currentTotalEval}
           almConfig={almConfig}
+          liabilities={liabilities}
           currentWeights={currentWeights}
           saaWeights={saaWeights}
           taaWeights={taaWeights}

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { FiveStageAttributionTab } from './_components/FiveStageAttributionTab'
 import { TpaRiskXRayTab } from './_components/TpaRiskXRayTab'
+import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 
 const TABS: TabItem[] = [
   { id: 'performance', label: '투자성과 (자산군별 BM 대비)', icon: TrendingUp },
@@ -67,6 +68,19 @@ export default function InvestmentStrategyPage() {
   const [searchEndDate, setSearchEndDate] = useState(format(new Date(), 'yyyy-MM-dd'))
   const [activeSearchStartDate, setActiveSearchStartDate] = useState(format(new Date(new Date().getFullYear() - 5, 0, 1), 'yyyy-MM-dd'))
   const [activeSearchEndDate, setActiveSearchEndDate] = useState(format(new Date(), 'yyyy-MM-dd'))
+
+  useRegisterAgentPageContext({
+    route: '/strategy/investment',
+    page_title: '성과·리스크',
+    active_tab: activeTab,
+    filters: {
+      asset_class: selectedAsset,
+      start_date: startDate,
+      end_date: endDate,
+      search_ticker: activeSearchTicker || null,
+      benchmark: searchBm,
+    },
+  })
 
   // 전체 종목 목록 로드
   const { data: tickersData } = useQuery({

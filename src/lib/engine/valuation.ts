@@ -215,11 +215,11 @@ export function evaluateBalanceSheet(
   const result: BalanceSheetRecord[] = []
 
   for (const r of todayRecords) {
-    // 평잔 > 0.02 필터
-    if (r.평잔 <= 0.02) continue
-
     const master = masterMap.get(`${r.계좌}_${r.종목코드}`)
     const lastEvalProfit = master?.기초평가손익 || 0
+
+    // 평잔 > 0.02 필터 (단, 당해 실현손익이나 기초평가손익이 있는 경우 손익 누락 방지를 위해 유지)
+    if (r.평잔 <= 0.02 && r.실현손익 === 0 && lastEvalProfit === 0) continue
     const masterEvalAmt = master?.평가금액 || 0
     const ovsEvalAmt = ovsMap.get(`${r.계좌}_${r.종목코드}`) || 0
 

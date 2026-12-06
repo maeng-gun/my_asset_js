@@ -1,5 +1,7 @@
 import { Navbar } from '@/components/layout/navbar'
 import { RealtimeProvider } from '@/components/providers/realtime-provider'
+import { AgentProvider } from '@/contexts/AgentContext'
+import { AgentWingDrawer } from '@/components/agent/AgentWingDrawer'
 import { isLocalGuideAvailable } from '@/lib/local-guide'
 
 export const dynamic = 'force-dynamic'
@@ -13,15 +15,18 @@ export default function DashboardLayout({
 
   return (
     <RealtimeProvider>
-      <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
-        <Navbar showLocalGuide={showLocalGuide} />
-        <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-6">
-          {children}
-        </main>
-        <footer className="py-4 border-t border-slate-900 text-center text-xs text-slate-500">
-          developed by H.M. Choi • Next.js & Supabase Portfolio Engine
-        </footer>
-      </div>
+      <AgentProvider>
+        <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
+          <Navbar showLocalGuide={showLocalGuide} />
+          <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-6">
+            {children}
+          </main>
+          <footer className="py-4 border-t border-slate-900 text-center text-xs text-slate-500">
+            developed by H.M. Choi • Next.js & Supabase Portfolio Engine
+          </footer>
+          <AgentWingDrawer />
+        </div>
+      </AgentProvider>
     </RealtimeProvider>
   )
 }

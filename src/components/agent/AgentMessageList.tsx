@@ -1,0 +1,459 @@
+'use client'
+
+import React, { useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { toast } from 'sonner'
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  ShieldAlert,
+  Sparkles,
+  Wrench,
+  X,
+  XCircle,
+} from 'lucide-react'
+import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
+import { setHoldingsTab, setTradingTab } from '@/lib/stores/navigation-state'
+import type {
+  AgentMessage,
+  EnvelopeChart,
+  EnvelopeDeeplink,
+  EnvelopeDraftAction,
+} from '@/lib/agent/types'
+
+function chartToEChartsOption(chart: EnvelopeChart): Record<string, unknown> {
+  if (chart.echarts_hint && Object.keys(chart.echarts_hint).length > 0) {
+    return {
+      backgroundColor: 'transparent',
+      ...chart.echarts_hint,
+    }
+  }
+
+  const baseText = { color: '#cbd5e1', fontSize: 11 }
+  if (chart.type === 'pie') {
+    const firstSeries = (chart.series?.[0] || {}) as Record<string, unknown>
+    return {
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'item' },
+      legend: { bottom: 0, textStyle: baseText },
+      series: [
+        {
+          name: chart.title,
+          type: 'pie',
+          radius: ['40%', '68%'],
+          label: { color: '#e2e8f0', fontSize: 10 },
+          data: firstSeries.data || [],
+          ...firstSeries,
+        },
+      ],
+    }
+  }
+
+  return {
+    backgroundColor: 'transparent',
+    tooltip: { trigger: 'axis' },
+    legend: { top: 0, textStyle: baseText },
+    grid: { left: 42, right: 42, top: 32, bottom: 28 },
+    xAxis: {
+      type: 'category',
+      data: chart.x_axis || [],
+      axisLabel: baseText,
+    },
+    yAxis: {
+      type: 'value',
+      axisLabel: baseText,
+      splitLine: { lineStyle: { color: '#1e293b' } },
+    },
+    series: (chart.series || []).map((s) => ({
+      type: chart.type === 'line' || chart.type === 'fan' ? 'line' : 'bar',
+      ...s,
+    })),
+  }
+}
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-100">
+          {part.slice(2, -2)}
+        </strong>
+      )
+    }
+    if (part.startsWith('`') && part.endsWith('`')) {
+      return (
+        <code
+          key={idx}
+          className="px-1 py-0.5 rounded bg-slate-800/90 text-emerald-300 font-mono text-[11px]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      )
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>
+  })
+}
+
+function SimpleMarkdown({ content }: { content: string }) {
+  const lines = content.split(/\r?\n/)
+  const blocks: React.ReactNode[] = []
+  let i = 0
+
+  while (i < lines.length) {
+    const line = lines[i]
+
+    // Code block
+    if (line.trim().startsWith('```')) {
+      const codeLines: string[] = []
+      i++
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        codeLines.push(lines[i])
+        i++
+      }
+      i++
+      blocks.push(
+        <pre
+          key={`code-${i}`}
+          className="my-2 p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 overflow-x-auto text-[11px] font-mono text-slate-200"
+        >
+          {codeLines.join('\n')}
+        </pre>
+      )
+      continue
+    }
+
+    // Markdown table
+    if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|/.test(lines[i + 1])) {
+      const parseRow = (r: string) =>
+        r
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim())
+
+      const headers = parseRow(line)
+      i += 2
+      const rows: string[][] = []
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+        rows.push(parseRow(lines[i]))
+        i++
+      }
+      blocks.push(
+        <div key={`tbl-${i}`} className="my-2 overflow-x-auto rounded-lg border border-slate-800">
+          <table className="w-full text-left text-[11px]">
+            <thead className="bg-slate-900/90 text-slate-300">
+              <tr>
+                {headers.map((h, idx) => (
+                  <th key={idx} className="px-2.5 py-1.5 font-semibold border-b border-slate-800 whitespace-nowrap">
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {rows.map((r, rIdx) => (
+                <tr key={rIdx} className="hover:bg-slate-900/40">
+                  {r.map((cell, cIdx) => (
+                    <td key={cIdx} className="px-2.5 py-1.5 text-slate-300 whitespace-nowrap">
+                      {renderInlineMarkdown(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
+      continue
+    }
+
+    // Headings
+    const headingMatch = line.match(/^(#{1,3})\s+(.*)$/)
+    if (headingMatch) {
+      const level = headingMatch[1].length
+      const cls =
+        level === 1
+          ? 'text-sm font-bold text-slate-100 mt-2.5 mb-1'
+          : level === 2
+          ? 'text-xs font-bold text-emerald-300 mt-2 mb-1'
+          : 'text-xs font-semibold text-sky-300 mt-1.5 mb-0.5'
+      blocks.push(
+        <div key={`h-${i}`} className={cls}>
+          {renderInlineMarkdown(headingMatch[2])}
+        </div>
+      )
+      i++
+      continue
+    }
+
+    // Blockquote
+    if (line.trim().startsWith('>')) {
+      blocks.push(
+        <div
+          key={`bq-${i}`}
+          className="my-1.5 pl-2.5 border-l-2 border-amber-500/70 text-xs text-amber-200/90 bg-amber-500/5 py-1 pr-2 rounded-r"
+        >
+          {renderInlineMarkdown(line.replace(/^\s*>\s?/, ''))}
+        </div>
+      )
+      i++
+      continue
+    }
+
+    // List item
+    if (/^\s*[-*]\s+/.test(line)) {
+      blocks.push(
+        <div key={`li-${i}`} className="flex gap-1.5 text-xs text-slate-200 leading-relaxed pl-1">
+          <span className="text-emerald-400">•</span>
+          <span>{renderInlineMarkdown(line.replace(/^\s*[-*]\s+/, ''))}</span>
+        </div>
+      )
+      i++
+      continue
+    }
+
+    if (line.trim() === '') {
+      blocks.push(<div key={`sp-${i}`} className="h-1.5" />)
+      i++
+      continue
+    }
+
+    blocks.push(
+      <p key={`p-${i}`} className="text-xs text-slate-200 leading-relaxed">
+        {renderInlineMarkdown(line)}
+      </p>
+    )
+    i++
+  }
+
+  return <div className="space-y-0.5">{blocks}</div>
+}
+
+export function AgentMessageList({
+  messages,
+  onRespondApproval,
+}: {
+  messages: AgentMessage[]
+  onRespondApproval: (approvalId: string, decision: 'approve' | 'reject') => Promise<void>
+}) {
+  const router = useRouter()
+  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({})
+
+  const handleDeeplink = (dl: EnvelopeDeeplink) => {
+    if (dl.tab) {
+      if (dl.route.startsWith('/holdings')) {
+        setHoldingsTab(dl.tab)
+      } else if (dl.route.startsWith('/trading')) {
+        setTradingTab(dl.tab)
+      }
+    }
+    const targetUrl = dl.tab && dl.route.startsWith('/strategy') ? `${dl.route}?tab=${encodeURIComponent(dl.tab)}` : dl.route
+    router.push(targetUrl)
+    toast.success(`화면 이동: ${dl.label}`)
+  }
+
+  const handleDraftAction = (action: EnvelopeDraftAction) => {
+    if (action.type === 'allocation_matrix_override') {
+      const key = action.storage_key || 'myasset_rebalancing_matrix_overrides_v1'
+      window.localStorage.setItem(key, JSON.stringify(action.payload))
+      toast.success('배분표 임시 초안을 로컬에 적용했습니다. (DB 미저장 · 배분전략 화면에서 검토 후 저장하세요)')
+      router.push('/strategy/allocation')
+    } else {
+      toast.info(`${action.label || action.type} 초안이 준비되었습니다.`)
+    }
+  }
+
+  if (messages.length === 0) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-10 text-slate-400">
+        <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mb-3">
+          <Sparkles className="w-5 h-5 text-emerald-400" />
+        </div>
+        <p className="text-sm font-semibold text-slate-200">My Asset 개인 CIO 에이전트</p>
+        <p className="text-xs text-slate-400 mt-1.5 leading-relaxed max-w-xs">
+          현재 보고 있는 화면의 계좌·필터를 인식해 포트폴리오 분석, 리밸런싱 시나리오, 옵시디언 인박스 저장을 수행합니다.
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5">
+      {messages.map((msg) => {
+        const isUser = msg.role === 'user'
+        const toolsOpen = expandedTools[msg.id] ?? false
+
+        return (
+          <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+            <div
+              className={`max-w-[94%] rounded-2xl px-3.5 py-2.5 ${
+                isUser
+                  ? 'bg-emerald-600/20 border border-emerald-500/30 text-slate-100 text-xs'
+                  : 'bg-slate-900/90 border border-slate-800 text-slate-200 w-full'
+              }`}
+            >
+              {/* Tool call badges */}
+              {!isUser && msg.tool_calls && msg.tool_calls.length > 0 && (
+                <div className="mb-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedTools((prev) => ({ ...prev, [msg.id]: !toolsOpen }))}
+                    className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-slate-200 bg-slate-950/70 border border-slate-800 rounded-lg px-2 py-1"
+                  >
+                    <Wrench className="w-3 h-3 text-sky-400" />
+                    <span>도구 실행 {msg.tool_calls.length}건</span>
+                    {toolsOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                  </button>
+                  {toolsOpen && (
+                    <div className="mt-1.5 space-y-1">
+                      {msg.tool_calls.map((tc, idx) => (
+                        <div
+                          key={tc.call_id || idx}
+                          className="flex items-center justify-between gap-2 text-[11px] px-2 py-1 rounded bg-slate-950/60 border border-slate-800/80"
+                        >
+                          <span className="font-mono text-sky-300 truncate">{tc.tool_name}</span>
+                          <span className="flex items-center gap-1 shrink-0">
+                            {tc.status === 'running' && (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin text-amber-400" />
+                                <span className="text-amber-300">실행 중</span>
+                              </>
+                            )}
+                            {tc.status === 'done' && (
+                              <>
+                                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-300">완료</span>
+                              </>
+                            )}
+                            {tc.status === 'blocked' && (
+                              <>
+                                <XCircle className="w-3 h-3 text-rose-400" />
+                                <span className="text-rose-300">차단</span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* HITL Approval Cards */}
+              {!isUser &&
+                msg.approvals?.map((ap) => (
+                  <div
+                    key={ap.approval_id}
+                    className="mb-2.5 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs space-y-2"
+                  >
+                    <div className="flex items-start gap-2">
+                      <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-amber-200">도구 실행 승인 요청: {ap.tool_name}</div>
+                        <div className="text-[11px] text-slate-300 mt-0.5">{ap.reason}</div>
+                        <div className="text-[10px] font-mono text-slate-400 mt-1 break-all bg-slate-950/60 p-1.5 rounded">
+                          {ap.args_summary}
+                        </div>
+                      </div>
+                    </div>
+                    {!ap.resolved ? (
+                      <div className="flex items-center gap-2 justify-end">
+                        <button
+                          type="button"
+                          onClick={() => onRespondApproval(ap.approval_id, 'reject')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px]"
+                        >
+                          <X className="w-3 h-3" /> 거절
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRespondApproval(ap.approval_id, 'approve')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                        >
+                          <Check className="w-3 h-3" /> 승인
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-right font-semibold text-slate-300">
+                        {ap.resolved === 'approved' ? '✅ 승인됨' : '⛔ 거절됨'}
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+              {/* Main text */}
+              {isUser ? (
+                <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
+              ) : msg.content ? (
+                <SimpleMarkdown content={msg.content} />
+              ) : (
+                <div className="flex items-center gap-1.5 text-xs text-slate-400 py-1">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                  <span>응답 생성 중...</span>
+                </div>
+              )}
+
+              {/* Level 3 Output Envelopes */}
+              {!isUser &&
+                msg.envelopes?.map((env, eIdx) => (
+                  <div key={eIdx} className="mt-3 pt-2.5 border-t border-slate-800 space-y-2.5">
+                    {/* Inline ECharts */}
+                    {env.charts?.map((chart) => (
+                      <div
+                        key={chart.id}
+                        className="rounded-xl bg-slate-950/80 border border-slate-800 p-2.5"
+                      >
+                        <div className="text-[11px] font-semibold text-slate-200 mb-1.5">{chart.title}</div>
+                        <EChartsWrapper option={chartToEChartsOption(chart)} height="210px" />
+                      </div>
+                    ))}
+
+                    {/* Deep links */}
+                    {env.deeplinks && env.deeplinks.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {env.deeplinks.map((dl, dIdx) => (
+                          <button
+                            key={dIdx}
+                            type="button"
+                            onClick={() => handleDeeplink(dl)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-[11px] font-medium transition-colors"
+                          >
+                            <span>{dl.label}</span>
+                            <ArrowUpRight className="w-3 h-3" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Draft Actions */}
+                    {env.draft_actions && env.draft_actions.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {env.draft_actions.map((act, aIdx) => (
+                          <button
+                            key={aIdx}
+                            type="button"
+                            onClick={() => handleDraftAction(act)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-[11px] font-semibold transition-colors"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                            <span>{act.label || '배분표에 임시 초안 적용(DB 미저장)'}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+            </div>
+          </div>
+        )
+      })}
+    </div>
+  )
+}

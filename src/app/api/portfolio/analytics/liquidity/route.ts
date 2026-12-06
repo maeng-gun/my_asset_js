@@ -2,13 +2,15 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { TABLES } from '@/lib/supabase/tables'
 import { fetchAll } from '@/lib/supabase/utils'
-import { addDays, addMonths, addYears, format, subYears } from 'date-fns'
+import { addDays, addYears, format, subYears } from 'date-fns'
 import {
   calcEvalTrendData,
   calcMaturityAnalysis,
-  calcLiquidityAnalysis,
 } from '@/lib/engine/analytics'
-import { expandCashflowSchedulesToEvents } from '@/lib/engine/alm-projection'
+import {
+  buildAccountMonthlyProjection,
+  expandCashflowSchedules,
+} from '@/lib/engine/alm-projection'
 import { AlmCashflowScheduleRow } from '@/lib/engine/alm-tpa-types'
 import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 
@@ -23,7 +25,6 @@ export async function GET(req: NextRequest) {
     const todayStr = format(today, 'yyyy-MM-dd')
     const oneYearAgo = format(subYears(today, 1), 'yyyy-MM-dd')
     const oneYearLater = format(addYears(today, 1), 'yyyy-MM-dd')
-    const horizonEnd = format(addMonths(today, horizonMonths + 1), 'yyyy-MM-dd')
     const next30Days = format(addDays(today, 30), 'yyyy-MM-dd')
 
     // 1. 필요한 DB 데이터 조회 (alm_cashflow_schedules 단일 SSOT 사용)
@@ -53,9 +54,11 @@ export async function GET(req: NextRequest) {
 
     const schedules = (scheduleRows || []) as AlmCashflowScheduleRow[]
     const tComm2 = (summaryRow?.t_comm2 || []) as unknown as Parameters<typeof calcEvalTrendData>[2]
+    const asOfDateStr = (summaryRow?.기준일 ? String(summaryRow.기준일).slice(0, 10) : todayStr)
+    const asOfDateObj = new Date(`${asOfDateStr}T00:00:00`)
 
     // 2. 만기도래 분석 데이터 계산
-    const maturity = calcMaturityAnalysis(tComm2, [], assetsMaster || [], [], todayStr)
+    const maturity = calcMaturityAnalysis(tComm2, [], assetsMaster || [], [], asOfDateStr)
 
     const returnList = ((returnRows || []) as unknown) as Array<{
       기준일: string
@@ -63,12 +66,12 @@ export async function GET(req: NextRequest) {
       평가금액: number
     }>
 
-    // 3. 통합 현금흐름 스케줄 일별 이벤트 전개
-    const events1Y = expandCashflowSchedulesToEvents(schedules, todayStr, oneYearLater)
-    const eventsHorizon =
-      horizonMonths === 12
-        ? events1Y
-        : expandCashflowSchedulesToEvents(schedules, todayStr, horizonEnd)
+    // 3. 통합 현금흐름 스케줄 일별 이벤트 전개 (occDate > asOfDateStr)
+    const events1Y = expandCashflowSchedules(schedules, {
+      asOfDate: asOfDateStr,
+      horizonEndDate: oneYearLater,
+      includeAsOfDate: false,
+    })
 
     const toFlowRows = (evts: typeof events1Y) =>
       evts.map((e) => ({
@@ -83,22 +86,22 @@ export async function GET(req: NextRequest) {
       returnList,
       toFlowRows(events1Y),
       tComm2,
-      today,
+      asOfDateObj,
       maturity
     )
 
     // 5. 계좌별 총자산 및 가용자금 월간 시계열 투사 데이터 계산
-    const liquidityAnalysis = calcLiquidityAnalysis(
+    const liquidityAnalysis = buildAccountMonthlyProjection({
       tComm2,
-      toFlowRows(eventsHorizon),
-      maturity,
-      today,
-      [...ALLOCATION_ACCOUNTS],
-      horizonMonths
-    )
+      schedules,
+      maturityRows: maturity,
+      asOfDate: asOfDateStr,
+      acctOrder: [...ALLOCATION_ACCOUNTS],
+      horizonMonths,
+    })
 
     // 6. 향후 30일 자금 일정 (대시보드 등 재사용)
-    const upcomingCashflows = events1Y.filter((e) => e.date >= todayStr && e.date <= next30Days)
+    const upcomingCashflows = events1Y.filter((e) => e.date > asOfDateStr && e.date <= next30Days)
 
     return NextResponse.json({
       success: true,

@@ -9,13 +9,18 @@ import {
   getAlmConfig,
   getLatestPortfolioSummary,
 } from '@/lib/actions/db'
-import { AlmCashflowScheduleRow, AlmConfigRow } from '@/lib/engine/alm-tpa-types'
+import {
+  AlmCashflowScheduleRow,
+  AlmConfigRow,
+  LiabilityWithSummary,
+} from '@/lib/engine/alm-tpa-types'
 import { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
 import { CalendarClock, Landmark, TableProperties } from 'lucide-react'
 import { AlmOverviewTab } from './_components/AlmOverviewTab'
 import { CashflowAndAlmConfigTab } from './_components/CashflowAndAlmConfigTab'
 import { AccountProjectionTab } from './_components/AccountProjectionTab'
+import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 
 const TABS: TabItem[] = [
   { id: 'overview', label: 'ALM 대시보드 & 투사', icon: Landmark },
@@ -26,6 +31,13 @@ const TABS: TabItem[] = [
 export default function LiquidityPage() {
   const [activeTab, setActiveTab] = useState('overview')
   const [horizonMonths, setHorizonMonths] = useState<12 | 24 | 36>(12)
+
+  useRegisterAgentPageContext({
+    route: '/liquidity',
+    page_title: '유동성 · ALM',
+    active_tab: activeTab,
+    filters: { horizon_months: horizonMonths },
+  })
 
   const { data: summary } = useQuery({
     queryKey: ['latest-portfolio-summary'],
@@ -41,6 +53,16 @@ export default function LiquidityPage() {
     queryKey: ['alm-cashflow-schedules'],
     queryFn: async () => (await getAlmCashflowSchedules()) as AlmCashflowScheduleRow[],
   })
+
+  const { data: liabilitiesRes } = useQuery({
+    queryKey: ['liabilities'],
+    queryFn: async () => {
+      const res = await fetch('/api/liabilities')
+      if (!res.ok) throw new Error('부채 목록 조회 실패')
+      return (await res.json()) as { liabilities: LiabilityWithSummary[] }
+    },
+  })
+  const liabilities = liabilitiesRes?.liabilities ?? []
 
   const { data: activeBundle = null } = useQuery({
     queryKey: ['active-parameter-bundle'],
@@ -81,6 +103,7 @@ export default function LiquidityPage() {
         <AlmOverviewTab
           summary={summary}
           almConfig={almConfig}
+          liabilities={liabilities}
           schedules={schedules}
           evalTrend={evalTrend}
           nonPensionMortgageAccounts={activeBundle?.nonPensionMortgageAccounts ?? []}
@@ -91,6 +114,7 @@ export default function LiquidityPage() {
       {activeTab === 'schedule' && (
         <CashflowAndAlmConfigTab
           almConfig={almConfig}
+          liabilities={liabilities}
           schedules={schedules}
           maturityList={maturityList}
         />
@@ -98,6 +122,9 @@ export default function LiquidityPage() {
 
       {activeTab === 'accounts' && (
         <AccountProjectionTab
+          summary={summary}
+          schedules={schedules}
+          maturityList={maturityList}
           liquidityData={liquidityData}
           horizonMonths={horizonMonths}
           setHorizonMonths={setHorizonMonths}
