@@ -20,3 +20,14 @@ Whenever creating new tables or migrating Supabase DB schemas:
   4. `CREATE POLICY ... ON public.xxx ...` (Must define `service_role` and `authenticated` policies; Never grant open C.R.U.D to `anon`).
 - Refer to `supabase/MIGRATION_GUIDE.md` for full template and checklist.
 
+# Obsidian Analysis Report & Chart Generation Guidelines (`My-Wiki/000. Inbox`)
+Whenever generating an Obsidian analysis report from `my_asset_js` (Supabase DB) data alone or combined with `My-PKM` (`My-Wiki`) notes:
+- **Inbox Staging Rule**: Save the report as pure Markdown (no YAML frontmatter) at `My-Wiki/000. Inbox/<리포트명>_YYYY-MM-DD.md` (never write directly to `My-Wiki/100. Concepts/`). Fallback to `.agents/skills/portfolio_cio/journal/` only when `My-Wiki` is unavailable on the machine.
+- **Active PNG Chart Insertion (Original Artifact Principle)**: Because an agent-generated report IS the original artifact (unlike external PDF/HWPX/web parsing which stays text+tables only), actively generate and embed PNG charts alongside Markdown tables — typically **3–6 charts** for comprehensive reports and **1–2 charts** for focused analyses. Use Obsidian native Mermaid for qualitative causal/framework diagrams; avoid forced charts on pure text notes with no numerical data.
+- **Chart Renderer, Storage & Quality Guardrails**:
+  - Use `.\.venv\Scripts\python.exe .agents\skills\portfolio_cio\scripts\chart_renderer.py` (`--from-cio-json` / `--spec`, or library import for custom multi-panel Matplotlib figures; synced with `My-PKM/.agents/skills/pkm_manager/scripts/report_chart_helper.py`).
+  - Save charts to `My-Wiki/900. config/910. Attached/<주제슬러그>_YYYY-MM-DD/<접두사>_NN_<차트명>.png` (opaque white background, 180–200 DPI, PNG optimization targeting ≤ 500 KB per image).
+  - Embed as `![[파일명.png]]` followed by `*▲ [차트 N] 캡션*`.
+  - **Mandatory Visual QA**: Inspect every generated PNG via `read_file` right after creation to verify Korean typography, zero label overlap, and clean axes before delivering the report.
+
+
