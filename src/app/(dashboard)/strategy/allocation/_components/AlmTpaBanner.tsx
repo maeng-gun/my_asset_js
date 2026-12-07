@@ -211,12 +211,12 @@ export function AlmTpaBanner({
         </div>
       </div>
 
-      {/* 4. 하이브리드 C-1 위성/팩터 하드캡 */}
+      {/* 4. 리스크 가드레일 위성/팩터 하드캡 */}
       <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-1.5">
         <div className="flex items-center justify-between text-xs">
           <span className="flex items-center gap-1.5 font-medium text-purple-300">
             <Layers className="w-3.5 h-3.5" />
-            하이브리드 C-1 위성·테마 캡
+            리스크 가드레일 위성·테마 캡
           </span>
           <span
             className={`text-[11px] font-semibold px-2 py-0.5 rounded ${

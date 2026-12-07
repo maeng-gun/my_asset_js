@@ -196,7 +196,7 @@ export function TpaRiskXRayTab() {
 
   return (
     <div className="space-y-6">
-      {/* 하이브리드 C-1 3대 하드캡 KPI */}
+      {/* 리스크 가드레일 3대 하드캡 KPI */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <Card className={xray.satellitePct > g.satelliteMaxPct ? 'border-rose-500/40' : 'border-emerald-500/30'}>
           <CardBody className="p-4">
@@ -279,7 +279,7 @@ export function TpaRiskXRayTab() {
         <Card className="border-amber-500/30">
           <CardBody className="p-4 space-y-2">
             <div className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4" /> 하이브리드 C-1 리스크 경보 ({xray.riskComparison.current.alerts.length}건)
+              <AlertTriangle className="w-4 h-4" /> 리스크 가드레일 경보 ({xray.riskComparison.current.alerts.length}건)
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
               {xray.riskComparison.current.alerts.map((al) => (

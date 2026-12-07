@@ -184,7 +184,7 @@ export function SaaDesignerTab({
 
   return (
     <div className="space-y-6">
-      {/* 1층 TPA 레퍼런스 & 하이브리드 C-1 리스크 경보판 */}
+      {/* 1층 TPA 레퍼런스 & 리스크 가드레일 경보판 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card className="border-sky-500/20">
           <CardHeader
@@ -247,7 +247,7 @@ export function SaaDesignerTab({
 
         <Card className="border-amber-500/20">
           <CardHeader
-            title="하이브리드 C-1 리스크 경보판"
+            title="리스크 가드레일 경보판"
             subtitle={`주식등가 β_eq(${activeParams.refPolicy.equityTotalPct}±${activeParams.guardrails.saaBetaTolPct}%p) · 위성/클러스터 하드캡 · 공분산 TE/RC 편중 점검`}
           />
           <CardBody className="space-y-2 max-h-[195px] overflow-auto">

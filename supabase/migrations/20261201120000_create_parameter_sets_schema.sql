@@ -238,16 +238,16 @@ BEGIN
         (v_seed_id, 'rates', 'risk_free_rate_pct', '_GLOBAL', '2.65'::jsonb, 'auto', 'ECOS CD91일물 × (1 - 이자소득세율 15.4%)', '최근 1M', '초기 시드 (ECOS 817Y002/010502000)'),
 
         -- 5) guardrails
-        (v_seed_id, 'guardrails', 'saa_beta_tol_pct', '_GLOBAL', '2.0'::jsonb, 'manual', 'SAA 주식등가 β_eq 허용 편차(±%p)', '거버넌스', '하이브리드 C-1'),
-        (v_seed_id, 'guardrails', 'taa_beta_tol_pct', '_GLOBAL', '7.5'::jsonb, 'manual', 'TAA 주식등가 β_eq 허용 편차(±%p)', '거버넌스', '하이브리드 C-1'),
-        (v_seed_id, 'guardrails', 'taa_max_asset_tilt_pct', '_GLOBAL', '5.0'::jsonb, 'manual', 'TAA 개별 자산군 최대 틸트 한도(±%p)', '거버넌스', '하이브리드 C-1'),
-        (v_seed_id, 'guardrails', 'te_warn_pct', '_GLOBAL', '6.0'::jsonb, 'manual', '레퍼런스 대비 사전 추적오차(TE) 경보 상한(%)', '거버넌스', '하이브리드 C-1'),
-        (v_seed_id, 'guardrails', 'rc_ratio_warn', '_GLOBAL', '1.6'::jsonb, 'manual', '리스크 기여도/자본비중(RC/W) 편중 경보 기준(배)', '거버넌스', '하이브리드 C-1'),
-        (v_seed_id, 'guardrails', 'rc_min_weight_pct', '_GLOBAL', '2.0'::jsonb, 'manual', 'RC/W 경보 판정 최소 자본비중(%)', '거버넌스', '하이브리드 C-1'),
-        (v_seed_id, 'guardrails', 'satellite_max_pct', '_GLOBAL', '20.0'::jsonb, 'manual', '실질 Satellite 합산 하드캡 상한(%)', '거버넌스', '하이브리드 C-1'),
-        (v_seed_id, 'guardrails', 'single_cluster_max_pct', '_GLOBAL', '25.0'::jsonb, 'manual', '단일 팩터/테마 클러스터 상한(%)', '거버넌스', '하이브리드 C-1'),
-        (v_seed_id, 'guardrails', 'individual_stock_total_max_pct', '_GLOBAL', '10.0'::jsonb, 'manual', '개별 주식 합산 비중 상한(%)', '거버넌스', '하이브리드 C-1'),
-        (v_seed_id, 'guardrails', 'single_stock_max_pct', '_GLOBAL', '4.0'::jsonb, 'manual', '단일 개별 종목 비중 상한(%)', '거버넌스', '하이브리드 C-1'),
+        (v_seed_id, 'guardrails', 'saa_beta_tol_pct', '_GLOBAL', '2.0'::jsonb, 'manual', 'SAA 주식등가 β_eq 허용 편차(±%p)', '거버넌스', '리스크 가드레일'),
+        (v_seed_id, 'guardrails', 'taa_beta_tol_pct', '_GLOBAL', '7.5'::jsonb, 'manual', 'TAA 주식등가 β_eq 허용 편차(±%p)', '거버넌스', '리스크 가드레일'),
+        (v_seed_id, 'guardrails', 'taa_max_asset_tilt_pct', '_GLOBAL', '5.0'::jsonb, 'manual', 'TAA 개별 자산군 최대 틸트 한도(±%p)', '거버넌스', '리스크 가드레일'),
+        (v_seed_id, 'guardrails', 'te_warn_pct', '_GLOBAL', '6.0'::jsonb, 'manual', '레퍼런스 대비 사전 추적오차(TE) 경보 상한(%)', '거버넌스', '리스크 가드레일'),
+        (v_seed_id, 'guardrails', 'rc_ratio_warn', '_GLOBAL', '1.6'::jsonb, 'manual', '리스크 기여도/자본비중(RC/W) 편중 경보 기준(배)', '거버넌스', '리스크 가드레일'),
+        (v_seed_id, 'guardrails', 'rc_min_weight_pct', '_GLOBAL', '2.0'::jsonb, 'manual', 'RC/W 경보 판정 최소 자본비중(%)', '거버넌스', '리스크 가드레일'),
+        (v_seed_id, 'guardrails', 'satellite_max_pct', '_GLOBAL', '20.0'::jsonb, 'manual', '실질 Satellite 합산 하드캡 상한(%)', '거버넌스', '리스크 가드레일'),
+        (v_seed_id, 'guardrails', 'single_cluster_max_pct', '_GLOBAL', '25.0'::jsonb, 'manual', '단일 팩터/테마 클러스터 상한(%)', '거버넌스', '리스크 가드레일'),
+        (v_seed_id, 'guardrails', 'individual_stock_total_max_pct', '_GLOBAL', '10.0'::jsonb, 'manual', '개별 주식 합산 비중 상한(%)', '거버넌스', '리스크 가드레일'),
+        (v_seed_id, 'guardrails', 'single_stock_max_pct', '_GLOBAL', '4.0'::jsonb, 'manual', '단일 개별 종목 비중 상한(%)', '거버넌스', '리스크 가드레일'),
 
         -- 6) corridor
         (v_seed_id, 'corridor', 'corridor_rule', '_GLOBAL', '{"max_abs_pct":5.0,"min_abs_pct":1.5,"relative_ratio":0.25}'::jsonb, 'manual', '비례 밴드 공식: min(max_abs_pct, max(min_abs_pct, relative_ratio * w*))', '거버넌스', '초기 설계 기준'),

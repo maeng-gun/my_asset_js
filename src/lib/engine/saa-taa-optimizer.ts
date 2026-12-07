@@ -187,7 +187,7 @@ export function evaluateCorridors(
 }
 
 // ---------------------------------------------------------------------------
-// 1st-Layer TPA Hybrid C-1 Risk & Attribution Metrics
+// 1st-Layer TPA Risk Guardrail Risk & Attribution Metrics
 // ---------------------------------------------------------------------------
 
 export interface TpaEvalOptions {

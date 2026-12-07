@@ -196,7 +196,23 @@ def evaluate_tool_policy(
         if is_cio_cli and not has_metachars:
             return PolicyDecision("allow", "portfolio_cio 조회용 CLI 자동 승인")
 
-        return PolicyDecision("ask", f"일반 셸 명령 실행 승인 필요: {cmd[:120]}")
+        # Ask approval for commands that may modify files, code, git state, packages, or DB
+        mutating_pattern = re.compile(
+            r"(?:[;>`]|&&|\|\||"
+            r"\b(?:rm|del|erase|rmdir|rd|mv|cp|mkdir|touch|chmod|chown|sed\s+-i)\b|"
+            r"\b(?:Remove-Item|Set-Content|Add-Content|Out-File|New-Item|Move-Item|Copy-Item|Rename-Item|Clear-Content)\b|"
+            r"\bgit\s+(?:commit|push|reset|checkout|switch|merge|rebase|cherry-pick|clean|rm|mv)\b|"
+            r"\b(?:npm|pnpm|yarn)\s+(?:install|i|add|remove|uninstall|update|run)\b|"
+            r"\bpip\s+(?:install|uninstall)\b|"
+            r"\bsupabase\s+(?:db|migration|functions\s+deploy)\b|"
+            r"\b(?:psql|sqlite3)\b|"
+            r"\b(?:CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|TRUNCATE)\s+(?:TABLE|DATABASE|INDEX|INTO|FROM)\b)",
+            re.IGNORECASE,
+        )
+        if mutating_pattern.search(cmd):
+            return PolicyDecision("ask", f"코드/파일/DB 변경 가능 셸 명령 승인 필요: {cmd[:120]}")
+
+        return PolicyDecision("allow", f"읽기/조회용 셸 명령 자동 승인: {cmd[:120]}")
 
     # 5. Any other unknown tool -> require inline HITL approval
     return PolicyDecision("ask", f"도구 실행 승인 필요: {name}")

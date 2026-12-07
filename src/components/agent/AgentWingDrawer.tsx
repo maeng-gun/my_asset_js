@@ -109,12 +109,14 @@ export function AgentWingDrawer() {
         </button>
       )}
 
-      {/* Right Overlay Drawer */}
-      {isOpen && (
-        <aside
-          style={{ width: `${width}px` }}
-          className="fixed top-0 right-0 h-screen z-50 flex flex-col bg-slate-950/98 backdrop-blur-md border-l border-slate-800 shadow-2xl shadow-black/70"
-        >
+      {/* Right Overlay Drawer (kept mounted to preserve scroll, composer, and UI state) */}
+      <aside
+        aria-hidden={!isOpen}
+        style={{ width: `${width}px` }}
+        className={`fixed top-0 right-0 h-screen z-50 flex-col bg-slate-950/98 backdrop-blur-md border-l border-slate-800 shadow-2xl shadow-black/70 ${
+          isOpen ? 'flex' : 'hidden'
+        }`}
+      >
           {/* Left resize handle */}
           <div
             onMouseDown={() => {
@@ -307,7 +309,6 @@ export function AgentWingDrawer() {
             onAbort={abortActiveStream}
           />
         </aside>
-      )}
     </>
   )
 }

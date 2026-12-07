@@ -77,8 +77,11 @@ function chartToEChartsOption(chart: EnvelopeChart): Record<string, unknown> {
 }
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|<br\s*\/?>)/gi)
   return parts.map((part, idx) => {
+    if (/^<br\s*\/?>$/i.test(part)) {
+      return <br key={idx} />
+    }
     if (part.startsWith('**') && part.endsWith('**')) {
       return (
         <strong key={idx} className="font-semibold text-slate-100">
@@ -90,7 +93,8 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
       return (
         <code
           key={idx}
-          className="px-1 py-0.5 rounded bg-slate-800/90 text-emerald-300 font-mono text-[11px]"
+          style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-all' }}
+          className="px-1 py-0.5 rounded bg-slate-800/90 text-emerald-300 font-mono text-[10px]"
         >
           {part.slice(1, -1)}
         </code>
@@ -145,14 +149,30 @@ function SimpleMarkdown({ content }: { content: string }) {
         rows.push(parseRow(lines[i]))
         i++
       }
+      const colWeights = headers.map((h, cIdx) => {
+        const sampleLens = [h.length, ...rows.slice(0, 8).map((r) => (r[cIdx] || '').replace(/`|<br\s*\/?>/gi, '').length)]
+        const maxLen = Math.max(...sampleLens, 1)
+        return Math.min(Math.max(maxLen, 2), 28)
+      })
+      const totalWeight = colWeights.reduce((acc, w) => acc + w, 0) || 1
+
       blocks.push(
-        <div key={`tbl-${i}`} className="my-2 overflow-x-auto rounded-lg border border-slate-800">
-          <table className="w-full text-left text-[11px]">
+        <div key={`tbl-${i}`} className="my-2 w-full max-w-full overflow-hidden rounded-lg border border-slate-800">
+          <table className="w-full table-fixed border-collapse text-left text-[11px]">
+            <colgroup>
+              {colWeights.map((w, idx) => (
+                <col key={idx} style={{ width: `${((w / totalWeight) * 100).toFixed(1)}%` }} />
+              ))}
+            </colgroup>
             <thead className="bg-slate-900/90 text-slate-300">
               <tr>
                 {headers.map((h, idx) => (
-                  <th key={idx} className="px-2.5 py-1.5 font-semibold border-b border-slate-800 whitespace-nowrap">
-                    {h}
+                  <th
+                    key={idx}
+                    style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+                    className="px-1.5 py-1.5 font-semibold border-b border-slate-800 align-top"
+                  >
+                    {renderInlineMarkdown(h)}
                   </th>
                 ))}
               </tr>
@@ -161,7 +181,11 @@ function SimpleMarkdown({ content }: { content: string }) {
               {rows.map((r, rIdx) => (
                 <tr key={rIdx} className="hover:bg-slate-900/40">
                   {r.map((cell, cIdx) => (
-                    <td key={cIdx} className="px-2.5 py-1.5 text-slate-300 whitespace-nowrap">
+                    <td
+                      key={cIdx}
+                      style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' }}
+                      className="px-1.5 py-1.5 text-slate-300 align-top"
+                    >
                       {renderInlineMarkdown(cell)}
                     </td>
                   ))}
@@ -226,7 +250,7 @@ function SimpleMarkdown({ content }: { content: string }) {
     }
 
     blocks.push(
-      <p key={`p-${i}`} className="text-xs text-slate-200 leading-relaxed">
+      <p key={`p-${i}`} className="text-xs text-slate-200 leading-relaxed break-words [overflow-wrap:anywhere]">
         {renderInlineMarkdown(line)}
       </p>
     )
@@ -291,9 +315,9 @@ export function AgentMessageList({
         const toolsOpen = expandedTools[msg.id] ?? false
 
         return (
-          <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+          <div key={msg.id} className={`flex flex-col min-w-0 w-full ${isUser ? 'items-end' : 'items-start'}`}>
             <div
-              className={`max-w-[94%] rounded-2xl px-3.5 py-2.5 ${
+              className={`min-w-0 max-w-[94%] rounded-2xl px-3.5 py-2.5 [overflow-wrap:anywhere] ${
                 isUser
                   ? 'bg-emerald-600/20 border border-emerald-500/30 text-slate-100 text-xs'
                   : 'bg-slate-900/90 border border-slate-800 text-slate-200 w-full'
