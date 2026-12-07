@@ -157,3 +157,29 @@ def test_sidecar_auth_and_sessions_api(sample_cfg: AgentRuntimeConfig):
 
     deleted = client.delete(f"/sessions/{sid}", headers=headers)
     assert deleted.status_code == 200
+
+
+def test_load_agent_config_sessions_save_dir(tmp_path: Path):
+    import json
+    from agent_server.config_loader import load_agent_config
+
+    proj = tmp_path / "repo"
+    secret = proj / "secret"
+    secret.mkdir(parents=True)
+
+    # 1) Relative sessions_save_dir resolves against project_root
+    (secret / "agent_config.json").write_text(
+        json.dumps({"project_root": str(proj), "sessions_save_dir": "secret/agent_sessions"}),
+        encoding="utf-8",
+    )
+    cfg = load_agent_config(proj)
+    assert cfg.sessions_save_dir == (secret / "agent_sessions").resolve()
+    assert cfg.sessions_save_dir.exists()
+
+    # 2) Omitted sessions_save_dir defaults to secret/agent_sessions when secret/ exists
+    (secret / "agent_config.json").write_text(
+        json.dumps({"project_root": str(proj)}),
+        encoding="utf-8",
+    )
+    cfg_default = load_agent_config(proj)
+    assert cfg_default.sessions_save_dir == (secret / "agent_sessions").resolve()

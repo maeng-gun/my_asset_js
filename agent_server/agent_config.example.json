@@ -5,7 +5,7 @@
     "C:/Users/maeng-gun/Desktop/python/my_asset_js/.agents/skills",
     "G:/내 드라이브/Antigravity_Workspaces/my_asset_js/portfolio_cio"
   ],
-  "sessions_save_dir": "C:/Users/maeng-gun/Desktop/python/my_asset_js/.local_agent_sessions",
+  "sessions_save_dir": "secret/agent_sessions",
   "default_model": "gemini-4-hydrogen-medium",
   "fast_model": "gemini-4-neon-low",
   "agy_cli_path": "",

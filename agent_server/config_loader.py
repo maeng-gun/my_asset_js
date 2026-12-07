@@ -126,7 +126,17 @@ def load_agent_config(project_root: Path | None = None) -> AgentRuntimeConfig:
         else:
             warnings.append(f"스킬 경로를 찾을 수 없습니다: {sp}")
 
-    save_dir = Path(raw_cfg.get("sessions_save_dir") or (cfg_root / ".local_agent_sessions")).resolve()
+    raw_save_dir = raw_cfg.get("sessions_save_dir")
+    if raw_save_dir:
+        save_path = Path(str(raw_save_dir)).expanduser()
+        save_dir = (save_path if save_path.is_absolute() else (cfg_root / save_path)).resolve()
+    else:
+        secret_dir = cfg_root / "secret"
+        save_dir = (
+            (secret_dir / "agent_sessions")
+            if secret_dir.exists() and secret_dir.is_dir()
+            else (cfg_root / ".local_agent_sessions")
+        ).resolve()
     save_dir.mkdir(parents=True, exist_ok=True)
 
     agy_cli_path = _detect_agy_cli(raw_cfg.get("agy_cli_path"))
