@@ -5,10 +5,12 @@ import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import {
   AccountAllocationLike,
   AccountLocationResult,
+  AssetFactorWeightRow,
   AssetStrategyTagRow,
   HoldingLike,
   MAJOR_9_ASSETS,
   Major9Key,
+  RiskFactorRow,
   TransferInstruction,
 } from '@/lib/engine/alm-tpa-types'
 import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
@@ -20,6 +22,8 @@ interface ExecutionSummaryTabProps {
   accountAllo: AccountAllocationLike[]
   holdings: HoldingLike[]
   strategyTags: AssetStrategyTagRow[]
+  riskFactors?: RiskFactorRow[]
+  assetFactorWeights?: AssetFactorWeightRow[]
   matrixOverrides: Record<string, number>
   expectedInflow: number
   lastSolverResult: AccountLocationResult | null
@@ -32,6 +36,8 @@ export function ExecutionSummaryTab({
   accountAllo,
   holdings,
   strategyTags,
+  riskFactors = [],
+  assetFactorWeights = [],
   matrixOverrides,
   expectedInflow,
   lastSolverResult,
@@ -52,6 +58,22 @@ export function ExecutionSummaryTab({
     const sign = val > 0 ? '+' : ''
     return `${sign}${fmtMoney(val, withUnit)}`
   }
+
+  const factorTooltipMap = useMemo(() => {
+    const fMap = new Map(riskFactors.map((f) => [f.factor_code, f.display_name]))
+    const byTicker = new Map<string, Array<{ name: string; pct: number }>>()
+    for (const w of assetFactorWeights) {
+      const list = byTicker.get(w.ticker_code) ?? []
+      list.push({ name: fMap.get(w.factor_code) ?? w.factor_code, pct: Number(w.weight_pct) })
+      byTicker.set(w.ticker_code, list)
+    }
+    const result = new Map<string, string>()
+    for (const [ticker, list] of byTicker.entries()) {
+      list.sort((a, b) => b.pct - a.pct)
+      result.set(ticker, list.map((x) => `${x.name} ${Math.round(x.pct)}%`).join(' · '))
+    }
+    return result
+  }, [riskFactors, assetFactorWeights])
 
   const tagMap = useMemo(() => {
     const map = new Map<string, AssetStrategyTagRow>()
@@ -84,6 +106,7 @@ export function ExecutionSummaryTab({
           estimatedOrderShares: number | null
           strategyRole?: string
           factorCluster?: string | null
+          factorTooltip?: string
         }>
       }>
     }> = []
@@ -135,6 +158,7 @@ export function ExecutionSummaryTab({
                   estimatedOrderShares: estShares,
                   strategyRole: tag?.strategy_role,
                   factorCluster: tag?.factor_cluster,
+                  factorTooltip: factorTooltipMap.get(h.종목코드),
                 }
               })
 
@@ -163,7 +187,7 @@ export function ExecutionSummaryTab({
     }
 
     return list
-  }, [accountAllo, holdings, matrixOverrides, tagMap])
+  }, [accountAllo, holdings, matrixOverrides, tagMap, factorTooltipMap])
 
   // Derive hub transfer plan from current matrixOverrides if solver result isn't directly active
   const derivedTransfers: TransferInstruction[] = useMemo(() => {
@@ -434,7 +458,10 @@ export function ExecutionSummaryTab({
                                       {h.상품명}
                                     </span>
                                     {h.factorCluster && (
-                                      <span className="text-[9px] font-sans text-slate-500 hidden sm:inline">
+                                      <span
+                                        className="text-[9px] font-sans text-slate-500 hidden sm:inline cursor-help"
+                                        title={h.factorTooltip || h.factorCluster}
+                                      >
                                         ({h.factorCluster})
                                       </span>
                                     )}

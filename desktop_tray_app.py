@@ -444,7 +444,8 @@ class MyAssetDesktopApp:
             height=880,
             min_size=(960, 640),
             hidden=self.silent,
-            confirm_close=False
+            confirm_close=False,
+            text_select=True
         )
         self.window.events.closing += self.on_window_closing
         self.window.events.shown += self.apply_window_icon

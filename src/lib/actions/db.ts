@@ -9,14 +9,21 @@ import {
   AllocationPolicyRow,
   AlmCashflowScheduleRow,
   AlmConfigRow,
+  AssetFactorWeightRow,
   AssetStrategyTagRow,
   CorridorRule,
+  FACTOR_PILLAR_META,
+  FactorPillarCode,
+  FactorWeightDraft,
   LtcmaModelInputs,
   Major9Key,
+  RiskFactorRow,
   TaaScorecard4Axis,
   Weights9,
   aggregate9ToAllo6,
   computeEquityEqBeta,
+  formatPrimaryFactorSummary,
+  validateMeceFactorWeights,
 } from '@/lib/engine/alm-tpa-types'
 import {
   AllocationParameterBundle,
@@ -1082,6 +1089,159 @@ export async function deleteAssetStrategyTag(tickerCode: string) {
     .eq('ticker_code', tickerCode)
 
   if (error) throw new Error(`[deleteAssetStrategyTag] ${error.message}`)
+  return true
+}
+
+// ---------------------------------------------------------------------------
+// Look-Through Risk Factors & Asset Factor Weights (Part A)
+// ---------------------------------------------------------------------------
+export async function getRiskFactors(includeInactive = false): Promise<RiskFactorRow[]> {
+  const supabase = createAdminClient()
+  let query = supabase
+    .from(TABLES.risk_factors)
+    .select('*')
+    .order('sort_order', { ascending: true })
+
+  if (!includeInactive) {
+    query = query.eq('is_active', true)
+  }
+
+  const { data, error } = await query
+  if (error) throw new Error(`[getRiskFactors] ${error.message}`)
+  return (data || []) as RiskFactorRow[]
+}
+
+export async function upsertRiskFactor(factor: {
+  factor_code: string
+  display_name: string
+  pillar_code: FactorPillarCode
+  pillar_label?: string
+  cap_pct: number | null
+  sort_order?: number
+  color_hex?: string | null
+  description?: string | null
+  is_active?: boolean
+}) {
+  const supabase = createAdminClient()
+  const code = factor.factor_code.trim()
+  if (!code) throw new Error('[upsertRiskFactor] factor_code is required')
+
+  const pillarLabel =
+    factor.pillar_label?.trim() || FACTOR_PILLAR_META[factor.pillar_code]?.label || factor.pillar_code
+  const capVal =
+    factor.cap_pct !== null && factor.cap_pct !== undefined && factor.cap_pct !== ('' as unknown as number)
+      ? Number(factor.cap_pct)
+      : null
+  if (capVal !== null && (!Number.isFinite(capVal) || capVal <= 0 || capVal > 100)) {
+    throw new Error('[upsertRiskFactor] cap_pct must be between 0 and 100, or null')
+  }
+
+  const record = {
+    factor_code: code,
+    display_name: factor.display_name.trim(),
+    pillar_code: factor.pillar_code,
+    pillar_label: pillarLabel,
+    cap_pct: capVal,
+    sort_order: Number.isFinite(Number(factor.sort_order)) ? Number(factor.sort_order) : 100,
+    color_hex: factor.color_hex ? factor.color_hex.trim() : null,
+    description: factor.description ? factor.description.trim() : null,
+    is_active: factor.is_active ?? true,
+    updated_at: new Date().toISOString(),
+  }
+
+  const { error } = await supabase
+    .from(TABLES.risk_factors)
+    .upsert(record, { onConflict: 'factor_code' })
+
+  if (error) throw new Error(`[upsertRiskFactor] ${error.message}`)
+  return true
+}
+
+export async function toggleRiskFactorActive(factorCode: string, isActive: boolean) {
+  const supabase = createAdminClient()
+  const { error } = await supabase
+    .from(TABLES.risk_factors)
+    .update({ is_active: isActive, updated_at: new Date().toISOString() })
+    .eq('factor_code', factorCode.trim())
+
+  if (error) throw new Error(`[toggleRiskFactorActive] ${error.message}`)
+  return true
+}
+
+export async function getAssetFactorWeights(tickerCode?: string): Promise<AssetFactorWeightRow[]> {
+  const supabase = createAdminClient()
+  let query = supabase
+    .from(TABLES.asset_factor_weights)
+    .select('*')
+    .order('ticker_code', { ascending: true })
+    .order('weight_pct', { ascending: false })
+
+  if (tickerCode) {
+    query = query.eq('ticker_code', tickerCode.trim())
+  }
+
+  const { data, error } = await query
+  if (error) throw new Error(`[getAssetFactorWeights] ${error.message}`)
+  return (data || []) as AssetFactorWeightRow[]
+}
+
+export async function replaceAssetFactorWeights(input: {
+  tickerCode: string
+  weights: FactorWeightDraft[]
+  sourceType?: 'migration_seed' | 'manual' | 'agent_research' | 'preset'
+}) {
+  const ticker = input.tickerCode.trim()
+  if (!ticker) throw new Error('[replaceAssetFactorWeights] tickerCode is required')
+
+  const validation = validateMeceFactorWeights(input.weights)
+  if (!validation.valid) {
+    throw new Error(`[replaceAssetFactorWeights] ${validation.error}`)
+  }
+
+  const supabase = createAdminClient()
+  const nowIso = new Date().toISOString()
+  const sourceType = input.sourceType ?? 'manual'
+
+  const { error: delErr } = await supabase
+    .from(TABLES.asset_factor_weights)
+    .delete()
+    .eq('ticker_code', ticker)
+  if (delErr) throw new Error(`[replaceAssetFactorWeights:delete] ${delErr.message}`)
+
+  const rows = input.weights.map((w) => ({
+    ticker_code: ticker,
+    factor_code: w.factor_code.trim(),
+    weight_pct: Number(Number(w.weight_pct).toFixed(2)),
+    rationale: w.rationale ? w.rationale.trim() : null,
+    source_type: sourceType,
+    updated_at: nowIso,
+  }))
+
+  const { error: insErr } = await supabase.from(TABLES.asset_factor_weights).insert(rows)
+  if (insErr) throw new Error(`[replaceAssetFactorWeights:insert] ${insErr.message}`)
+
+  // Sync primary factor summary back to asset_strategy_tags.factor_cluster
+  const factors = await getRiskFactors(true)
+  const factorMap = new Map(factors.map((f) => [f.factor_code, f]))
+  const summary = formatPrimaryFactorSummary(input.weights, factorMap)
+
+  const { error: syncErr } = await supabase
+    .from(TABLES.asset_strategy_tags)
+    .update({ factor_cluster: summary, updated_at: nowIso })
+    .eq('ticker_code', ticker)
+  if (syncErr) throw new Error(`[replaceAssetFactorWeights:syncTag] ${syncErr.message}`)
+
+  return { ok: true, factorClusterSummary: summary }
+}
+
+export async function deleteAssetFactorWeights(tickerCode: string) {
+  const supabase = createAdminClient()
+  const { error } = await supabase
+    .from(TABLES.asset_factor_weights)
+    .delete()
+    .eq('ticker_code', tickerCode.trim())
+
+  if (error) throw new Error(`[deleteAssetFactorWeights] ${error.message}`)
   return true
 }
 

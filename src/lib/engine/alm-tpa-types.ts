@@ -576,3 +576,216 @@ export interface AccountLocationResult {
   totalSellKrw: number
   unallocatedGapByMajor9: Weights9
 }
+
+// ---------------------------------------------------------------------------
+// Look-Through Multi-Risk Factor Decomposition (Part A)
+// ---------------------------------------------------------------------------
+export type FactorPillarCode =
+  | 'tech_innovation'
+  | 'cyclical_economy'
+  | 'defensive_income'
+  | 'inflation_commodities'
+  | 'rates_credit_cash'
+
+export const FACTOR_PILLAR_META: Record<
+  FactorPillarCode,
+  { code: FactorPillarCode; label: string; color: string; sortOrder: number }
+> = {
+  tech_innovation: {
+    code: 'tech_innovation',
+    label: '혁신·테크 성장',
+    color: '#6366f1',
+    sortOrder: 1,
+  },
+  cyclical_economy: {
+    code: 'cyclical_economy',
+    label: '경기민감·실물산업',
+    color: '#f59e0b',
+    sortOrder: 2,
+  },
+  defensive_income: {
+    code: 'defensive_income',
+    label: '방어·인컴',
+    color: '#10b981',
+    sortOrder: 3,
+  },
+  inflation_commodities: {
+    code: 'inflation_commodities',
+    label: '인플레이션·원자재',
+    color: '#eab308',
+    sortOrder: 4,
+  },
+  rates_credit_cash: {
+    code: 'rates_credit_cash',
+    label: '금리·크레딧·유동성',
+    color: '#64748b',
+    sortOrder: 5,
+  },
+}
+
+export interface RiskFactorRow {
+  factor_code: string
+  display_name: string
+  pillar_code: FactorPillarCode
+  pillar_label: string
+  cap_pct: number | null
+  sort_order: number
+  color_hex: string | null
+  description: string | null
+  is_active: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface AssetFactorWeightRow {
+  id?: number
+  ticker_code: string
+  factor_code: string
+  weight_pct: number
+  rationale?: string | null
+  source_type?: 'migration_seed' | 'manual' | 'agent_research' | 'preset'
+  updated_at?: string
+}
+
+export interface FactorWeightDraft {
+  factor_code: string
+  weight_pct: number
+  rationale?: string | null
+}
+
+export interface FactorCapBreach {
+  factorCode: string
+  displayName: string
+  pillarCode: FactorPillarCode
+  weightPct: number
+  capPct: number
+  excessPct: number
+}
+
+export interface StandardFactorPreset {
+  id: string
+  label: string
+  description: string
+  weights: FactorWeightDraft[]
+}
+
+export const STANDARD_FACTOR_PRESETS: StandardFactorPreset[] = [
+  {
+    id: 'sp500',
+    label: 'S&P500 표준',
+    description: '빅테크 25% + AI반도체 15% + 소비재 15% + 금융 15% + 바이오 12% + 산업재 10% + 전력 8%',
+    weights: [
+      { factor_code: 'bigtech_platform', weight_pct: 25 },
+      { factor_code: 'ai_semiconductor', weight_pct: 15 },
+      { factor_code: 'consumer_retail', weight_pct: 15 },
+      { factor_code: 'financials_value', weight_pct: 15 },
+      { factor_code: 'bio_healthcare', weight_pct: 12 },
+      { factor_code: 'industrials_mfg', weight_pct: 10 },
+      { factor_code: 'power_energy_infra', weight_pct: 8 },
+    ],
+  },
+  {
+    id: 'nasdaq100',
+    label: '나스닥100 표준',
+    description: '빅테크 40% + AI반도체 25% + 소비재 15% + 바이오 10% + 산업재 10%',
+    weights: [
+      { factor_code: 'bigtech_platform', weight_pct: 40 },
+      { factor_code: 'ai_semiconductor', weight_pct: 25 },
+      { factor_code: 'consumer_retail', weight_pct: 15 },
+      { factor_code: 'bio_healthcare', weight_pct: 10 },
+      { factor_code: 'industrials_mfg', weight_pct: 10 },
+    ],
+  },
+  {
+    id: 'kospi',
+    label: '코스피 표준',
+    description: 'AI반도체 35% + 산업재 25% + 금융 15% + 바이오 10% + 소비재 10% + 전력 5%',
+    weights: [
+      { factor_code: 'ai_semiconductor', weight_pct: 35 },
+      { factor_code: 'industrials_mfg', weight_pct: 25 },
+      { factor_code: 'financials_value', weight_pct: 15 },
+      { factor_code: 'bio_healthcare', weight_pct: 10 },
+      { factor_code: 'consumer_retail', weight_pct: 10 },
+      { factor_code: 'power_energy_infra', weight_pct: 5 },
+    ],
+  },
+  {
+    id: 'tdf2050',
+    label: 'TDF 2050 글라이드',
+    description: '금리듀레이션 25% + 빅테크 20% + AI반도체 15% + 금융 15% + 소비재 10% + 바이오 10% + 산업재 5%',
+    weights: [
+      { factor_code: 'rates_duration', weight_pct: 25 },
+      { factor_code: 'bigtech_platform', weight_pct: 20 },
+      { factor_code: 'ai_semiconductor', weight_pct: 15 },
+      { factor_code: 'financials_value', weight_pct: 15 },
+      { factor_code: 'consumer_retail', weight_pct: 10 },
+      { factor_code: 'bio_healthcare', weight_pct: 10 },
+      { factor_code: 'industrials_mfg', weight_pct: 5 },
+    ],
+  },
+  {
+    id: 'kr_bond_credit',
+    label: '국내 종합채권',
+    description: '금리듀레이션 70% + 크레딧캐리 30%',
+    weights: [
+      { factor_code: 'rates_duration', weight_pct: 70 },
+      { factor_code: 'credit_carry', weight_pct: 30 },
+    ],
+  },
+  {
+    id: 'cash_100',
+    label: '현금성 100%',
+    description: '현금·단기유동성 100%',
+    weights: [{ factor_code: 'cash_liquidity', weight_pct: 100 }],
+  },
+]
+
+export function validateMeceFactorWeights(weights: FactorWeightDraft[]): {
+  valid: boolean
+  totalPct: number
+  error?: string
+} {
+  if (!weights || weights.length === 0) {
+    return { valid: false, totalPct: 0, error: '최소 1개 이상의 리스크 팩터 비중이 필요합니다.' }
+  }
+  const seen = new Set<string>()
+  let total = 0
+  for (const w of weights) {
+    const code = (w.factor_code || '').trim()
+    if (!code) {
+      return { valid: false, totalPct: total, error: '팩터 코드가 비어 있습니다.' }
+    }
+    if (seen.has(code)) {
+      return { valid: false, totalPct: total, error: `중복된 팩터가 있습니다: ${code}` }
+    }
+    seen.add(code)
+    const val = Number(w.weight_pct)
+    if (!Number.isFinite(val) || val <= 0 || val > 100) {
+      return { valid: false, totalPct: total, error: `비중은 0 초과 100 이하여야 합니다: ${code}` }
+    }
+    total += val
+  }
+  const roundedTotal = Number(total.toFixed(2))
+  if (Math.abs(roundedTotal - 100) > 0.01) {
+    return {
+      valid: false,
+      totalPct: roundedTotal,
+      error: `팩터 비중 합계가 100.00%여야 합니다. (현재 ${roundedTotal.toFixed(2)}%)`,
+    }
+  }
+  return { valid: true, totalPct: roundedTotal }
+}
+
+export function formatPrimaryFactorSummary(
+  weights: FactorWeightDraft[],
+  factorMap: Map<string, RiskFactorRow> | Record<string, RiskFactorRow>
+): string {
+  if (!weights || weights.length === 0) return '미분해'
+  const sorted = [...weights].sort((a, b) => Number(b.weight_pct) - Number(a.weight_pct))
+  const top = sorted[0]
+  const meta = factorMap instanceof Map ? factorMap.get(top.factor_code) : factorMap[top.factor_code]
+  const name = meta?.display_name || top.factor_code
+  if (sorted.length === 1) return name
+  return `${name} ${Math.round(Number(top.weight_pct))}% 외`
+}
+

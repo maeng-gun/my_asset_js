@@ -7,8 +7,10 @@ import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import {
   getActiveParameterBundle,
   getAllocationPolicies,
+  getAssetFactorWeights,
   getAssetStrategyTags,
   getLatestPortfolioSummary,
+  getRiskFactors,
 } from '@/lib/actions/db'
 import {
   HoldingLike,
@@ -20,10 +22,13 @@ import { computeCoreSatelliteXRay } from '@/lib/engine/attribution-engine'
 import { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
 import { formatKRW, formatPercent } from '@/lib/utils'
-import { AlertTriangle, Layers, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Layers, ShieldAlert, ShieldCheck, Sliders } from 'lucide-react'
+import { RiskParametersSubTab } from './RiskParametersSubTab'
 
 export function TpaRiskXRayTab() {
-  const [roleFilter, setRoleFilter] = useState<'all' | 'core' | 'satellite' | 'cash' | 'untagged'>('all')
+  const [subTab, setSubTab] = useState<'xray' | 'params'>('xray')
+  const [roleFilter, setRoleFilter] = useState<'all' | 'core' | 'satellite' | 'cash' | 'untagged' | 'unmapped'>('all')
+  const [selectedFactorCode, setSelectedFactorCode] = useState<string | null>(null)
 
   const { data: summary } = useQuery({
     queryKey: ['latest-portfolio-summary'],
@@ -38,6 +43,16 @@ export function TpaRiskXRayTab() {
   const { data: strategyTags = [] } = useQuery({
     queryKey: ['asset-strategy-tags'],
     queryFn: async () => await getAssetStrategyTags(),
+  })
+
+  const { data: riskFactors = [] } = useQuery({
+    queryKey: ['risk-factors'],
+    queryFn: async () => await getRiskFactors(false),
+  })
+
+  const { data: assetFactorWeights = [] } = useQuery({
+    queryKey: ['asset-factor-weights'],
+    queryFn: async () => await getAssetFactorWeights(),
   })
 
   const { data: activeBundle = null, isLoading: isBundleLoading } = useQuery({
@@ -55,17 +70,20 @@ export function TpaRiskXRayTab() {
     return computeCoreSatelliteXRay({
       holdings,
       strategyTags,
+      riskFactors,
+      assetFactorWeights,
       params: activeBundle,
       refWeights: curRef?.weights_9 ? normalizeWeights9(curRef.weights_9) : activeBundle.refWeights,
       saaWeights: curSaa?.weights_9 ? normalizeWeights9(curSaa.weights_9) : undefined,
       taaWeights: curTaa?.weights_9 ? normalizeWeights9(curTaa.weights_9) : undefined,
     })
-  }, [summary, policies, strategyTags, activeBundle])
+  }, [summary, policies, strategyTags, riskFactors, assetFactorWeights, activeBundle])
 
   const filteredHoldings = useMemo(() => {
     if (!xray) return []
     if (roleFilter === 'all') return xray.holdings
     if (roleFilter === 'untagged') return xray.holdings.filter((h) => h.isUntagged)
+    if (roleFilter === 'unmapped') return xray.holdings.filter((h) => h.isFactorUnmapped)
     return xray.holdings.filter((h) => h.strategyRole === roleFilter)
   }, [xray, roleFilter])
 
@@ -92,16 +110,64 @@ export function TpaRiskXRayTab() {
     [xray]
   )
 
-  const clusterChartOption = useMemo(() => {
-    const topClusters = xray?.clusters.slice(0, 10) ?? []
+  const activeFactorDetail = useMemo(() => {
+    if (!xray?.lookThroughFactors?.length) return null
+    if (selectedFactorCode) {
+      return xray.lookThroughFactors.find((f) => f.factorCode === selectedFactorCode) ?? xray.lookThroughFactors[0]
+    }
+    return xray.lookThroughFactors.find((f) => f.evalKrw > 0) ?? xray.lookThroughFactors[0]
+  }, [xray, selectedFactorCode])
+
+  const pillarDonutOption = useMemo(() => {
+    const pillars = (xray?.factorPillars ?? []).filter((p) => p.weightPct > 0)
     return {
       backgroundColor: 'transparent',
-      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-      grid: { left: '3%', right: '6%', bottom: '8%', top: '8%', containLabel: true },
+      tooltip: { trigger: 'item', formatter: '{b}: {c}%' },
+      legend: { bottom: '0%', textStyle: { color: '#94a3b8', fontSize: 10 } },
+      series: [
+        {
+          name: '5대 거시 축',
+          type: 'pie',
+          radius: ['42%', '68%'],
+          center: ['50%', '42%'],
+          label: { color: '#e2e8f0', fontSize: 10, formatter: '{b}\n{c}%' },
+          data: pillars.map((p) => ({
+            value: p.weightPct,
+            name: p.pillarLabel,
+            itemStyle: { color: p.color },
+          })),
+        },
+      ],
+    }
+  }, [xray])
+
+  const clusterChartOption = useMemo(() => {
+    const ltFactors = (xray?.lookThroughFactors ?? [])
+      .filter((f) => f.evalKrw > 0)
+      .sort((a, b) => b.weightPct - a.weightPct)
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        formatter: (params: any) => {
+          const p = Array.isArray(params) ? params[0] : params
+          const f = ltFactors[p?.dataIndex ?? 0]
+          if (!f) return ''
+          const capStr = f.capPct !== null ? `${f.capPct.toFixed(1)}%` : '모니터링'
+          return `<div style="font-size:12px">
+            <b>${f.displayName}</b> (${f.pillarLabel})<br/>
+            실질 노출: <b>${f.weightPct.toFixed(2)}%</b> · 상한: ${capStr}<br/>
+            평가금액: ${formatKRW(f.evalKrw)}원
+          </div>`
+        },
+      },
+      grid: { left: '3%', right: '8%', bottom: '8%', top: '8%', containLabel: true },
       xAxis: {
         type: 'value',
         name: '비중(%)',
-        max: (val: { max: number }) => Math.max(28, Math.ceil(val.max + 2)),
+        max: (val: { max: number }) => Math.max(28, Math.ceil(val.max + 4)),
         axisLine: { lineStyle: { color: '#334155' } },
         splitLine: { lineStyle: { color: '#1e293b' } },
         axisLabel: { color: '#94a3b8', formatter: '{value}%' },
@@ -109,19 +175,25 @@ export function TpaRiskXRayTab() {
       yAxis: {
         type: 'category',
         inverse: true,
-        data: topClusters.map((c) => c.cluster),
+        data: ltFactors.map((f) =>
+          f.capPct !== null ? `${f.displayName} (≤${f.capPct}%)` : f.displayName
+        ),
         axisLine: { lineStyle: { color: '#334155' } },
-        axisLabel: { color: '#e2e8f0', fontSize: 11 },
+        axisLabel: { color: '#e2e8f0', fontSize: 10 },
       },
       series: [
         {
-          name: '비중(%)',
+          name: 'Look-Through 비중(%)',
           type: 'bar',
-          data: topClusters.map((c) => ({
-            value: c.weightPct,
-            itemStyle: { color: c.breachesCap ? '#f43f5e' : '#38bdf8', borderRadius: [0, 4, 4, 0] },
+          data: ltFactors.map((f) => ({
+            value: f.weightPct,
+            factorCode: f.factorCode,
+            itemStyle: {
+              color: f.breachesCap ? '#f43f5e' : f.colorHex || '#38bdf8',
+              borderRadius: [0, 4, 4, 0],
+            },
           })),
-          label: { show: true, position: 'right', color: '#cbd5e1', formatter: '{c}%' },
+          label: { show: true, position: 'right', color: '#cbd5e1', fontSize: 10, formatter: '{c}%' },
         },
       ],
     }
@@ -196,6 +268,46 @@ export function TpaRiskXRayTab() {
 
   return (
     <div className="space-y-6">
+      {/* 하위탭 스위처 (Part D) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-2 bg-slate-900/90 rounded-2xl border border-slate-800 text-xs">
+        <div className="flex gap-1.5">
+          <button
+            onClick={() => setSubTab('xray')}
+            className={`px-3.5 py-2 rounded-xl font-semibold transition flex items-center gap-1.5 ${
+              subTab === 'xray'
+                ? 'bg-emerald-600 text-white shadow'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            X-Ray 진단 & Look-Through
+          </button>
+          <button
+            onClick={() => setSubTab('params')}
+            className={`px-3.5 py-2 rounded-xl font-semibold transition flex items-center gap-1.5 ${
+              subTab === 'params'
+                ? 'bg-sky-600 text-white shadow'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            리스크 파라미터 설정 (가드레일 · 팩터 마스터)
+          </button>
+        </div>
+        {subTab === 'xray' && (
+          <button
+            onClick={() => setSubTab('params')}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 font-medium flex items-center gap-1"
+          >
+            <Sliders className="w-3 h-3" /> 가드레일·팩터 Cap 편집
+          </button>
+        )}
+      </div>
+
+      {subTab === 'params' ? (
+        <RiskParametersSubTab />
+      ) : (
+        <>
       {/* 리스크 가드레일 3대 하드캡 KPI */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <Card className={xray.satellitePct > g.satelliteMaxPct ? 'border-rose-500/40' : 'border-emerald-500/30'}>
@@ -221,18 +333,32 @@ export function TpaRiskXRayTab() {
           </CardBody>
         </Card>
 
-        <Card className={xray.maxClusterPct > g.singleClusterMaxPct ? 'border-rose-500/40' : ''}>
+        <Card className={xray.factorCapBreaches.length > 0 ? 'border-rose-500/40' : ''}>
           <CardBody className="p-4">
-            <div className="text-xs text-slate-400 mb-1">최대 팩터 클러스터 (상한 ≤ {g.singleClusterMaxPct}%)</div>
+            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+              <span>최다 Look-Through 팩터</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                  xray.factorCapBreaches.length > 0
+                    ? 'bg-rose-950/70 text-rose-300'
+                    : 'bg-emerald-950/60 text-emerald-300'
+                }`}
+              >
+                {xray.factorCapBreaches.length > 0
+                  ? `Cap 초과 ${xray.factorCapBreaches.length}건`
+                  : '전체 Cap 정상'}
+              </span>
+            </div>
             <div
               className={`text-2xl font-bold font-mono ${
-                xray.maxClusterPct > g.singleClusterMaxPct ? 'text-rose-400' : 'text-sky-400'
+                xray.factorCapBreaches.length > 0 ? 'text-rose-400' : 'text-sky-400'
               }`}
             >
-              {xray.maxClusterPct.toFixed(2)}%
+              {xray.maxFactorPct.toFixed(2)}%
             </div>
             <div className="text-[11px] text-slate-400 mt-1 truncate">
-              {xray.maxClusterName}
+              {xray.maxFactorName}
+              {xray.maxFactorCapPct !== null ? ` (상한 ≤ ${xray.maxFactorCapPct}%)` : ''}
             </div>
           </CardBody>
         </Card>
@@ -258,7 +384,7 @@ export function TpaRiskXRayTab() {
           </CardBody>
         </Card>
 
-        <Card>
+        <Card className={xray.unmappedFactorCount > 0 ? 'border-amber-500/40' : ''}>
           <CardBody className="p-4">
             <div className="text-xs text-slate-400 mb-1">현재 β_eq / 사전 추적오차(TE)</div>
             <div className="text-2xl font-bold font-mono text-slate-100">
@@ -268,7 +394,10 @@ export function TpaRiskXRayTab() {
               </span>
             </div>
             <div className="text-[11px] text-slate-400 mt-1">
-              미태그 종목 {xray.untaggedCount}건
+              미태그 {xray.untaggedCount}건 · 팩터 미분해{' '}
+              <span className={xray.unmappedFactorCount > 0 ? 'text-amber-300 font-semibold' : ''}>
+                {xray.unmappedFactorCount}건
+              </span>
             </div>
           </CardBody>
         </Card>
@@ -299,29 +428,112 @@ export function TpaRiskXRayTab() {
         </Card>
       )}
 
-      {/* 도넛 + 팩터 클러스터 + W% vs RC% */}
+      {/* 도넛 + 5대 거시 축 + 15개 Look-Through 팩터 & 드릴다운 */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card>
           <CardHeader title="Core / Satellite / Cash 구성" subtitle="원장 무손실 보조 태그 기준 분리" />
           <CardBody>
-            <EChartsWrapper option={donutOption} height="300px" />
+            <EChartsWrapper option={donutOption} height="280px" />
           </CardBody>
         </Card>
 
         <Card>
-          <CardHeader
-            title="Look-Through 팩터 클러스터 노출"
-            subtitle={`단일 클러스터 상한 ${g.singleClusterMaxPct}% 기준 점검`}
-          />
+          <CardHeader title="5대 상위 거시 축 (Macro Pillar)" subtitle="15개 세부 팩터 자동 롤업 (합계 100%)" />
           <CardBody>
-            <EChartsWrapper option={clusterChartOption} height="300px" />
+            <EChartsWrapper option={pillarDonutOption} height="280px" />
           </CardBody>
         </Card>
 
         <Card>
           <CardHeader title="자본비중(W%) vs 리스크기여도(RC%)" subtitle="공분산 기반 리스크 편중 진단" />
           <CardBody>
-            <EChartsWrapper option={rcChartOption} height="300px" />
+            <EChartsWrapper option={rcChartOption} height="280px" />
+          </CardBody>
+        </Card>
+      </div>
+
+      {/* 15개 Look-Through 팩터 가로 바 차트 + 클릭 드릴다운 패널 */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <Card className="lg:col-span-7">
+          <CardHeader
+            title="Look-Through 15개 표준 리스크 팩터 노출"
+            subtitle="인덱스·TDF·하이브리드 자산을 100% 분해 합산한 실질 노출 (붉은색=개별 Cap 초과)"
+          />
+          <CardBody>
+            <EChartsWrapper option={clusterChartOption} height="420px" />
+          </CardBody>
+        </Card>
+
+        <Card className="lg:col-span-5">
+          <CardHeader
+            title="팩터별 기여 종목 드릴다운"
+            subtitle="팩터 선택 시 해당 팩터에 기여하는 모든 보유종목과 비중을 확인합니다"
+            action={
+              <select
+                value={activeFactorDetail?.factorCode ?? ''}
+                onChange={(e) => setSelectedFactorCode(e.target.value)}
+                className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-slate-200"
+              >
+                {(xray.lookThroughFactors ?? [])
+                  .filter((f) => f.evalKrw > 0)
+                  .sort((a, b) => b.weightPct - a.weightPct)
+                  .map((f) => (
+                    <option key={f.factorCode} value={f.factorCode}>
+                      {f.displayName} ({f.weightPct.toFixed(1)}%)
+                    </option>
+                  ))}
+              </select>
+            }
+          />
+          <CardBody className="p-0 overflow-auto max-h-[420px]">
+            {activeFactorDetail ? (
+              <div>
+                <div className="px-4 py-2.5 bg-slate-950/60 border-b border-slate-800 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-200">
+                    {activeFactorDetail.displayName}{' '}
+                    <span className="text-slate-400 font-normal">({activeFactorDetail.pillarLabel})</span>
+                  </span>
+                  <span className="font-mono text-sky-300">
+                    합산 {activeFactorDetail.weightPct.toFixed(2)}%
+                    {activeFactorDetail.capPct !== null
+                      ? ` / 상한 ${activeFactorDetail.capPct.toFixed(1)}%`
+                      : ' (모니터링)'}
+                  </span>
+                </div>
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead className="bg-slate-900 text-slate-400 border-b border-slate-800">
+                    <tr className="whitespace-nowrap">
+                      <th className="py-2 px-3">계좌</th>
+                      <th className="py-2 px-3">종목명</th>
+                      <th className="py-2 px-3 text-right">팩터비중</th>
+                      <th className="py-2 px-3 text-right">기여원화</th>
+                      <th className="py-2 px-3 text-right">포트기여</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {activeFactorDetail.contributors.map((c, idx) => (
+                      <tr key={`${c.account}_${c.tickerCode}_${idx}`} className="hover:bg-slate-800/30">
+                        <td className="py-1.5 px-3 text-slate-400">{c.account}</td>
+                        <td className="py-1.5 px-3 text-slate-200 truncate max-w-[140px]" title={c.name}>
+                          {c.name}
+                        </td>
+                        <td className="py-1.5 px-3 text-right font-mono text-slate-300">
+                          {c.factorWeightPct.toFixed(0)}%
+                        </td>
+                        <td className="py-1.5 px-3 text-right font-mono text-slate-300">
+                          {formatKRW(c.contribKrw)}
+                        </td>
+                        <td className="py-1.5 px-3 text-right font-mono text-emerald-400 font-semibold">
+                          {c.contribPortPct.toFixed(2)}%p
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="p-6 text-center text-xs text-slate-500">팩터 데이터가 없습니다.</div>
+            )}
           </CardBody>
         </Card>
       </div>
@@ -414,6 +626,7 @@ export function TpaRiskXRayTab() {
                   { id: 'satellite', label: 'Satellite' },
                   { id: 'cash', label: 'Cash' },
                   { id: 'untagged', label: '미태그' },
+                  { id: 'unmapped', label: `팩터 미분해 (${xray.unmappedFactorCount})` },
                 ] as const
               ).map((f) => (
                 <button
@@ -473,7 +686,36 @@ export function TpaRiskXRayTab() {
                     </span>
                   </td>
                   <td className="py-2 px-3 text-slate-300">{h.major9}</td>
-                  <td className="py-2 px-3 text-slate-400">{h.factorCluster}</td>
+                  <td className="py-2 px-3">
+                    {h.isFactorUnmapped ? (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-700/40 text-[10px]">
+                        미분해
+                      </span>
+                    ) : h.factorBreakdown.length > 0 ? (
+                      <div className="flex flex-wrap gap-1 max-w-[260px]">
+                        {h.factorBreakdown.slice(0, 3).map((fb) => (
+                          <span
+                            key={fb.factorCode}
+                            className="px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-200 border border-slate-700 text-[10px]"
+                          >
+                            {fb.displayName} {Math.round(fb.weightPct)}%
+                          </span>
+                        ))}
+                        {h.factorBreakdown.length > 3 && (
+                          <span
+                            className="px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 text-[10px]"
+                            title={h.factorBreakdown
+                              .map((fb) => `${fb.displayName} ${fb.weightPct}%`)
+                              .join(', ')}
+                          >
+                            +{h.factorBreakdown.length - 3}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-slate-400">{h.factorCluster}</span>
+                    )}
+                  </td>
                   <td className="py-2 px-3 font-mono text-slate-400">{h.economicCurrency}</td>
                   <td className="py-2 px-3 text-right font-mono text-slate-400">
                     {h.effectiveBetaEq.toFixed(2)}
@@ -497,6 +739,8 @@ export function TpaRiskXRayTab() {
           </table>
         </CardBody>
       </Card>
+        </>
+      )}
     </div>
   )
 }

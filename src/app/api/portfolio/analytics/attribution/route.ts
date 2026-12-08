@@ -14,6 +14,11 @@ import {
 import { computeFiveStageAttribution } from '@/lib/engine/attribution-engine'
 import { DatePricePoint, fetchKrwPriceSeries, stitchKrwSeries } from '@/lib/engine/fx-benchmark'
 import { getActiveParameterBundle } from '@/lib/actions/db'
+import {
+  TotalProfitYearRow,
+  buildStitchedTotalPortfolioSeries,
+  computePeriodMwrSummary,
+} from '@/lib/engine/portfolio-return-stitcher'
 
 interface ReturnRow {
   기준일: string
@@ -34,13 +39,18 @@ export async function GET(req: NextRequest) {
     const startDate = searchParams.get('startDate') || defaultStart
     const endDate = searchParams.get('endDate') || todayStr
 
-    // 1. Fetch active parameter bundle, current policies & return rows in [startDate, endDate]
-    const [activeBundle, { data: policyRows }, returnRows] = await Promise.all([
+    // 1. Fetch active parameter bundle, current policies, total_profit & return rows
+    const fetchMinDate = startDate > '2025-12-31' ? '2025-12-31' : startDate
+    const [activeBundle, { data: policyRows }, { data: summaryRows }, returnRows] = await Promise.all([
       getActiveParameterBundle(),
       supabase
         .from(TABLES.allocation_policies)
         .select('*')
         .eq('is_current', true),
+      supabase
+        .from(TABLES.latest_portfolio_summary)
+        .select('total_profit')
+        .limit(1),
       (async () => {
         const all: ReturnRow[] = []
         const limit = 1000
@@ -49,7 +59,7 @@ export async function GET(req: NextRequest) {
           const { data, error } = (await supabase
             .from(TABLES.return)
             .select('기준일, 자산군, 세부자산군, 세부자산군2, 총손익, 평가금액')
-            .gte('기준일', startDate)
+            .gte('기준일', fetchMinDate)
             .lte('기준일', endDate)
             .order('기준일', { ascending: true })
             .range(start, start + limit - 1)) as unknown as {
@@ -65,6 +75,9 @@ export async function GET(req: NextRequest) {
         return all
       })(),
     ])
+    const totalProfitRows: TotalProfitYearRow[] = Array.isArray(summaryRows?.[0]?.total_profit)
+      ? (summaryRows[0].total_profit as TotalProfitYearRow[])
+      : []
 
     if (!activeBundle) {
       return NextResponse.json(
@@ -97,7 +110,17 @@ export async function GET(req: NextRequest) {
       ...r,
       기준일: String(r.기준일).slice(0, 10),
     }))
-    const uniqueDates = Array.from(new Set(normalized.map((r) => r.기준일))).sort()
+
+    // 2. Build stitched MyPF daily returns (2024+ geometric interpolation + 2026+ actual)
+    const totalOnlyRows = normalized.filter((r) => r.자산군 === '<합계>')
+    const stitched = buildStitchedTotalPortfolioSeries({
+      returnRows: totalOnlyRows,
+      totalProfitRows,
+      startDate,
+      endDate,
+    })
+
+    const uniqueDates = stitched.series.map((p) => p.date)
 
     if (uniqueDates.length < 2) {
       const empty = computeFiveStageAttribution({
@@ -114,23 +137,18 @@ export async function GET(req: NextRequest) {
         startDate,
         endDate,
         tradingDays: uniqueDates.length,
+        hasInterpolatedRange: stitched.hasInterpolatedRange,
+        interpolatedUntil: stitched.interpolatedUntil,
+        actualStartDate: stitched.actualStartDate,
         ...empty,
         policiesUsed: { refWeights, saaWeights, taaWeights },
         bmTickers,
       })
     }
 
-    // 2. Build MyPF daily returns & actual daily 9-asset weights
-    const totalByDate = new Map<string, { 총손익: number; 평가금액: number }>()
     const leafAmountsByDate = new Map<string, Weights9>()
-
     for (const r of normalized) {
-      if (r.자산군 === '<합계>') {
-        totalByDate.set(r.기준일, {
-          총손익: Number(r.총손익) || 0,
-          평가금액: Number(r.평가금액) || 0,
-        })
-      } else if (r.세부자산군2 && r.세부자산군2 !== '') {
+      if (r.자산군 !== '<합계>' && r.세부자산군2 && r.세부자산군2 !== '') {
         let w = leafAmountsByDate.get(r.기준일)
         if (!w) {
           w = createZeroWeights9()
@@ -141,30 +159,12 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const myPfDailyReturns: number[] = []
-    const actualDailyWeights: Weights9[] = []
-    let prevProfit = 0
-    let prevEval = 0
-
-    for (let i = 0; i < uniqueDates.length; i++) {
-      const d = uniqueDates[i]
-      const tot = totalByDate.get(d) ?? { 총손익: prevProfit, 평가금액: prevEval }
-
-      if (i === 0) {
-        prevProfit = tot.총손익
-        prevEval = tot.평가금액
-        myPfDailyReturns.push(0)
-      } else {
-        const prevDate = uniqueDates[i - 1]
-        const isNewYear = d.slice(0, 4) !== prevDate.slice(0, 4)
-        const dailyProfit = isNewYear ? tot.총손익 : tot.총손익 - prevProfit
-        const rDaily = prevEval > 0 ? dailyProfit / prevEval : 0
-        myPfDailyReturns.push(rDaily)
-        prevProfit = tot.총손익
-        prevEval = tot.평가금액
+    const myPfDailyReturns = stitched.series.map((p) => p.dailyReturn)
+    const actualDailyWeights: Weights9[] = stitched.series.map((p) => {
+      if (p.isInterpolated) {
+        return { ...taaWeights }
       }
-
-      const rawLeaf = leafAmountsByDate.get(d)
+      const rawLeaf = leafAmountsByDate.get(p.date)
       const leafSum = rawLeaf
         ? MAJOR_9_KEYS.reduce((acc, k) => acc + (rawLeaf[k] || 0), 0)
         : 0
@@ -173,11 +173,19 @@ export async function GET(req: NextRequest) {
         for (const k of MAJOR_9_KEYS) {
           wPct[k] = Number(((rawLeaf[k] / leafSum) * 100).toFixed(2))
         }
-        actualDailyWeights.push(wPct)
-      } else {
-        actualDailyWeights.push({ ...saaWeights })
+        return wPct
       }
-    }
+      return { ...saaWeights }
+    })
+
+    const totalSummary = computePeriodMwrSummary({
+      stitchedSeries: stitched.series,
+      returnRows: totalOnlyRows,
+      totalProfitRows,
+      startDate,
+      endDate,
+      actualStartDate: stitched.actualStartDate,
+    })
 
     // 3. Fetch KRW-converted benchmark prices for 8 ETFs over [startDate - 10d, endDate]
     const fetchStart = format(subDays(new Date(uniqueDates[0]), 10), 'yyyy-MM-dd')
@@ -249,6 +257,10 @@ export async function GET(req: NextRequest) {
       startDate: uniqueDates[0],
       endDate: uniqueDates[uniqueDates.length - 1],
       tradingDays: uniqueDates.length,
+      hasInterpolatedRange: stitched.hasInterpolatedRange,
+      interpolatedUntil: stitched.interpolatedUntil,
+      actualStartDate: stitched.actualStartDate,
+      totalSummary,
       ...result,
       policiesUsed: { refWeights, saaWeights, taaWeights },
       bmTickers,

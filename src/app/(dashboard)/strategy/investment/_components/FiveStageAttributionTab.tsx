@@ -13,6 +13,16 @@ interface AttributionApiResponse {
   startDate: string
   endDate: string
   tradingDays: number
+  hasInterpolatedRange?: boolean
+  interpolatedUntil?: string | null
+  actualStartDate?: string
+  totalSummary?: {
+    periodTwrPct: number
+    periodMwrPct: number
+    periodTotalProfitKrw: number
+    periodWeightedCapitalKrw: number
+    behaviorGapPct: number
+  }
   breakdown: FiveStageBreakdown
   series: FiveStageSeriesPoint[]
 }
@@ -80,45 +90,132 @@ export function FiveStageAttributionTab() {
       { name: '실제 MyPF', val: bd.myPfReturnPct, isTotal: true },
     ]
 
-    const baseData: number[] = []
-    const posData: Array<number | string> = []
-    const negData: Array<number | string> = []
-    const totalData: Array<number | string> = []
+    type WaterfallItem = {
+      name: string
+      isTotal: boolean
+      yStart: number
+      yEnd: number
+      delta: number
+      // [xIdx, yStart, yEnd, delta]
+      value: [number, number, number, number]
+    }
+
+    const totalItems: WaterfallItem[] = []
+    const posItems: WaterfallItem[] = []
+    const negItems: WaterfallItem[] = []
 
     let running = 0
-    for (const st of steps) {
+    steps.forEach((st, idx) => {
+      const val = Number(st.val.toFixed(2))
       if (st.isTotal) {
-        baseData.push(0)
-        posData.push('-')
-        negData.push('-')
-        totalData.push(Number(st.val.toFixed(2)))
-        running = st.val
+        totalItems.push({
+          name: st.name,
+          isTotal: true,
+          yStart: 0,
+          yEnd: val,
+          delta: val,
+          value: [idx, 0, val, val],
+        })
+        running = val
       } else {
-        const nextRunning = Number((running + st.val).toFixed(2))
-        if (st.val >= 0) {
-          baseData.push(Number(running.toFixed(2)))
-          posData.push(Number(st.val.toFixed(2)))
-          negData.push('-')
-        } else {
-          baseData.push(nextRunning)
-          posData.push('-')
-          negData.push(Number(Math.abs(st.val).toFixed(2)))
+        const nextRunning = Number((running + val).toFixed(2))
+        const item: WaterfallItem = {
+          name: st.name,
+          isTotal: false,
+          yStart: Number(running.toFixed(2)),
+          yEnd: nextRunning,
+          delta: val,
+          value: [idx, Number(running.toFixed(2)), nextRunning, val],
         }
-        totalData.push('-')
+        if (val >= 0) posItems.push(item)
+        else negItems.push(item)
         running = nextRunning
       }
-    }
+    })
+
+    const makeRenderItem =
+      (fillColor: string, labelColor: string, isTotalSeries: boolean) =>
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (params: any, api: any) => {
+        const xIdx = api.value(0)
+        const yStart = api.value(1)
+        const yEnd = api.value(2)
+        const delta = api.value(3)
+
+        const startPt = api.coord([xIdx, yStart])
+        const endPt = api.coord([xIdx, yEnd])
+        const bandWidth = api.size([1, 0])[0]
+        const barWidth = Math.min(44, Math.max(16, bandWidth * 0.52))
+
+        const rectY = Math.min(startPt[1], endPt[1])
+        const rectH = Math.max(2, Math.abs(endPt[1] - startPt[1]))
+        const isUpward = yEnd >= yStart
+
+        const sign = delta > 0 ? '+' : ''
+        const labelText = isTotalSeries ? `${delta.toFixed(2)}%` : `${sign}${delta.toFixed(2)}%p`
+        const labelY = isUpward ? rectY - 8 : rectY + rectH + 14
+
+        return {
+          type: 'group',
+          children: [
+            {
+              type: 'rect',
+              shape: {
+                x: startPt[0] - barWidth / 2,
+                y: rectY,
+                width: barWidth,
+                height: rectH,
+                r: [3, 3, 3, 3],
+              },
+              style: {
+                fill: fillColor,
+              },
+            },
+            {
+              type: 'text',
+              style: {
+                text: labelText,
+                x: startPt[0],
+                y: labelY,
+                textAlign: 'center',
+                textVerticalAlign: 'middle',
+                fill: labelColor,
+                fontSize: 11,
+                fontWeight: 'bold',
+                fontFamily: 'monospace',
+              },
+            },
+          ],
+        }
+      }
 
     return {
       backgroundColor: 'transparent',
-      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        formatter: (params: any) => {
+          const arr = Array.isArray(params) ? params : [params]
+          const first = arr.find((p) => p?.data && Array.isArray(p.data.value))
+          if (!first) return ''
+          const d = first.data as WaterfallItem
+          const sign = d.delta > 0 ? '+' : ''
+          const unit = d.isTotal ? '%' : '%p'
+          return `<div style="font-size:12px;line-height:1.6">
+            <div style="font-weight:700;margin-bottom:2px">${d.name}</div>
+            <div>${d.isTotal ? '누적 수익률' : '기여도'}: <b>${sign}${d.delta.toFixed(2)}${unit}</b></div>
+            <div style="color:#94a3b8">구간: ${d.yStart.toFixed(2)}% → ${d.yEnd.toFixed(2)}%</div>
+          </div>`
+        },
+      },
       legend: {
         data: ['누적 기준선', '플러스 기여(+)', '마이너스 기여(-)'],
         textStyle: { color: '#94a3b8' },
         top: '2%',
         right: '2%',
       },
-      grid: { left: '3%', right: '4%', bottom: '10%', top: '18%', containLabel: true },
+      grid: { left: '3%', right: '4%', bottom: '12%', top: '20%', containLabel: true },
       xAxis: {
         type: 'category',
         data: steps.map((s) => s.name),
@@ -135,36 +232,35 @@ export function FiveStageAttributionTab() {
       },
       series: [
         {
-          name: 'Helper',
-          type: 'bar',
-          stack: 'total',
-          itemStyle: { borderColor: 'transparent', color: 'transparent' },
-          emphasis: { itemStyle: { borderColor: 'transparent', color: 'transparent' } },
-          data: baseData,
-        },
-        {
           name: '누적 기준선',
-          type: 'bar',
-          stack: 'total',
-          data: totalData,
-          itemStyle: { color: '#38bdf8', borderRadius: [4, 4, 0, 0] },
-          label: { show: true, position: 'top', color: '#e2e8f0', formatter: '{c}%' },
+          type: 'custom',
+          encode: { x: 0, y: [1, 2] },
+          itemStyle: { color: '#38bdf8' },
+          renderItem: makeRenderItem('#38bdf8', '#e2e8f0', true),
+          data: totalItems,
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            lineStyle: { color: '#64748b', width: 1.5, type: 'solid' },
+            label: { show: false },
+            data: [{ yAxis: 0 }],
+          },
         },
         {
           name: '플러스 기여(+)',
-          type: 'bar',
-          stack: 'total',
-          data: posData,
-          itemStyle: { color: '#10b981', borderRadius: [4, 4, 0, 0] },
-          label: { show: true, position: 'top', color: '#34d399', formatter: '+{c}%p' },
+          type: 'custom',
+          encode: { x: 0, y: [1, 2] },
+          itemStyle: { color: '#10b981' },
+          renderItem: makeRenderItem('#10b981', '#34d399', false),
+          data: posItems,
         },
         {
           name: '마이너스 기여(-)',
-          type: 'bar',
-          stack: 'total',
-          data: negData,
-          itemStyle: { color: '#f43f5e', borderRadius: [4, 4, 0, 0] },
-          label: { show: true, position: 'bottom', color: '#fb7185', formatter: '-{c}%p' },
+          type: 'custom',
+          encode: { x: 0, y: [1, 2] },
+          itemStyle: { color: '#f43f5e' },
+          renderItem: makeRenderItem('#f43f5e', '#fb7185', false),
+          data: negItems,
         },
       ],
     }
@@ -241,6 +337,21 @@ export function FiveStageAttributionTab() {
           data: s.map((p) => p.myPfCumPct),
           lineStyle: { color: '#10b981', width: 3 },
           itemStyle: { color: '#10b981' },
+          markArea:
+            attrData?.hasInterpolatedRange && attrData?.interpolatedUntil && s.length > 0
+              ? {
+                  silent: true,
+                  itemStyle: { color: 'rgba(148, 163, 184, 0.08)' },
+                  label: {
+                    show: true,
+                    position: 'insideTopLeft',
+                    color: '#94a3b8',
+                    fontSize: 10,
+                    formatter: '2024~2025 MyPF 연간확정 기하보간',
+                  },
+                  data: [[{ xAxis: s[0].date }, { xAxis: attrData.interpolatedUntil }]],
+                }
+              : undefined,
         },
       ],
     }
@@ -268,15 +379,23 @@ export function FiveStageAttributionTab() {
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex gap-1.5 mr-2">
-            {['1m', '3m', '6m', 'YTD', '1Y', '전체'].map((k) => (
-              <button
-                key={k}
-                onClick={() => setQuickRange(k)}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
-              >
-                {k}
-              </button>
-            ))}
+            {['1m', '3m', '6m', 'YTD', '1Y', '전체(2024~)'].map((k) => {
+              const keyVal = k === '전체(2024~)' ? '전체' : k
+              const isSelected = k === '전체(2024~)' && startDate === '2024-01-01'
+              return (
+                <button
+                  key={k}
+                  onClick={() => setQuickRange(keyVal)}
+                  className={`px-2.5 py-1 rounded-lg font-medium transition ${
+                    isSelected
+                      ? 'bg-emerald-600/80 text-white'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                  }`}
+                >
+                  {k}
+                </button>
+              )
+            })}
           </div>
           <Calendar className="w-3.5 h-3.5 text-slate-400" />
           <input
@@ -294,6 +413,26 @@ export function FiveStageAttributionTab() {
           />
         </div>
       </div>
+
+      {/* 2024~2025 보간 구간 안내 배지 및 MWR 비교 */}
+      {attrData?.hasInterpolatedRange && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-amber-950/30 border border-amber-700/40 text-xs text-amber-200">
+          <div>
+            <span className="font-semibold text-amber-300">[보간 구간 안내]</span>{' '}
+            2024~2025 MyPF는 연도별 종합손익 기하 보간 구간이며, 일별 실제비중 기반 Drift·Selection 정밀 귀속은{' '}
+            <span className="font-mono font-semibold">{attrData.actualStartDate || '2026-01-01'}</span> 실측 구간부터 유효합니다.
+          </div>
+          {attrData.totalSummary && (
+            <div className="font-mono text-[11px] text-slate-200 bg-slate-900/80 px-3 py-1 rounded-lg border border-slate-700">
+              TWR {attrData.totalSummary.periodTwrPct >= 0 ? '+' : ''}
+              {attrData.totalSummary.periodTwrPct.toFixed(2)}% · 평잔MWR{' '}
+              {attrData.totalSummary.periodMwrPct >= 0 ? '+' : ''}
+              {attrData.totalSummary.periodMwrPct.toFixed(2)}% (누적손익{' '}
+              {Math.round(attrData.totalSummary.periodTotalProfitKrw / 10000).toLocaleString()}만원)
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 6개 성과귀인 KPI 카드 */}
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">

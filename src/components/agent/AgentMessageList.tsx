@@ -94,7 +94,7 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
         <code
           key={idx}
           style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-all' }}
-          className="px-1 py-0.5 rounded bg-slate-800/90 text-emerald-300 font-mono text-[10px]"
+          className="px-1 py-0.5 rounded bg-slate-800/90 text-emerald-300 font-mono text-xs"
         >
           {part.slice(1, -1)}
         </code>
@@ -158,7 +158,7 @@ function SimpleMarkdown({ content }: { content: string }) {
 
       blocks.push(
         <div key={`tbl-${i}`} className="my-2 w-full max-w-full overflow-hidden rounded-lg border border-slate-800">
-          <table className="w-full table-fixed border-collapse text-left text-[11px]">
+          <table className="w-full table-fixed border-collapse text-left text-[13px]">
             <colgroup>
               {colWeights.map((w, idx) => (
                 <col key={idx} style={{ width: `${((w / totalWeight) * 100).toFixed(1)}%` }} />
@@ -204,10 +204,10 @@ function SimpleMarkdown({ content }: { content: string }) {
       const level = headingMatch[1].length
       const cls =
         level === 1
-          ? 'text-sm font-bold text-slate-100 mt-2.5 mb-1'
+          ? 'text-base font-bold text-slate-100 mt-2.5 mb-1'
           : level === 2
-          ? 'text-xs font-bold text-emerald-300 mt-2 mb-1'
-          : 'text-xs font-semibold text-sky-300 mt-1.5 mb-0.5'
+          ? 'text-sm font-bold text-emerald-300 mt-2 mb-1'
+          : 'text-sm font-semibold text-sky-300 mt-1.5 mb-0.5'
       blocks.push(
         <div key={`h-${i}`} className={cls}>
           {renderInlineMarkdown(headingMatch[2])}
@@ -222,7 +222,7 @@ function SimpleMarkdown({ content }: { content: string }) {
       blocks.push(
         <div
           key={`bq-${i}`}
-          className="my-1.5 pl-2.5 border-l-2 border-amber-500/70 text-xs text-amber-200/90 bg-amber-500/5 py-1 pr-2 rounded-r"
+          className="my-1.5 pl-2.5 border-l-2 border-amber-500/70 text-sm text-amber-200/90 bg-amber-500/5 py-1 pr-2 rounded-r"
         >
           {renderInlineMarkdown(line.replace(/^\s*>\s?/, ''))}
         </div>
@@ -234,7 +234,7 @@ function SimpleMarkdown({ content }: { content: string }) {
     // List item
     if (/^\s*[-*]\s+/.test(line)) {
       blocks.push(
-        <div key={`li-${i}`} className="flex gap-1.5 text-xs text-slate-200 leading-relaxed pl-1">
+        <div key={`li-${i}`} className="flex gap-1.5 text-sm text-slate-200 leading-relaxed pl-1">
           <span className="text-emerald-400">•</span>
           <span>{renderInlineMarkdown(line.replace(/^\s*[-*]\s+/, ''))}</span>
         </div>
@@ -250,7 +250,7 @@ function SimpleMarkdown({ content }: { content: string }) {
     }
 
     blocks.push(
-      <p key={`p-${i}`} className="text-xs text-slate-200 leading-relaxed break-words [overflow-wrap:anywhere]">
+      <p key={`p-${i}`} className="text-sm text-slate-200 leading-relaxed break-words [overflow-wrap:anywhere]">
         {renderInlineMarkdown(line)}
       </p>
     )
@@ -300,8 +300,8 @@ export function AgentMessageList({
         <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mb-3">
           <Sparkles className="w-5 h-5 text-emerald-400" />
         </div>
-        <p className="text-sm font-semibold text-slate-200">My Asset 개인 CIO 에이전트</p>
-        <p className="text-xs text-slate-400 mt-1.5 leading-relaxed max-w-xs">
+        <p className="text-base font-semibold text-slate-200">My Asset 개인 CIO 에이전트</p>
+        <p className="text-sm text-slate-400 mt-1.5 leading-relaxed max-w-xs">
           현재 보고 있는 화면의 계좌·필터를 인식해 포트폴리오 분석, 리밸런싱 시나리오, 옵시디언 인박스 저장을 수행합니다.
         </p>
       </div>
@@ -319,7 +319,7 @@ export function AgentMessageList({
             <div
               className={`min-w-0 max-w-[94%] rounded-2xl px-3.5 py-2.5 [overflow-wrap:anywhere] ${
                 isUser
-                  ? 'bg-emerald-600/20 border border-emerald-500/30 text-slate-100 text-xs'
+                  ? 'bg-emerald-600/20 border border-emerald-500/30 text-slate-100 text-sm'
                   : 'bg-slate-900/90 border border-slate-800 text-slate-200 w-full'
               }`}
             >

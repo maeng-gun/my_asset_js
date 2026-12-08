@@ -1,6 +1,7 @@
 import {
   AssetCorridorStatus,
   CorridorRule,
+  FactorCapBreach,
   LtcmaModelInputs,
   MAJOR_9_KEYS,
   Major9Key,
@@ -200,6 +201,7 @@ export interface TpaEvalOptions {
   rcMinWeightPct?: number
   satelliteWeightPct?: number
   maxSingleClusterPct?: number
+  factorCapBreaches?: FactorCapBreach[]
   totalIndividualStockPct?: number
   maxSingleStockPct?: number
 }
@@ -290,13 +292,23 @@ export function evaluateTpaRiskMetrics(
       message: `실질 Satellite 비중(${options.satelliteWeightPct.toFixed(2)}%)이 하드캡 상한(${satMax.toFixed(1)}%)을 초과했습니다.`,
     })
   }
-  const clusterMax = params.guardrails.singleClusterMaxPct
-  if (options.maxSingleClusterPct !== undefined && options.maxSingleClusterPct > clusterMax) {
-    alerts.push({
-      level: 'warning',
-      code: 'SINGLE_CLUSTER_HARDCAP_BREACH',
-      message: `단일 팩터/테마 클러스터 비중(${options.maxSingleClusterPct.toFixed(2)}%)이 상한(${clusterMax.toFixed(1)}%)을 초과했습니다.`,
-    })
+  if (options.factorCapBreaches !== undefined) {
+    for (const breach of options.factorCapBreaches) {
+      alerts.push({
+        level: 'warning',
+        code: `FACTOR_CAP_BREACH_${breach.factorCode}`,
+        message: `[Look-Through] ${breach.displayName} 실질 노출(${breach.weightPct.toFixed(2)}%)이 개별 상한(${breach.capPct.toFixed(1)}%)을 ${breach.excessPct.toFixed(2)}%p 초과했습니다.`,
+      })
+    }
+  } else {
+    const clusterMax = params.guardrails.singleClusterMaxPct
+    if (options.maxSingleClusterPct !== undefined && options.maxSingleClusterPct > clusterMax) {
+      alerts.push({
+        level: 'warning',
+        code: 'SINGLE_CLUSTER_HARDCAP_BREACH',
+        message: `단일 팩터/테마 클러스터 비중(${options.maxSingleClusterPct.toFixed(2)}%)이 상한(${clusterMax.toFixed(1)}%)을 초과했습니다.`,
+      })
+    }
   }
   const indTotalMax = params.guardrails.individualStockTotalMaxPct
   if (options.totalIndividualStockPct !== undefined && options.totalIndividualStockPct > indTotalMax) {

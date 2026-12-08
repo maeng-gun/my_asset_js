@@ -6,6 +6,7 @@ import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import {
   AllocationPolicyRow,
   CorridorRule,
+  FactorCapBreach,
   LtcmaModelInputs,
   MAJOR_9_ASSETS,
   MAJOR_9_KEYS,
@@ -45,6 +46,7 @@ interface SaaDesignerTabProps {
   satelliteMetrics: {
     satelliteWeightPct: number
     maxSingleClusterPct: number
+    factorCapBreaches?: FactorCapBreach[]
     totalIndividualStockPct: number
     maxSingleStockPct: number
   }

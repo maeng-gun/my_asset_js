@@ -175,3 +175,85 @@ test('selectLatestAlloRow picks the latest row instead of oldest', () => {
   const pickedTaa1 = bt.selectLatestAlloRow(rows, ['TAA1'])
   assert.equal(pickedTaa1.행번호, 5)
 })
+
+const stitcher = require('../../.tmp-test/portfolio-return-stitcher.js')
+const almTypes = types
+
+test('Part A: Look-Through MECE 100% validation, pillar rollup, and per-factor cap breach', () => {
+  assert.equal(almTypes.validateMeceFactorWeights([{ factor_code: 'ai_semiconductor', weight_pct: 60 }, { factor_code: 'bigtech_platform', weight_pct: 40 }]).valid, true)
+  assert.equal(almTypes.validateMeceFactorWeights([{ factor_code: 'ai_semiconductor', weight_pct: 60 }]).valid, false)
+
+  const riskFactors = [
+    { factor_code: 'ai_semiconductor', display_name: 'AI·반도체·하드웨어', pillar_code: 'tech_innovation', pillar_label: '혁신·테크 성장', cap_pct: 25, sort_order: 10, color_hex: '#6366f1', description: '', is_active: true },
+    { factor_code: 'bigtech_platform', display_name: '빅테크·플랫폼·SW', pillar_code: 'tech_innovation', pillar_label: '혁신·테크 성장', cap_pct: 25, sort_order: 20, color_hex: '#3b82f6', description: '', is_active: true },
+    { factor_code: 'rates_duration', display_name: '금리 듀레이션(우량채)', pillar_code: 'rates_credit_cash', pillar_label: '금리·크레딧·유동성', cap_pct: null, sort_order: 130, color_hex: '#64748b', description: '', is_active: true },
+    { factor_code: 'cash_liquidity', display_name: '현금·단기유동성', pillar_code: 'rates_credit_cash', pillar_label: '금리·크레딧·유동성', cap_pct: null, sort_order: 150, color_hex: '#94a3b8', description: '', is_active: true },
+  ]
+  const weights = [
+    { ticker_code: '000660', factor_code: 'ai_semiconductor', weight_pct: 100 },
+    { ticker_code: '360200', factor_code: 'bigtech_platform', weight_pct: 70 },
+    { ticker_code: '360200', factor_code: 'ai_semiconductor', weight_pct: 30 },
+    { ticker_code: 'TDF50', factor_code: 'rates_duration', weight_pct: 30 },
+    { ticker_code: 'TDF50', factor_code: 'bigtech_platform', weight_pct: 70 },
+  ]
+  const holdings = [
+    { 계좌: '한투', 종목코드: '000660', 상품명: 'SK하이닉스', 자산군: '주식', 세부자산군: '국내', 세부자산군2: '종목', 평가금액: 20_000_000 },
+    { 계좌: '미래DC', 종목코드: '360200', 상품명: 'ACE미국S&P500', 자산군: '주식', 세부자산군: '선진국', 세부자산군2: '인덱스', 평가금액: 50_000_000 },
+    { 계좌: '미래DC', 종목코드: 'TDF50', 상품명: 'TDF2050', 자산군: '주식', 세부자산군: '선진국', 세부자산군2: '인덱스', 평가금액: 20_000_000 },
+    { 계좌: '한투', 종목코드: 'CASH_1', 상품명: '예수금', 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 평가금액: 10_000_000 },
+  ]
+
+  const lt = attr.computeLookThroughFactorExposure({ holdings, riskFactors, assetFactorWeights: weights })
+  const ai = lt.factors.find((f) => f.factorCode === 'ai_semiconductor')
+  const bigtech = lt.factors.find((f) => f.factorCode === 'bigtech_platform')
+  assert.equal(ai.weightPct, 35) // 20 + 50*0.3 = 35% > 25% cap
+  assert.equal(ai.breachesCap, true)
+  assert.equal(bigtech.weightPct, 49) // 50*0.7 + 20*0.7 = 49% > 25% cap
+  assert.equal(lt.unmappedFactorCount, 0) // 현금성 fallback to cash_liquidity
+  const pillarSum = lt.pillars.reduce((acc, p) => acc + p.weightPct, 0)
+  assert.ok(Math.abs(pillarSum - 100) < 0.05)
+})
+
+test('Part B: buildStitchedTotalPortfolioSeries stitches 2024 (+8.47%) + 2025 (+15.16%) + 2026 actual TWR and computes MWR', () => {
+  const totalProfitRows = [
+    { 연도: '2024', 평잔: 169_215_968, 총손익: 14_329_565, 총수익률: 8.47 },
+    { 연도: '2025', 평잔: 278_634_646, 총손익: 42_246_026, 총수익률: 15.16 },
+    { 연도: '2026', 평잔: 609_163_231, 총손익: -10_000_000, 총수익률: -1.64 },
+  ]
+  const returnRows = [
+    { 기준일: '2025-12-30', 평가금액: 491_000_000, 총손익: 0 },
+    { 기준일: '2025-12-31', 평가금액: 500_000_000, 총손익: 42_246_026 },
+    { 기준일: '2026-01-01', 평가금액: 500_000_000, 총손익: 0 },
+    { 기준일: '2026-01-02', 평가금액: 505_000_000, 총손익: 5_000_000 }, // +1.00%
+    { 기준일: '2026-01-05', 평가금액: 494_900_000, 총손익: -5_100_000 }, // -10.1M / 505M = -2.00%
+  ]
+
+  const res = stitcher.buildStitchedTotalPortfolioSeries({
+    returnRows,
+    totalProfitRows,
+    startDate: '2024-01-01',
+    endDate: '2026-01-05',
+  })
+
+  assert.equal(res.actualStartDate, '2026-01-01')
+  assert.equal(res.hasInterpolatedRange, true)
+  const p2024End = res.series.find((p) => p.date === '2024-12-31')
+  const p2025End = res.series.find((p) => p.date === '2025-12-31')
+  const p2026Last = res.series[res.series.length - 1]
+  assert.equal(p2024End.cumPct, 8.47)
+  assert.equal(p2024End.ddPct, null)
+  assert.equal(p2025End.cumPct, 24.91) // 1.0847 * 1.1516 - 1 = 0.24914
+  assert.equal(p2026Last.isInterpolated, false)
+  assert.ok(p2026Last.ddPct < 0)
+
+  const mwr = stitcher.computePeriodMwrSummary({
+    stitchedSeries: res.series,
+    returnRows,
+    totalProfitRows,
+    startDate: '2024-01-01',
+    endDate: '2026-01-05',
+    actualStartDate: res.actualStartDate,
+  })
+  assert.ok(mwr.periodTotalProfitKrw > 50_000_000)
+  assert.equal(mwr.actualOnlyMetrics.tradingDays, 3)
+})

@@ -11,6 +11,9 @@ import {
   getAssetStrategyTags,
   upsertAssetStrategyTag,
   deleteAssetStrategyTag,
+  getRiskFactors,
+  getAssetFactorWeights,
+  replaceAssetFactorWeights,
 } from '@/lib/actions/db'
 import { formatKRW } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -18,7 +21,18 @@ import { useMemo, useState } from 'react'
 import { PlusCircle, Trash2, Check, X, Tags } from 'lucide-react'
 import { format } from 'date-fns'
 import { ACCOUNT_ORDER } from '@/lib/engine/types'
-import { AssetStrategyTagRow, StrategyRole } from '@/lib/engine/alm-tpa-types'
+import {
+  AssetFactorWeightRow,
+  AssetStrategyTagRow,
+  FACTOR_PILLAR_META,
+  FactorPillarCode,
+  FactorWeightDraft,
+  RiskFactorRow,
+  STANDARD_FACTOR_PRESETS,
+  StrategyRole,
+  formatPrimaryFactorSummary,
+  validateMeceFactorWeights,
+} from '@/lib/engine/alm-tpa-types'
 import { useAssetSettingsStore, resetAssetSettingsForm } from '@/lib/stores/navigation-state'
 
 export default function AssetSettingsPage() {
@@ -74,6 +88,49 @@ export default function AssetSettingsPage() {
     queryKey: ['asset-strategy-tags'],
     queryFn: async () => await getAssetStrategyTags(),
   })
+
+  const { data: riskFactors = [] } = useQuery({
+    queryKey: ['risk-factors'],
+    queryFn: async () => (await getRiskFactors(false)) as RiskFactorRow[],
+  })
+
+  const { data: assetFactorWeights = [] } = useQuery({
+    queryKey: ['asset-factor-weights'],
+    queryFn: async () => (await getAssetFactorWeights()) as AssetFactorWeightRow[],
+  })
+
+  const [factorDrafts, setFactorDrafts] = useState<FactorWeightDraft[]>([])
+
+  const factorMetaMap = useMemo(
+    () => new Map(riskFactors.map((rf) => [rf.factor_code, rf])),
+    [riskFactors]
+  )
+
+  const weightsByTicker = useMemo(() => {
+    const m = new Map<string, AssetFactorWeightRow[]>()
+    for (const w of assetFactorWeights) {
+      const list = m.get(w.ticker_code) ?? []
+      list.push(w)
+      m.set(w.ticker_code, list)
+    }
+    return m
+  }, [assetFactorWeights])
+
+  const factorsByPillar = useMemo(() => {
+    const groups: Record<FactorPillarCode, RiskFactorRow[]> = {
+      tech_innovation: [],
+      cyclical_economy: [],
+      defensive_income: [],
+      inflation_commodities: [],
+      rates_credit_cash: [],
+    }
+    for (const rf of riskFactors) {
+      if (groups[rf.pillar_code]) groups[rf.pillar_code].push(rf)
+    }
+    return groups
+  }, [riskFactors])
+
+  const factorValidation = useMemo(() => validateMeceFactorWeights(factorDrafts), [factorDrafts])
 
   const tagMap = useMemo(() => {
     const map = new Map<string, AssetStrategyTagRow>()
@@ -131,6 +188,21 @@ export default function AssetSettingsPage() {
       setIsPensionSafeOverride(false)
       setEquityBetaOverride('')
     }
+
+    const existingWeights = weightsByTicker.get(tickerCode) ?? []
+    if (existingWeights.length > 0) {
+      setFactorDrafts(
+        existingWeights.map((w) => ({
+          factor_code: w.factor_code,
+          weight_pct: Number(w.weight_pct),
+          rationale: w.rationale ?? '',
+        }))
+      )
+    } else if (t.자산군 === '현금성') {
+      setFactorDrafts([{ factor_code: 'cash_liquidity', weight_pct: 100, rationale: '현금·단기유동성' }])
+    } else {
+      setFactorDrafts([])
+    }
   }
 
   const saveMutation = useMutation({
@@ -183,24 +255,39 @@ export default function AssetSettingsPage() {
     },
   })
 
-  // 비파괴 보조 태그 저장/삭제 (원장 재계산 미실행)
+  // 비파괴 보조 태그 + Look-Through 팩터 비중 저장/삭제 (원장 재계산 미실행)
   const saveTagMutation = useMutation({
     mutationFn: async () => {
       if (!tagTicker.trim()) throw new Error('종목코드를 먼저 선택하거나 입력하세요.')
+      if (factorDrafts.length > 0 && !factorValidation.valid) {
+        throw new Error(factorValidation.error || '팩터 비중 합계가 100%여야 합니다.')
+      }
       const parsedBeta = equityBetaOverride.trim() === '' ? null : Number(equityBetaOverride)
+      const computedSummary =
+        factorDrafts.length > 0
+          ? formatPrimaryFactorSummary(factorDrafts, factorMetaMap)
+          : factorCluster.trim() || null
       await upsertAssetStrategyTag({
         ticker_code: tagTicker.trim(),
         asset_name: tagAssetName.trim() || tagTicker.trim(),
         strategy_role: strategyRole,
-        factor_cluster: factorCluster.trim() || null,
+        factor_cluster: computedSummary,
         economic_currency: economicCurrency.trim() || null,
         is_pension_safe_override: isPensionSafeOverride,
         equity_beta_override: Number.isFinite(parsedBeta) ? parsedBeta : null,
       })
+      if (factorDrafts.length > 0) {
+        await replaceAssetFactorWeights({
+          tickerCode: tagTicker.trim(),
+          weights: factorDrafts,
+          sourceType: 'manual',
+        })
+      }
     },
     onSuccess: () => {
-      toast.success(`[${tagTicker}] 전략 보조 태그가 저장되었습니다 (원장 무손실).`)
+      toast.success(`[${tagTicker}] 전략 보조 태그 및 Look-Through 팩터 분해가 저장되었습니다.`)
       queryClient.invalidateQueries({ queryKey: ['asset-strategy-tags'] })
+      queryClient.invalidateQueries({ queryKey: ['asset-factor-weights'] })
     },
     onError: (err: Error) => {
       toast.error(`보조 태그 저장 오류: ${err.message}`)
@@ -461,13 +548,16 @@ export default function AssetSettingsPage() {
               </select>
             </div>
             <div>
-              <label className="text-slate-400 font-medium block mb-1">팩터 클러스터</label>
+              <label className="text-slate-400 font-medium block mb-1">대표 팩터 요약 (자동)</label>
               <input
                 type="text"
-                value={factorCluster}
-                onChange={(e) => setFactorCluster(e.target.value)}
-                placeholder="예: S&P500, AI/반도체/전력/로봇"
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-slate-100"
+                readOnly
+                value={
+                  factorDrafts.length > 0
+                    ? formatPrimaryFactorSummary(factorDrafts, factorMetaMap)
+                    : factorCluster || '미분해'
+                }
+                className="w-full px-2.5 py-1.5 bg-slate-900/70 border border-slate-800 rounded-lg text-slate-400 cursor-default"
               />
             </div>
             <div>
@@ -496,6 +586,151 @@ export default function AssetSettingsPage() {
                 className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-slate-100 font-mono"
               />
             </div>
+          </div>
+
+          {/* Look-Through 다중 리스크 팩터 분해 편집기 (MECE 100%) */}
+          <div className="mb-4 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-sky-300">
+                  Look-Through 다중 리스크 팩터 분해 (MECE 100%)
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded font-mono text-[11px] font-bold ${
+                    factorValidation.valid
+                      ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-700/40'
+                      : 'bg-amber-950/60 text-amber-300 border border-amber-700/40'
+                  }`}
+                >
+                  합계 {factorValidation.totalPct.toFixed(1)}% / 100%
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {STANDARD_FACTOR_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={preset.description}
+                    onClick={() =>
+                      setFactorDrafts(
+                        preset.weights.map((w) => ({
+                          factor_code: w.factor_code,
+                          weight_pct: w.weight_pct,
+                          rationale: preset.label,
+                        }))
+                      )
+                    }
+                    className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const used = new Set(factorDrafts.map((d) => d.factor_code))
+                    const nextFactor = riskFactors.find((rf) => !used.has(rf.factor_code))
+                    if (!nextFactor) return
+                    const rem = Math.max(0, Number((100 - factorValidation.totalPct).toFixed(2)))
+                    setFactorDrafts((prev) => [
+                      ...prev,
+                      { factor_code: nextFactor.factor_code, weight_pct: rem || 10, rationale: '' },
+                    ])
+                  }}
+                  className="px-2.5 py-1 rounded bg-sky-600/80 hover:bg-sky-500 text-white font-semibold text-[11px]"
+                >
+                  + 팩터 행 추가
+                </button>
+              </div>
+            </div>
+
+            {factorDrafts.length === 0 ? (
+              <div className="text-slate-500 py-2">
+                아직 분해된 팩터가 없습니다. 상단 프리셋을 선택하거나 &quot;+ 팩터 행 추가&quot;로 100%를 구성하세요.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {factorDrafts.map((row, idx) => (
+                  <div key={`${row.factor_code}_${idx}`} className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={row.factor_code}
+                      onChange={(e) =>
+                        setFactorDrafts((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, factor_code: e.target.value } : item
+                          )
+                        )
+                      }
+                      className="w-52 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-100"
+                    >
+                      {(Object.keys(FACTOR_PILLAR_META) as FactorPillarCode[]).map((pCode) => (
+                        <optgroup key={pCode} label={FACTOR_PILLAR_META[pCode].label}>
+                          {factorsByPillar[pCode].map((rf) => (
+                            <option key={rf.factor_code} value={rf.factor_code}>
+                              {rf.display_name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      step="5"
+                      min="1"
+                      max="100"
+                      value={row.weight_pct}
+                      onChange={(e) =>
+                        setFactorDrafts((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, weight_pct: parseFloat(e.target.value) || 0 } : item
+                          )
+                        )
+                      }
+                      className="w-20 bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-right text-slate-100"
+                    />
+                    <span className="text-slate-400">%</span>
+                    <input
+                      type="text"
+                      placeholder="분해 근거 메모 (선택)"
+                      value={row.rationale ?? ''}
+                      onChange={(e) =>
+                        setFactorDrafts((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, rationale: e.target.value } : item
+                          )
+                        )
+                      }
+                      className="flex-1 min-w-[160px] bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-300"
+                    />
+                    {Math.abs(100 - factorValidation.totalPct) > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const others = factorDrafts.reduce(
+                            (acc, it, i) => (i === idx ? acc : acc + Number(it.weight_pct || 0)),
+                            0
+                          )
+                          const fill = Math.max(0, Number((100 - others).toFixed(2)))
+                          setFactorDrafts((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, weight_pct: fill } : item))
+                          )
+                        }}
+                        className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 text-[10px]"
+                      >
+                        잔여 채우기
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setFactorDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                      className="p-1 text-slate-500 hover:text-rose-400"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
@@ -592,7 +827,34 @@ export default function AssetSettingsPage() {
                       )}
                     </td>
                     <td className="py-2.5 px-4 text-slate-400 text-xs">
-                      {tag?.factor_cluster || '-'}
+                      {(() => {
+                        const ws = weightsByTicker.get(tickerCode) ?? []
+                        if (ws.length === 0) {
+                          return (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-700/40 text-[10px]">
+                              {tag?.factor_cluster ? `${tag.factor_cluster} (미분해)` : '미분해'}
+                            </span>
+                          )
+                        }
+                        return (
+                          <div className="flex flex-wrap gap-1 max-w-[240px]">
+                            {ws.slice(0, 2).map((w) => (
+                              <span
+                                key={w.factor_code}
+                                className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[10px]"
+                              >
+                                {factorMetaMap.get(w.factor_code)?.display_name || w.factor_code}{' '}
+                                {Math.round(Number(w.weight_pct))}%
+                              </span>
+                            ))}
+                            {ws.length > 2 && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 text-[10px]">
+                                +{ws.length - 2}
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })()}
                     </td>
                     <td className="py-2.5 px-4 font-medium text-slate-100">{String(t.종목명 || '')}</td>
                     <td className="py-2.5 px-4 text-slate-300">{String(t.상품명 || '')}</td>

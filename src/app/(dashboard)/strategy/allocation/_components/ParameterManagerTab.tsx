@@ -43,6 +43,9 @@ import {
   Trash2,
 } from 'lucide-react'
 
+export type ParameterSubTabKey = 'benchmarks' | 'saa' | 'taa' | 'execution'
+type SubTabKey = ParameterSubTabKey
+
 interface ParameterManagerTabProps {
   parameterSets: ParameterSetRow[]
   selectedSetId: number | null
@@ -50,25 +53,23 @@ interface ParameterManagerTabProps {
   selectedDetail: { set: ParameterSetRow; values: ParameterValueRow[] } | null
   activeBundle: AllocationParameterBundle | null
   onInvalidateParameters: () => Promise<void>
+  subTab?: ParameterSubTabKey
+  onSubTabChange?: (tab: ParameterSubTabKey) => void
 }
-
-type SubTabKey = 'benchmarks' | 'tpa' | 'saa' | 'taa' | 'execution'
 
 const SUB_TABS: Array<{ id: SubTabKey; label: string; stepHint: string }> = [
   { id: 'benchmarks', label: '1. BM·추정규칙', stepHint: '데이터 원천 · 자동갱신 공식' },
-  { id: 'tpa', label: '2. TPA 기준선', stepHint: '1층 레퍼런스 · 전사 가드레일' },
-  { id: 'saa', label: '3. SAA·LTCMA', stepHint: '전역 모수 · 기대수익 · 공분산' },
-  { id: 'taa', label: '4. TAA 규칙', stepHint: '전술 한도 · 4축 지표 · 민감도' },
-  { id: 'execution', label: '5. 계좌·실행', stepHint: '리밸런싱 밴드 · 11계좌 IPS · 솔버' },
+  { id: 'saa', label: '2. TPA SAA', stepHint: '1층 레퍼런스 · 전역 모수 · 기대수익 · 공분산' },
+  { id: 'taa', label: '3. TAA 규칙', stepHint: '전술 한도 · 4축 지표 · 민감도' },
+  { id: 'execution', label: '4. 계좌·실행', stepHint: '리밸런싱 밴드 · 11계좌 IPS · 솔버' },
 ]
 
 function getSubTabForParam(group: ParameterGroup, key: string): SubTabKey {
   if (group === 'benchmarks' || group === 'estimation_rules') return 'benchmarks'
-  if (group === 'ref_policy') return 'tpa'
+  if (group === 'ref_policy') return 'saa'
   if (group === 'guardrails') {
-    if (key === 'saa_beta_tol_pct') return 'saa'
     if (key === 'taa_beta_tol_pct' || key === 'taa_max_asset_tilt_pct') return 'taa'
-    return 'tpa'
+    return 'saa'
   }
   if (group === 'ltcma' || group === 'covariance' || group === 'beta_eq' || group === 'rates') {
     return 'saa'
@@ -130,8 +131,12 @@ export function ParameterManagerTab({
   selectedDetail,
   activeBundle,
   onInvalidateParameters,
+  subTab: controlledSubTab,
+  onSubTabChange,
 }: ParameterManagerTabProps) {
-  const [subTab, setSubTab] = useState<SubTabKey>('benchmarks')
+  const [internalSubTab, setInternalSubTab] = useState<SubTabKey>('benchmarks')
+  const subTab = controlledSubTab ?? internalSubTab
+  const setSubTab = onSubTabChange ?? setInternalSubTab
   const [draftsBySetId, setDraftsBySetId] = useState<
     Record<number, Record<string, ParameterValueUpdateItem>>
   >({})
@@ -225,7 +230,6 @@ export function ParameterManagerTab({
   const { diffCountVsActive, subTabDiffCounts } = useMemo(() => {
     const emptyCounts: Record<SubTabKey, number> = {
       benchmarks: 0,
-      tpa: 0,
       saa: 0,
       taa: 0,
       execution: 0,
@@ -936,9 +940,17 @@ export function ParameterManagerTab({
             </div>
           )}
 
-          {/* SubTab 2: TPA Reference Policy & Enterprise Guardrails */}
-          {subTab === 'tpa' && (
+          {/* SubTab 2: TPA SAA (1층 레퍼런스 + SAA Global Params + LTCMA + 9x9 Correlation) */}
+          {subTab === 'saa' && (
             <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-sky-950/30 border border-sky-700/40 text-xs text-sky-200">
+                <span>
+                  전사 리스크 가드레일(TE·RC/W·위성·팩터 Cap)은{' '}
+                  <strong className="text-sky-300">[성과 · 리스크 &gt; TPA Risk X-Ray &gt; 리스크 파라미터 설정]</strong>
+                  에서 통합 관리합니다.
+                </span>
+              </div>
+
               <Card>
                 <CardHeader
                   title="1층 레퍼런스 포트폴리오 기준선 (ref_policy)"
@@ -1097,130 +1109,6 @@ export function ParameterManagerTab({
                 </CardBody>
               </Card>
 
-              <Card>
-                <CardHeader
-                  title="TPA · Core-Satellite 전사 리스크 가드레일 (7개)"
-                  subtitle="레퍼런스 대비 추적오차(TE)·리스크 기여도(RC/W) 편중 경보 및 위성·개별주 집중도 상한"
-                />
-                <CardBody className="space-y-5 text-xs">
-                  <div className="space-y-2">
-                    <div className="text-[11px] font-semibold text-slate-300">
-                      ① TPA 포트폴리오 리스크 경보 (3개)
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      {(
-                        [
-                          ['te_warn_pct', '추적오차 TE 경보(%)'],
-                          ['rc_ratio_warn', 'RC/W 편중 경보(배)'],
-                          ['rc_min_weight_pct', 'RC 점검 최소비중(%)'],
-                        ] as const
-                      ).map(([key, label]) => {
-                        const row = getRow('guardrails', key)
-                        const val = Number(getVal<number>('guardrails', key) ?? 0)
-                        const actVal = getActiveVal<number>('guardrails', key)
-                        const diff = isDiffFromActive('guardrails', key)
-                        return (
-                          <div
-                            key={key}
-                            className={`p-3 rounded-xl border ${
-                              diff
-                                ? 'bg-amber-950/20 border-amber-500/40'
-                                : 'bg-slate-950/60 border-slate-800'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1 mb-1">
-                              <span className="text-slate-400">{label}</span>
-                              <ProvenancePill row={row} />
-                            </div>
-                            <input
-                              type="number"
-                              step="0.1"
-                              disabled={!isEditable}
-                              value={val}
-                              onChange={(e) =>
-                                setVal(
-                                  'guardrails',
-                                  key,
-                                  '_GLOBAL',
-                                  parseFloat(e.target.value) || 0
-                                )
-                              }
-                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 font-mono text-slate-100 disabled:opacity-60"
-                            />
-                            {diff && actVal !== undefined && (
-                              <div className="text-[10px] text-amber-300 font-mono mt-1">
-                                Active: {actVal}
-                              </div>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2 pt-3 border-t border-slate-800/70">
-                    <div className="text-[11px] font-semibold text-slate-300">
-                      ② Core-Satellite · 종목 집중도 상한 (4개)
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      {(
-                        [
-                          ['satellite_max_pct', 'Satellite 상한(%)'],
-                          ['single_cluster_max_pct', '단일 클러스터 상한(%)'],
-                          ['individual_stock_total_max_pct', '개별주 합산 상한(%)'],
-                          ['single_stock_max_pct', '단일 개별주 상한(%)'],
-                        ] as const
-                      ).map(([key, label]) => {
-                        const row = getRow('guardrails', key)
-                        const val = Number(getVal<number>('guardrails', key) ?? 0)
-                        const actVal = getActiveVal<number>('guardrails', key)
-                        const diff = isDiffFromActive('guardrails', key)
-                        return (
-                          <div
-                            key={key}
-                            className={`p-3 rounded-xl border ${
-                              diff
-                                ? 'bg-amber-950/20 border-amber-500/40'
-                                : 'bg-slate-950/60 border-slate-800'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-1 mb-1">
-                              <span className="text-slate-400">{label}</span>
-                              <ProvenancePill row={row} />
-                            </div>
-                            <input
-                              type="number"
-                              step="0.5"
-                              disabled={!isEditable}
-                              value={val}
-                              onChange={(e) =>
-                                setVal(
-                                  'guardrails',
-                                  key,
-                                  '_GLOBAL',
-                                  parseFloat(e.target.value) || 0
-                                )
-                              }
-                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 font-mono text-slate-100 disabled:opacity-60"
-                            />
-                            {diff && actVal !== undefined && (
-                              <div className="text-[10px] text-amber-300 font-mono mt-1">
-                                Active: {actVal}
-                              </div>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </div>
-                </CardBody>
-              </Card>
-            </div>
-          )}
-
-          {/* SubTab 3: SAA Global Params, LTCMA Table, 9x9 Correlation */}
-          {subTab === 'saa' && (
-            <div className="space-y-6">
               <Card>
                 <CardHeader
                   title="SAA 전역 최적화 모수 · β_eq 한도 · 무위험 금리 (ltcma + guardrails + rates)"

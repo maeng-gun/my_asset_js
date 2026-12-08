@@ -22,6 +22,8 @@ export const TABLES = {
   liability_transactions: 'liability_transactions',
   allocation_policies: 'allocation_policies',
   asset_strategy_tags: 'asset_strategy_tags',
+  risk_factors: 'risk_factors',
+  asset_factor_weights: 'asset_factor_weights',
   parameter_sets: 'parameter_sets',
   parameter_values: 'parameter_values',
 } as const

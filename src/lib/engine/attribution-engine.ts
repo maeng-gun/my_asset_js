@@ -1,8 +1,13 @@
 import {
+  AssetFactorWeightRow,
   AssetStrategyTagRow,
+  FACTOR_PILLAR_META,
+  FactorCapBreach,
+  FactorPillarCode,
   HoldingLike,
   MAJOR_9_KEYS,
   Major9Key,
+  RiskFactorRow,
   TpaRiskMetrics,
   Weights9,
   classifyLeafToMajor9,
@@ -161,6 +166,14 @@ export function computeFiveStageAttribution(
   }
 }
 
+export interface HoldingFactorSlice {
+  factorCode: string
+  displayName: string
+  pillarCode: FactorPillarCode | 'unmapped'
+  weightPct: number
+  colorHex: string | null
+}
+
 export interface CoreSatelliteHoldingItem {
   account: string
   tickerCode: string
@@ -168,7 +181,9 @@ export interface CoreSatelliteHoldingItem {
   major9: Major9Key
   strategyRole: 'core' | 'satellite' | 'cash'
   isUntagged: boolean
+  isFactorUnmapped: boolean
   factorCluster: string
+  factorBreakdown: HoldingFactorSlice[]
   economicCurrency: string
   isIndividualStock: boolean
   isPensionSafeOverride: boolean
@@ -176,6 +191,53 @@ export interface CoreSatelliteHoldingItem {
   evalKrw: number
   weightPct: number
   returnPct: number
+}
+
+export interface LookThroughFactorContributor {
+  account: string
+  tickerCode: string
+  name: string
+  holdingEvalKrw: number
+  factorWeightPct: number
+  contribKrw: number
+  contribPortPct: number
+}
+
+export interface LookThroughFactorExposureItem {
+  factorCode: string
+  displayName: string
+  pillarCode: FactorPillarCode | 'unmapped'
+  pillarLabel: string
+  capPct: number | null
+  colorHex: string | null
+  evalKrw: number
+  weightPct: number
+  breachesCap: boolean
+  excessPct: number
+  contributors: LookThroughFactorContributor[]
+}
+
+export interface LookThroughPillarExposureItem {
+  pillarCode: FactorPillarCode | 'unmapped'
+  pillarLabel: string
+  color: string
+  evalKrw: number
+  weightPct: number
+  factorCount: number
+}
+
+export interface LookThroughFactorSummary {
+  totalEvalKrw: number
+  factors: LookThroughFactorExposureItem[]
+  pillars: LookThroughPillarExposureItem[]
+  factorCapBreaches: FactorCapBreach[]
+  unmappedFactorCount: number
+  unmappedHoldingTickers: string[]
+  maxFactorCode: string
+  maxFactorName: string
+  maxFactorPct: number
+  maxFactorCapPct: number | null
+  holdingBreakdowns: Map<string, { isUnmapped: boolean; slices: HoldingFactorSlice[] }>
 }
 
 export interface ClusterExposureItem {
@@ -205,6 +267,13 @@ export interface CoreSatelliteXRayResult {
   maxSingleStockPct: number
   maxClusterName: string
   maxClusterPct: number
+  unmappedFactorCount: number
+  maxFactorName: string
+  maxFactorPct: number
+  maxFactorCapPct: number | null
+  factorCapBreaches: FactorCapBreach[]
+  lookThroughFactors: LookThroughFactorExposureItem[]
+  factorPillars: LookThroughPillarExposureItem[]
   holdings: CoreSatelliteHoldingItem[]
   clusters: ClusterExposureItem[]
   currencies: CurrencyExposureItem[]
@@ -217,9 +286,266 @@ export interface CoreSatelliteXRayResult {
   }
 }
 
+export function computeLookThroughFactorExposure(input: {
+  holdings: HoldingLike[]
+  strategyTags?: AssetStrategyTagRow[]
+  riskFactors: RiskFactorRow[]
+  assetFactorWeights: AssetFactorWeightRow[]
+}): LookThroughFactorSummary {
+  const validHoldings = input.holdings.filter(
+    (h) => h.종목코드 && h.종목코드 !== '' && (Number(h.평가금액) || 0) > 0
+  )
+  const totalEvalKrw = validHoldings.reduce((acc, h) => acc + (Number(h.평가금액) || 0), 0)
+  const denom = Math.max(1, totalEvalKrw)
+
+  const tagMap = new Map<string, AssetStrategyTagRow>()
+  for (const t of input.strategyTags ?? []) tagMap.set(t.ticker_code, t)
+
+  const factorMetaMap = new Map<string, RiskFactorRow>()
+  for (const rf of input.riskFactors) {
+    factorMetaMap.set(rf.factor_code, rf)
+  }
+
+  const weightsByTicker = new Map<string, AssetFactorWeightRow[]>()
+  for (const w of input.assetFactorWeights) {
+    const list = weightsByTicker.get(w.ticker_code) ?? []
+    list.push(w)
+    weightsByTicker.set(w.ticker_code, list)
+  }
+
+  const factorEvalSums = new Map<string, number>()
+  const factorContribs = new Map<string, LookThroughFactorContributor[]>()
+  const holdingBreakdowns = new Map<string, { isUnmapped: boolean; slices: HoldingFactorSlice[] }>()
+  const unmappedSet = new Set<string>()
+  let unmappedEvalKrw = 0
+  const unmappedContribs: LookThroughFactorContributor[] = []
+
+  for (const h of validHoldings) {
+    const evalKrw = Number(h.평가금액) || 0
+    const name = h.상품명 || h.종목명 || h.종목코드
+    const tag = tagMap.get(h.종목코드)
+    const rawWeights = weightsByTicker.get(h.종목코드)
+
+    let effectiveWeights: { factor_code: string; weight_pct: number }[] = []
+    let isUnmapped = false
+
+    if (rawWeights && rawWeights.length > 0) {
+      effectiveWeights = rawWeights.map((w) => ({
+        factor_code: w.factor_code,
+        weight_pct: Number(w.weight_pct) || 0,
+      }))
+    } else if (h.자산군 === '현금성' || tag?.strategy_role === 'cash') {
+      effectiveWeights = [{ factor_code: 'cash_liquidity', weight_pct: 100 }]
+    } else {
+      isUnmapped = true
+      unmappedSet.add(h.종목코드)
+    }
+
+    if (isUnmapped) {
+      unmappedEvalKrw += evalKrw
+      unmappedContribs.push({
+        account: h.계좌,
+        tickerCode: h.종목코드,
+        name,
+        holdingEvalKrw: Math.round(evalKrw),
+        factorWeightPct: 100,
+        contribKrw: Math.round(evalKrw),
+        contribPortPct: Number(((evalKrw / denom) * 100).toFixed(2)),
+      })
+      if (!holdingBreakdowns.has(h.종목코드)) {
+        holdingBreakdowns.set(h.종목코드, {
+          isUnmapped: true,
+          slices: [
+            {
+              factorCode: 'UNMAPPED',
+              displayName: '미분해(원천)',
+              pillarCode: 'unmapped',
+              weightPct: 100,
+              colorHex: '#94a3b8',
+            },
+          ],
+        })
+      }
+      continue
+    }
+
+    const slices: HoldingFactorSlice[] = []
+    for (const ew of effectiveWeights) {
+      const meta = factorMetaMap.get(ew.factor_code)
+      const contribKrw = evalKrw * (ew.weight_pct / 100)
+      factorEvalSums.set(ew.factor_code, (factorEvalSums.get(ew.factor_code) ?? 0) + contribKrw)
+      const list = factorContribs.get(ew.factor_code) ?? []
+      list.push({
+        account: h.계좌,
+        tickerCode: h.종목코드,
+        name,
+        holdingEvalKrw: Math.round(evalKrw),
+        factorWeightPct: Number(ew.weight_pct.toFixed(2)),
+        contribKrw: Math.round(contribKrw),
+        contribPortPct: Number(((contribKrw / denom) * 100).toFixed(2)),
+      })
+      factorContribs.set(ew.factor_code, list)
+
+      slices.push({
+        factorCode: ew.factor_code,
+        displayName: meta?.display_name ?? ew.factor_code,
+        pillarCode: meta?.pillar_code ?? 'rates_credit_cash',
+        weightPct: Number(ew.weight_pct.toFixed(2)),
+        colorHex: meta?.color_hex ?? null,
+      })
+    }
+    slices.sort((a, b) => b.weightPct - a.weightPct)
+    if (!holdingBreakdowns.has(h.종목코드)) {
+      holdingBreakdowns.set(h.종목코드, { isUnmapped: false, slices })
+    }
+  }
+
+  const factors: LookThroughFactorExposureItem[] = []
+  const factorCapBreaches: FactorCapBreach[] = []
+
+  const sortedMeta = [...input.riskFactors]
+    .filter((rf) => rf.is_active)
+    .sort((a, b) => a.sort_order - b.sort_order)
+
+  const seenFactorCodes = new Set<string>()
+  for (const rf of sortedMeta) {
+    seenFactorCodes.add(rf.factor_code)
+    const evalKrw = factorEvalSums.get(rf.factor_code) ?? 0
+    const weightPct = Number(((evalKrw / denom) * 100).toFixed(2))
+    const capPct = rf.cap_pct !== null && rf.cap_pct !== undefined ? Number(rf.cap_pct) : null
+    const breachesCap = capPct !== null && weightPct > capPct
+    const excessPct = breachesCap && capPct !== null ? Number((weightPct - capPct).toFixed(2)) : 0
+
+    if (breachesCap && capPct !== null) {
+      factorCapBreaches.push({
+        factorCode: rf.factor_code,
+        displayName: rf.display_name,
+        pillarCode: rf.pillar_code,
+        weightPct,
+        capPct,
+        excessPct,
+      })
+    }
+
+    const contributors = (factorContribs.get(rf.factor_code) ?? []).sort(
+      (a, b) => b.contribKrw - a.contribKrw
+    )
+
+    factors.push({
+      factorCode: rf.factor_code,
+      displayName: rf.display_name,
+      pillarCode: rf.pillar_code,
+      pillarLabel: rf.pillar_label || FACTOR_PILLAR_META[rf.pillar_code]?.label || rf.pillar_code,
+      capPct,
+      colorHex: rf.color_hex || FACTOR_PILLAR_META[rf.pillar_code]?.color || '#64748b',
+      evalKrw: Math.round(evalKrw),
+      weightPct,
+      breachesCap,
+      excessPct,
+      contributors,
+    })
+  }
+
+  // Handle any weight referencing an inactive/extra factor code gracefully
+  for (const [code, evalKrw] of factorEvalSums.entries()) {
+    if (seenFactorCodes.has(code)) continue
+    const rf = factorMetaMap.get(code)
+    const weightPct = Number(((evalKrw / denom) * 100).toFixed(2))
+    const contributors = (factorContribs.get(code) ?? []).sort((a, b) => b.contribKrw - a.contribKrw)
+    factors.push({
+      factorCode: code,
+      displayName: rf?.display_name ?? code,
+      pillarCode: rf?.pillar_code ?? 'rates_credit_cash',
+      pillarLabel: rf?.pillar_label ?? '기타',
+      capPct: rf?.cap_pct ?? null,
+      colorHex: rf?.color_hex ?? '#94a3b8',
+      evalKrw: Math.round(evalKrw),
+      weightPct,
+      breachesCap: false,
+      excessPct: 0,
+      contributors,
+    })
+  }
+
+  if (unmappedEvalKrw > 0) {
+    factors.push({
+      factorCode: 'UNMAPPED',
+      displayName: '미분해(신규종목)',
+      pillarCode: 'unmapped',
+      pillarLabel: '미분해',
+      capPct: null,
+      colorHex: '#cbd5e1',
+      evalKrw: Math.round(unmappedEvalKrw),
+      weightPct: Number(((unmappedEvalKrw / denom) * 100).toFixed(2)),
+      breachesCap: false,
+      excessPct: 0,
+      contributors: unmappedContribs.sort((a, b) => b.contribKrw - a.contribKrw),
+    })
+  }
+
+  // Pillar Rollup
+  const pillarSums = new Map<FactorPillarCode | 'unmapped', { evalKrw: number; count: number }>()
+  for (const f of factors) {
+    const prev = pillarSums.get(f.pillarCode) ?? { evalKrw: 0, count: 0 }
+    pillarSums.set(f.pillarCode, {
+      evalKrw: prev.evalKrw + f.evalKrw,
+      count: prev.count + (f.evalKrw > 0 ? 1 : 0),
+    })
+  }
+
+  const pillars: LookThroughPillarExposureItem[] = (
+    Object.values(FACTOR_PILLAR_META).sort((a, b) => a.sortOrder - b.sortOrder)
+  ).map((meta) => {
+    const sum = pillarSums.get(meta.code) ?? { evalKrw: 0, count: 0 }
+    return {
+      pillarCode: meta.code,
+      pillarLabel: meta.label,
+      color: meta.color,
+      evalKrw: Math.round(sum.evalKrw),
+      weightPct: Number(((sum.evalKrw / denom) * 100).toFixed(2)),
+      factorCount: sum.count,
+    }
+  })
+
+  if (unmappedEvalKrw > 0) {
+    const sum = pillarSums.get('unmapped') ?? { evalKrw: 0, count: 1 }
+    pillars.push({
+      pillarCode: 'unmapped',
+      pillarLabel: '미분해',
+      color: '#cbd5e1',
+      evalKrw: Math.round(sum.evalKrw),
+      weightPct: Number(((sum.evalKrw / denom) * 100).toFixed(2)),
+      factorCount: 1,
+    })
+  }
+
+  factorCapBreaches.sort((a, b) => b.excessPct - a.excessPct)
+
+  const cappedOrRiskFactors = factors
+    .filter((f) => f.factorCode !== 'cash_liquidity' && f.factorCode !== 'UNMAPPED' && f.evalKrw > 0)
+    .sort((a, b) => b.weightPct - a.weightPct)
+  const topFactor = cappedOrRiskFactors[0] ?? factors.filter((f) => f.evalKrw > 0).sort((a, b) => b.weightPct - a.weightPct)[0]
+
+  return {
+    totalEvalKrw: Math.round(totalEvalKrw),
+    factors,
+    pillars,
+    factorCapBreaches,
+    unmappedFactorCount: unmappedSet.size,
+    unmappedHoldingTickers: Array.from(unmappedSet),
+    maxFactorCode: topFactor?.factorCode ?? '',
+    maxFactorName: topFactor?.displayName ?? '-',
+    maxFactorPct: topFactor?.weightPct ?? 0,
+    maxFactorCapPct: topFactor?.capPct ?? null,
+    holdingBreakdowns,
+  }
+}
+
 export function computeCoreSatelliteXRay(input: {
   holdings: HoldingLike[]
   strategyTags: AssetStrategyTagRow[]
+  riskFactors?: RiskFactorRow[]
+  assetFactorWeights?: AssetFactorWeightRow[]
   params: AllocationParameterBundle
   refWeights?: Weights9
   saaWeights?: Weights9
@@ -229,6 +555,16 @@ export function computeCoreSatelliteXRay(input: {
   const safeCodeSet = new Set<string>(params.solver.pensionSafeCodes)
   const tagMap = new Map<string, AssetStrategyTagRow>()
   for (const t of input.strategyTags) tagMap.set(t.ticker_code, t)
+
+  const hasLookThrough = Boolean(input.riskFactors && input.riskFactors.length > 0)
+  const lookThrough = hasLookThrough
+    ? computeLookThroughFactorExposure({
+        holdings: input.holdings,
+        strategyTags: input.strategyTags,
+        riskFactors: input.riskFactors ?? [],
+        assetFactorWeights: input.assetFactorWeights ?? [],
+      })
+    : null
 
   const validHoldings = input.holdings.filter(
     (h) => h.종목코드 && h.종목코드 !== '' && (Number(h.평가금액) || 0) > 0
@@ -299,6 +635,8 @@ export function computeCoreSatelliteXRay(input: {
         ? Number(tag.equity_beta_override)
         : params.betaEqMap[major9]
 
+    const ltHolding = lookThrough?.holdingBreakdowns.get(h.종목코드)
+
     items.push({
       account: h.계좌,
       tickerCode: h.종목코드,
@@ -306,7 +644,9 @@ export function computeCoreSatelliteXRay(input: {
       major9,
       strategyRole: inferredRole,
       isUntagged: !tag,
+      isFactorUnmapped: ltHolding ? ltHolding.isUnmapped : false,
       factorCluster,
+      factorBreakdown: ltHolding ? ltHolding.slices : [],
       economicCurrency,
       isIndividualStock,
       isPensionSafeOverride,
@@ -370,6 +710,13 @@ export function computeCoreSatelliteXRay(input: {
     maxSingleStockPct,
     maxClusterName,
     maxClusterPct,
+    unmappedFactorCount: lookThrough?.unmappedFactorCount ?? 0,
+    maxFactorName: lookThrough?.maxFactorName ?? maxClusterName,
+    maxFactorPct: lookThrough?.maxFactorPct ?? maxClusterPct,
+    maxFactorCapPct: lookThrough?.maxFactorCapPct ?? params.guardrails.singleClusterMaxPct,
+    factorCapBreaches: lookThrough?.factorCapBreaches ?? [],
+    lookThroughFactors: lookThrough?.factors ?? [],
+    factorPillars: lookThrough?.pillars ?? [],
     holdings: items,
     clusters,
     currencies,
@@ -378,6 +725,7 @@ export function computeCoreSatelliteXRay(input: {
       current: evaluateTpaRiskMetrics(currentWeights9, refW, params, {
         satelliteWeightPct: satellitePct,
         maxSingleClusterPct: maxClusterPct,
+        factorCapBreaches: lookThrough ? lookThrough.factorCapBreaches : undefined,
         totalIndividualStockPct: individualStockTotalPct,
         maxSingleStockPct,
       }),

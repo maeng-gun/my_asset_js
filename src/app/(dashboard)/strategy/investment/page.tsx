@@ -39,7 +39,9 @@ export default function InvestmentStrategyPage() {
   const setQuickDate = (type: string) => {
     const end = new Date()
     setEndDate(format(end, 'yyyy-MM-dd'))
-    if (type === 'YTD') {
+    if (type === '전체(2024~)') {
+      setStartDate('2024-01-01')
+    } else if (type === 'YTD') {
       setStartDate(format(new Date(end.getFullYear(), 0, 1), 'yyyy-MM-dd'))
     } else if (type === '1m') {
       setStartDate(format(subMonths(end, 1), 'yyyy-MM-dd'))
@@ -131,15 +133,47 @@ export default function InvestmentStrategyPage() {
     기준일: string
     MyPF: number
     BM: number
-    DD: number
+    DD: number | null
+    isInterpolated?: boolean
   }>
+
+  const totalSummary = perfData?.totalSummary as
+    | {
+        periodTwrPct: number
+        periodMwrPct: number
+        periodTotalProfitKrw: number
+        periodWeightedCapitalKrw: number
+        behaviorGapPct: number
+        hasInterpolatedRange: boolean
+        interpolatedUntil: string | null
+        actualStartDate: string
+        actualOnlyMetrics: {
+          startDate: string | null
+          tradingDays: number
+          volatilityPct: number
+          mddPct: number
+        }
+      }
+    | undefined
+
+  const hasTotalInterp =
+    selectedAsset === '전체' && currentSeries.some((d) => d.isInterpolated)
+  const firstActualIdx = currentSeries.findIndex((d) => !d.isInterpolated)
+  const lastInterpDate = hasTotalInterp
+    ? [...currentSeries].reverse().find((d) => d.isInterpolated)?.기준일
+    : undefined
 
   // 1. 자산군 누적수익률 ECharts 옵션
   const perfChartOption = {
     backgroundColor: 'transparent',
     tooltip: { trigger: 'axis' },
     legend: {
-      data: selectedAsset === '전체' ? ['MyPF 누적수익률'] : ['MyPF 누적수익률', 'BM 누적수익률'],
+      data:
+        selectedAsset === '전체'
+          ? hasTotalInterp
+            ? ['MyPF 보간(연간확정)', 'MyPF 실측(2026~)']
+            : ['MyPF 누적수익률']
+          : ['MyPF 누적수익률', 'BM 누적수익률'],
       textStyle: { color: '#94a3b8' },
       right: '2%',
       top: '5%',
@@ -171,30 +205,68 @@ export default function InvestmentStrategyPage() {
       axisLabel: { color: '#94a3b8' },
     }
   ],
-    series: [
-      {
-        name: 'MyPF 누적수익률',
-        type: 'line',
-        data: currentSeries.map((d) => d.MyPF),
-        smooth: true,
-        symbol: 'none',
-        color: '#10b981',
-        lineStyle: { width: 2.5 },
-      },
-      ...(selectedAsset === '전체'
-        ? []
-        : [
+    series:
+      selectedAsset === '전체' && hasTotalInterp
+        ? [
             {
-              name: 'BM 누적수익률',
+              name: 'MyPF 보간(연간확정)',
               type: 'line',
-              data: currentSeries.map((d) => d.BM),
+              data: currentSeries.map((d, idx) =>
+                d.isInterpolated || idx === firstActualIdx ? d.MyPF : null
+              ),
+              smooth: false,
+              symbol: 'none',
+              color: '#34d399',
+              lineStyle: { width: 2, type: 'dashed' },
+              markArea: lastInterpDate
+                ? {
+                    silent: true,
+                    itemStyle: { color: 'rgba(148, 163, 184, 0.08)' },
+                    label: {
+                      show: true,
+                      position: 'insideTopLeft',
+                      color: '#94a3b8',
+                      fontSize: 10,
+                      formatter: '2024~2025 연간확정 기하보간',
+                    },
+                    data: [[{ xAxis: currentSeries[0]?.기준일 }, { xAxis: lastInterpDate }]],
+                  }
+                : undefined,
+            },
+            {
+              name: 'MyPF 실측(2026~)',
+              type: 'line',
+              data: currentSeries.map((d) => (!d.isInterpolated ? d.MyPF : null)),
               smooth: true,
               symbol: 'none',
-              color: '#94a3b8',
-              lineStyle: { width: 2, type: 'dashed' },
+              color: '#10b981',
+              lineStyle: { width: 2.5 },
             },
-          ]),
-    ],
+          ]
+        : [
+            {
+              name: 'MyPF 누적수익률',
+              type: 'line',
+              data: currentSeries.map((d) => d.MyPF),
+              smooth: true,
+              symbol: 'none',
+              color: '#10b981',
+              lineStyle: { width: 2.5 },
+            },
+            ...(selectedAsset === '전체'
+              ? []
+              : [
+                  {
+                    name: 'BM 누적수익률',
+                    type: 'line',
+                    data: currentSeries.map((d) => d.BM),
+                    smooth: true,
+                    symbol: 'none',
+                    color: '#94a3b8',
+                    lineStyle: { width: 2, type: 'dashed' },
+                  },
+                ]),
+          ],
   }
 
   // 2. Drawdown (낙폭) ECharts 옵션
@@ -573,11 +645,15 @@ export default function InvestmentStrategyPage() {
 
             <div className="flex items-center gap-2">
               <div className="flex gap-1.5 mr-2">
-                {['YTD', '1m', '3m', '6m', '1Y', '2Y', '3Y', '5Y'].map((t) => (
+                {['전체(2024~)', 'YTD', '1m', '3m', '6m', '1Y', '2Y'].map((t) => (
                   <button
                     key={t}
                     onClick={() => setQuickDate(t)}
-                    className="px-2 py-1 text-xs font-medium rounded bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-slate-100 transition"
+                    className={`px-2 py-1 text-xs font-medium rounded transition ${
+                      t === '전체(2024~)' && startDate === '2024-01-01'
+                        ? 'bg-emerald-600/80 text-white'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-slate-100'
+                    }`}
                   >
                     {t}
                   </button>
@@ -602,6 +678,78 @@ export default function InvestmentStrategyPage() {
             </div>
           </div>
 
+          {/* 전체(MyPF) 선택 시 TWR vs 평잔 가중 MWR 요약 카드 4종 */}
+          {selectedAsset === '전체' && totalSummary && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <Card>
+                <CardBody className="p-4">
+                  <div className="text-[11px] text-slate-400">기간 누적 TWR (시간가중)</div>
+                  <div
+                    className={`text-xl font-bold font-mono mt-1 ${
+                      totalSummary.periodTwrPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {totalSummary.periodTwrPct >= 0 ? '+' : ''}
+                    {totalSummary.periodTwrPct.toFixed(2)}%
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-1">
+                    {totalSummary.hasInterpolatedRange
+                      ? '2024~2025 연간확정 보간 + 2026~ 실측 체인연결'
+                      : '일별 실측 TWR 기하 누적'}
+                  </div>
+                </CardBody>
+              </Card>
+              <Card>
+                <CardBody className="p-4">
+                  <div className="text-[11px] text-slate-400">평잔 가중 MWR · 누적 총손익</div>
+                  <div
+                    className={`text-xl font-bold font-mono mt-1 ${
+                      totalSummary.periodMwrPct >= 0 ? 'text-sky-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {totalSummary.periodMwrPct >= 0 ? '+' : ''}
+                    {totalSummary.periodMwrPct.toFixed(2)}%
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-1 font-mono">
+                    손익 {totalSummary.periodTotalProfitKrw >= 0 ? '+' : ''}
+                    {Math.round(totalSummary.periodTotalProfitKrw / 10000).toLocaleString()}만원 · 평잔{' '}
+                    {Math.round(totalSummary.periodWeightedCapitalKrw / 10000).toLocaleString()}만원
+                  </div>
+                </CardBody>
+              </Card>
+              <Card>
+                <CardBody className="p-4">
+                  <div className="text-[11px] text-slate-400">자금규모 효과 (MWR − TWR)</div>
+                  <div
+                    className={`text-xl font-bold font-mono mt-1 ${
+                      totalSummary.behaviorGapPct >= 0 ? 'text-amber-300' : 'text-rose-400'
+                    }`}
+                  >
+                    {totalSummary.behaviorGapPct >= 0 ? '+' : ''}
+                    {totalSummary.behaviorGapPct.toFixed(2)}%p
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-1">
+                    증액 시점·자본규모 가중치에 따른 실제 체감 성과 차이
+                  </div>
+                </CardBody>
+              </Card>
+              <Card>
+                <CardBody className="p-4">
+                  <div className="text-[11px] text-slate-400">
+                    실측 구간 리스크 ({totalSummary.actualOnlyMetrics.startDate || '2026-01-01'}~)
+                  </div>
+                  <div className="text-xl font-bold font-mono text-rose-400 mt-1">
+                    MDD {totalSummary.actualOnlyMetrics.mddPct.toFixed(2)}%
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-1 font-mono">
+                    연환산 변동성 {totalSummary.actualOnlyMetrics.volatilityPct.toFixed(2)}% ·{' '}
+                    {totalSummary.actualOnlyMetrics.tradingDays}일
+                  </div>
+                </CardBody>
+              </Card>
+            </div>
+          )}
+
           {/* 누적 수익률 차트 */}
           <Card>
             <CardHeader
@@ -616,8 +764,10 @@ export default function InvestmentStrategyPage() {
               })()}
               subtitle={
                 selectedAsset === '전체'
-                  ? '내 전체 포트폴리오의 일별 손익 기반 기하 누적수익률 성과 추이'
-                  : '내 포트폴리오의 해당 자산군 수익률과 대표 벤치마크 지수의 누적 성과 비교'
+                  ? hasTotalInterp
+                    ? '2024~2025 연간확정 수익률 기하보간(점선) + 2026-01-01~ 일별 실측 TWR(실선) 연속 추이'
+                    : '내 전체 포트폴리오의 일별 손익 기반 기하 누적수익률 성과 추이'
+                  : '2026-01-01 실측 구간 이후 해당 자산군 수익률과 대표 벤치마크 지수의 누적 성과 비교'
               }
             />
             <CardBody>
@@ -629,7 +779,11 @@ export default function InvestmentStrategyPage() {
           <Card>
             <CardHeader
               title={`${selectedAsset} 자산군 고점 대비 낙폭 (Drawdown)`}
-              subtitle="과거 최고점 대비 최대 하락폭 및 변동성 리스크 추이"
+              subtitle={
+                hasTotalInterp
+                  ? '2024~2025 보간 구간은 제외하고 2026-01-01 이후 일별 실측 구간 기준으로만 산출합니다'
+                  : '과거 최고점 대비 최대 하락폭 및 변동성 리스크 추이'
+              }
             />
             <CardBody>
               <EChartsWrapper option={ddChartOption} height="260px" />

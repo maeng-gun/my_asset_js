@@ -11,6 +11,8 @@ import {
   getAllocationPolicies,
   saveAllocationPolicies,
   getAssetStrategyTags,
+  getRiskFactors,
+  getAssetFactorWeights,
   getActiveParameterBundle,
   getParameterSets,
   getParameterSetDetail,
@@ -23,12 +25,14 @@ import {
   AlmCashflowScheduleRow,
   AlmConfigRow,
   LiabilityWithSummary,
+  AssetFactorWeightRow,
   AssetStrategyTagRow,
   CorridorRule,
   HoldingLike,
   LtcmaModelInputs,
   MAJOR_9_ASSETS,
   MAJOR_9_KEYS,
+  RiskFactorRow,
   TaaScorecard4Axis,
   Weights9,
   createZeroWeights9,
@@ -41,8 +45,9 @@ import {
   ParameterValueRow,
 } from '@/lib/engine/parameter-types'
 import { solveAccountLocation } from '@/lib/engine/location-solver'
+import { computeLookThroughFactorExposure } from '@/lib/engine/attribution-engine'
 import { Card, CardBody } from '@/components/ui/card'
-import { ParameterManagerTab } from './_components/ParameterManagerTab'
+import { ParameterManagerTab, ParameterSubTabKey } from './_components/ParameterManagerTab'
 import { AlmTpaBanner } from './_components/AlmTpaBanner'
 import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 import { SaaDesignerTab } from './_components/SaaDesignerTab'
@@ -118,6 +123,7 @@ export default function AllocationStrategyPage() {
   const [activeTab, setActiveTab] = useState('taa')
   const [unitMode, setUnitMode] = useState<'won' | 'man'>('man')
   const [selectedSetId, setSelectedSetId] = useState<number | null>(null)
+  const [paramSubTab, setParamSubTab] = useState<ParameterSubTabKey>('benchmarks')
 
   useRegisterAgentPageContext({
     route: '/strategy/allocation',
@@ -165,6 +171,16 @@ export default function AllocationStrategyPage() {
   const { data: strategyTags = [] } = useQuery({
     queryKey: ['asset-strategy-tags'],
     queryFn: async () => (await getAssetStrategyTags()) as AssetStrategyTagRow[],
+  })
+
+  const { data: riskFactors = [] } = useQuery({
+    queryKey: ['risk-factors'],
+    queryFn: async () => (await getRiskFactors(false)) as RiskFactorRow[],
+  })
+
+  const { data: assetFactorWeights = [] } = useQuery({
+    queryKey: ['asset-factor-weights'],
+    queryFn: async () => (await getAssetFactorWeights()) as AssetFactorWeightRow[],
   })
 
   const { data: activeBundle = null, isLoading: isActiveBundleLoading } = useQuery({
@@ -287,6 +303,16 @@ export default function AllocationStrategyPage() {
       }
     }
 
+    const lt =
+      riskFactors.length > 0
+        ? computeLookThroughFactorExposure({
+            holdings,
+            strategyTags,
+            riskFactors,
+            assetFactorWeights,
+          })
+        : null
+
     let maxClusterName = ''
     let maxClusterAmt = 0
     for (const [name, amt] of Object.entries(clusterTotals)) {
@@ -297,15 +323,20 @@ export default function AllocationStrategyPage() {
     }
 
     const denom = Math.max(1, currentTotalEval)
+    const fallbackMaxClusterPct = Number(((maxClusterAmt / denom) * 100).toFixed(2))
     return {
       satellitePct: Number(((satelliteAmt / denom) * 100).toFixed(2)),
-      maxClusterName,
-      maxClusterPct: Number(((maxClusterAmt / denom) * 100).toFixed(2)),
+      maxClusterName: lt?.maxFactorName ?? maxClusterName,
+      maxClusterPct: lt?.maxFactorPct ?? fallbackMaxClusterPct,
+      maxFactorName: lt?.maxFactorName ?? maxClusterName,
+      maxFactorPct: lt?.maxFactorPct ?? fallbackMaxClusterPct,
+      maxFactorCapPct: lt?.maxFactorCapPct ?? activeBundle?.guardrails.singleClusterMaxPct ?? 25,
+      factorCapBreaches: lt?.factorCapBreaches ?? [],
       individualStockPct: Number(((individualStockAmt / denom) * 100).toFixed(2)),
       maxSingleStockName,
       maxSingleStockPct: Number(((maxSingleStockAmt / denom) * 100).toFixed(2)),
     }
-  }, [holdings, strategyTags, currentTotalEval])
+  }, [holdings, strategyTags, riskFactors, assetFactorWeights, currentTotalEval, activeBundle])
 
   // 3. Policy state (DB-derived defaults + user draft overlays, zero useEffect setState)
   const [expectedInflow, setExpectedInflow] = useState<number>(0)
@@ -617,6 +648,8 @@ export default function AllocationStrategyPage() {
           selectedDetail={selectedDetail}
           activeBundle={activeBundle}
           onInvalidateParameters={invalidateParameters}
+          subTab={paramSubTab}
+          onSubTabChange={setParamSubTab}
         />
       )}
 
@@ -658,6 +691,7 @@ export default function AllocationStrategyPage() {
           satelliteMetrics={{
             satelliteWeightPct: satelliteSummary.satellitePct,
             maxSingleClusterPct: satelliteSummary.maxClusterPct,
+            factorCapBreaches: satelliteSummary.factorCapBreaches,
             totalIndividualStockPct: satelliteSummary.individualStockPct,
             maxSingleStockPct: satelliteSummary.maxSingleStockPct,
           }}
@@ -667,7 +701,10 @@ export default function AllocationStrategyPage() {
           onSavePolicies={handleSavePolicies}
           isSaving={isSaving}
           activeParams={activeBundle}
-          onGoToParameters={() => setActiveTab('parameters')}
+          onGoToParameters={() => {
+            setParamSubTab('saa')
+            setActiveTab('parameters')
+          }}
         />
       )}
 
@@ -736,6 +773,8 @@ export default function AllocationStrategyPage() {
           accountAllo={accountAllo}
           holdings={holdings}
           strategyTags={strategyTags}
+          riskFactors={riskFactors}
+          assetFactorWeights={assetFactorWeights}
           matrixOverrides={matrixOverrides}
           expectedInflow={expectedInflow}
           lastSolverResult={lastSolverResult}

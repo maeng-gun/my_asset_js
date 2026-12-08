@@ -2,6 +2,7 @@
 
 import {
   AlmConfigRow,
+  FactorCapBreach,
   LiabilityWithSummary,
   MAJOR_9_KEYS,
   Weights9,
@@ -14,6 +15,10 @@ interface SatelliteSummary {
   satellitePct: number
   maxClusterName: string
   maxClusterPct: number
+  maxFactorName?: string
+  maxFactorPct?: number
+  maxFactorCapPct?: number | null
+  factorCapBreaches?: FactorCapBreach[]
   individualStockPct: number
   maxSingleStockName: string
   maxSingleStockPct: number
@@ -85,7 +90,11 @@ export function AlmTpaBanner({
   const clusterMax = activeParams.guardrails.singleClusterMaxPct
 
   const satOver = satelliteSummary.satellitePct > satMax
-  const clusterOver = satelliteSummary.maxClusterPct > clusterMax
+  const breaches = satelliteSummary.factorCapBreaches ?? []
+  const factorOver = breaches.length > 0 || (satelliteSummary.factorCapBreaches === undefined && satelliteSummary.maxClusterPct > clusterMax)
+  const displayFactorName = satelliteSummary.maxFactorName || satelliteSummary.maxClusterName || '-'
+  const displayFactorPct = satelliteSummary.maxFactorPct ?? satelliteSummary.maxClusterPct
+  const displayFactorCap = satelliteSummary.maxFactorCapPct !== undefined ? satelliteSummary.maxFactorCapPct : clusterMax
 
   // Verify 9-asset sum
   const taaSum = MAJOR_9_KEYS.reduce((a, k) => a + (taaWeights[k] || 0), 0)
@@ -216,16 +225,22 @@ export function AlmTpaBanner({
         <div className="flex items-center justify-between text-xs">
           <span className="flex items-center gap-1.5 font-medium text-purple-300">
             <Layers className="w-3.5 h-3.5" />
-            리스크 가드레일 위성·테마 캡
+            리스크 가드레일 위성·팩터 캡
           </span>
           <span
             className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
-              satOver || clusterOver
+              satOver || factorOver
                 ? 'bg-rose-950/60 text-rose-300 border border-rose-700/40'
                 : 'bg-emerald-950/60 text-emerald-300 border border-emerald-700/40'
             }`}
           >
-            {satOver ? '위성 초과' : '캡 정상'}
+            {satOver
+              ? '위성 초과'
+              : breaches.length > 0
+              ? `팩터 초과 ${breaches.length}건`
+              : factorOver
+              ? '팩터 초과'
+              : '캡 정상'}
           </span>
         </div>
         <div className="flex items-baseline justify-between font-mono">
@@ -235,9 +250,9 @@ export function AlmTpaBanner({
           <span className="text-[11px] text-slate-400">상한 ≤ {satMax.toFixed(1)}%</span>
         </div>
         <div className="text-[11px] text-slate-400 flex items-center justify-between truncate gap-2">
-          <span className="truncate" title={satelliteSummary.maxClusterName}>
-            최대테마: {satelliteSummary.maxClusterName || '-'} (
-            {satelliteSummary.maxClusterPct.toFixed(1)}% / {clusterMax}%)
+          <span className="truncate" title={displayFactorName}>
+            최대팩터: {displayFactorName} ({displayFactorPct.toFixed(1)}%
+            {displayFactorCap !== null ? ` / ${displayFactorCap}%` : ''})
           </span>
           <span className="shrink-0 font-mono">
             개별주 {satelliteSummary.individualStockPct.toFixed(1)}%

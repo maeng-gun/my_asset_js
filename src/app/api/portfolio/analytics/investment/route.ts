@@ -3,6 +3,11 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { TABLES } from '@/lib/supabase/tables'
 import { format } from 'date-fns'
 import { buildAssetPerformanceData } from '@/lib/engine/asset-performance'
+import {
+  TotalProfitYearRow,
+  buildStitchedTotalPortfolioSeries,
+  computePeriodMwrSummary,
+} from '@/lib/engine/portfolio-return-stitcher'
 
 interface InvestmentReturnRow {
   기준일: string
@@ -21,7 +26,17 @@ export async function GET(req: NextRequest) {
     const startDate = searchParams.get('startDate') || ''
     const endDate = searchParams.get('endDate') || ''
 
-    // 2. 5대 자산군 투자성과 분석 (startDate, endDate, 세부자산군2 빈값 DB 레벨 필터링)
+    // 1. Load latest_portfolio_summary.total_profit (2024/2025 confirmed annual returns & avg capital)
+    const { data: summaryRows } = await supabase
+      .from(TABLES.latest_portfolio_summary)
+      .select('total_profit')
+      .limit(1)
+    const totalProfitRows: TotalProfitYearRow[] = Array.isArray(summaryRows?.[0]?.total_profit)
+      ? (summaryRows[0].total_profit as TotalProfitYearRow[])
+      : []
+
+    // 2. Load return rows (anchor 2025-12-31 included for <합계> stitching)
+    const fetchMinDate = startDate && startDate > '2025-12-31' ? '2025-12-31' : startDate
     const returnRows: InvestmentReturnRow[] = []
     const limit = 1000
     let start = 0
@@ -31,8 +46,8 @@ export async function GET(req: NextRequest) {
         .select('기준일, 자산군, 세부자산군, 세부자산군2, 총손익, 평가금액')
         .or('세부자산군2.is.null,세부자산군2.eq.,세부자산군2.eq.""')
 
-      if (startDate) {
-        query = query.gte('기준일', startDate)
+      if (fetchMinDate) {
+        query = query.gte('기준일', fetchMinDate)
       }
       if (endDate) {
         query = query.lte('기준일', endDate)
@@ -50,19 +65,46 @@ export async function GET(req: NextRequest) {
       start += limit
     }
 
-    let base = returnRows.map((r) => ({
+    const normalizedAll = returnRows.map((r) => ({
       ...r,
       기준일: r.기준일.substring(0, 10),
     }))
 
-    if (startDate) base = base.filter((r) => r.기준일 >= startDate)
+    const totalOnlyRows = normalizedAll.filter((r) => r.자산군 === '<합계>')
+    const effectiveEnd =
+      endDate ||
+      (totalOnlyRows.length > 0 ? totalOnlyRows[totalOnlyRows.length - 1].기준일 : format(new Date(), 'yyyy-MM-dd'))
+    const effectiveStart = startDate || '2024-01-01'
+
+    const stitchedTotal = buildStitchedTotalPortfolioSeries({
+      returnRows: totalOnlyRows,
+      totalProfitRows,
+      startDate: effectiveStart,
+      endDate: effectiveEnd,
+    })
+
+    const totalSummary = computePeriodMwrSummary({
+      stitchedSeries: stitchedTotal.series,
+      returnRows: totalOnlyRows,
+      totalProfitRows,
+      startDate: effectiveStart,
+      endDate: effectiveEnd,
+      actualStartDate: stitchedTotal.actualStartDate,
+    })
+
+    // For individual 5 asset classes, restrict to actual daily measurement start (>= actualStartDate)
+    const assetStartBound =
+      startDate && startDate > stitchedTotal.actualStartDate
+        ? startDate
+        : stitchedTotal.actualStartDate
+    let base = normalizedAll.filter((r) => r.기준일 >= assetStartBound)
     if (endDate) base = base.filter((r) => r.기준일 <= endDate)
 
     const uniqueDates = Array.from(new Set(base.map((r) => r.기준일))).sort()
 
     // BM 데이터를 가져옵니다.
-    const activeStartDate = uniqueDates.length > 0 ? uniqueDates[0] : startDate || '2020-01-01'
-    const activeEndDate = uniqueDates.length > 0 ? uniqueDates[uniqueDates.length - 1] : endDate || format(new Date(), 'yyyy-MM-dd')
+    const activeStartDate = uniqueDates.length > 0 ? uniqueDates[0] : assetStartBound
+    const activeEndDate = uniqueDates.length > 0 ? uniqueDates[uniqueDates.length - 1] : effectiveEnd
     const bmData = await buildAssetPerformanceData(['선진국', '국내', '실물자산', '인컴자산', '채권'], activeStartDate, activeEndDate)
 
     // 헬퍼: 자산군별 MyPF 일별 수익률 산출 및 BM 병합
@@ -81,7 +123,7 @@ export async function GET(req: NextRequest) {
       let cumReturn = 0
       let maxCum = 0
 
-      const series: Array<{ 기준일: string; MyPF: number; BM: number; DD: number }> = []
+      const series: Array<{ 기준일: string; MyPF: number; BM: number; DD: number | null; isInterpolated?: boolean }> = []
       
       const bmAssetData = bmData[bmKey]
       const bmDateMap = new Map<string, number>()
@@ -112,7 +154,6 @@ export async function GET(req: NextRequest) {
         if (cumPercent > maxCum) maxCum = cumPercent
         const dd = maxCum > 0 ? Number((((cumPercent - maxCum) / (100 + maxCum)) * 100).toFixed(2)) : cumPercent < 0 ? cumPercent : 0
 
-        // BM 누적수익률 
         const bmCumFloat = bmDateMap.get(d) || (series.length > 0 ? series[series.length - 1].BM / 100 : 0)
         const bmCum = Number((bmCumFloat * 100).toFixed(2))
 
@@ -130,8 +171,16 @@ export async function GET(req: NextRequest) {
       return series
     }
 
+    const stitchedTotalFormatted = stitchedTotal.series.map((p) => ({
+      기준일: p.date,
+      MyPF: p.cumPct,
+      BM: 0,
+      DD: p.ddPct,
+      isInterpolated: p.isInterpolated,
+    }))
+
     const performance = {
-      전체: calcMyPfAssetSeries('', (r) => r.자산군 === '<합계>'),
+      전체: stitchedTotalFormatted,
       선진국: calcMyPfAssetSeries('선진국', (r) => r.자산군 === '주식' && r.세부자산군 === '선진국' && (!r.세부자산군2 || r.세부자산군2 === '')),
       국내: calcMyPfAssetSeries('국내', (r) => r.자산군 === '주식' && ['국내', '신흥국'].includes(r.세부자산군) && (!r.세부자산군2 || r.세부자산군2 === '')),
       실물자산: calcMyPfAssetSeries('실물자산', (r) => r.자산군 === '대체자산' && r.세부자산군 === '실물자산' && (!r.세부자산군2 || r.세부자산군2 === '')),
@@ -142,6 +191,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       performance,
+      totalSummary,
+      hasInterpolatedRange: stitchedTotal.hasInterpolatedRange,
+      interpolatedUntil: stitchedTotal.interpolatedUntil,
+      actualStartDate: stitchedTotal.actualStartDate,
     })
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Investment analytics error'
