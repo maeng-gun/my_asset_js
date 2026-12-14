@@ -4,9 +4,13 @@ import { TABLES } from '@/lib/supabase/tables'
 import {
   getActiveParameterBundle,
   getAlmConfig,
+  getParameterBundleForModels,
   getParameterSetDetail,
 } from '@/lib/actions/db'
-import { hydrateParameterBundle } from '@/lib/engine/parameter-types'
+import {
+  ParameterDomain,
+  getDomainForParam,
+} from '@/lib/engine/parameter-types'
 import { runMarketParameterRefresh } from '@/lib/engine/market-estimator'
 
 export async function POST(req: NextRequest) {
@@ -14,14 +18,28 @@ export async function POST(req: NextRequest) {
     let customLabel = ''
     let customNotes = ''
     let targetSetId: number | null = null
+    let requestedDomain: ParameterDomain | null = null
     try {
       const body = (await req.json()) as {
         targetSetId?: number
+        domain?: ParameterDomain
         versionLabel?: string
         notes?: string
       }
-      if (typeof body?.targetSetId === 'number' && Number.isInteger(body.targetSetId) && body.targetSetId > 0) {
+      if (
+        typeof body?.targetSetId === 'number' &&
+        Number.isInteger(body.targetSetId) &&
+        body.targetSetId > 0
+      ) {
         targetSetId = body.targetSetId
+      }
+      if (
+        body?.domain === 'COMMON' ||
+        body?.domain === 'REF' ||
+        body?.domain === 'SAA' ||
+        body?.domain === 'TAA'
+      ) {
+        requestedDomain = body.domain
       }
       customLabel = body?.versionLabel?.trim() || ''
       customNotes = body?.notes?.trim() || ''
@@ -56,15 +74,26 @@ export async function POST(req: NextRequest) {
         )
       }
 
-      const targetBundle = hydrateParameterBundle(targetDetail.set, targetDetail.values, almConfig)
-      const refreshResult = await runMarketParameterRefresh(targetBundle, almConfig)
+      const targetDomain = (targetDetail.set.domain || requestedDomain || 'COMMON') as ParameterDomain
+      const targetBundle = await getParameterBundleForModels({ [targetDomain]: targetSetId })
+      if (!targetBundle) {
+        return NextResponse.json(
+          { success: false, error: '활성 도메인 파라미터 번들을 조합할 수 없습니다.' },
+          { status: 422 }
+        )
+      }
 
-      const patchMap = new Map<string, (typeof refreshResult.patches)[number]>()
-      for (const p of refreshResult.patches) {
+      const refreshResult = await runMarketParameterRefresh(targetBundle, almConfig)
+      const domainPatches = refreshResult.patches.filter(
+        (p) => getDomainForParam(p.param_group, p.param_key) === targetDomain
+      )
+
+      const patchMap = new Map<string, (typeof domainPatches)[number]>()
+      for (const p of domainPatches) {
         patchMap.set(`${p.param_group}:${p.param_key}:${p.asset_scope}`, p)
       }
 
-      const patchRows = refreshResult.patches.map((p) => ({
+      const patchRows = domainPatches.map((p) => ({
         set_id: targetSetId,
         param_group: p.param_group,
         param_key: p.param_key,
@@ -94,7 +123,7 @@ export async function POST(req: NextRequest) {
           refresh_report: {
             sources: refreshResult.sources,
             refreshedAt: refreshResult.refreshedAt,
-            summary: refreshResult.summary,
+            summary: `${targetDomain} 도메인 ${domainPatches.length}건 재산출 (${refreshResult.summary})`,
           },
           updated_at: nowIso,
         })
@@ -103,7 +132,7 @@ export async function POST(req: NextRequest) {
         throw new Error(`[parameters/refresh:updateSet] ${updSetErr.message}`)
       }
 
-      let diffCount = refreshResult.patches.length
+      let diffCount = domainPatches.length
       if (activeBundle) {
         const activeValMap = new Map<string, string>()
         for (const a of activeBundle.rawValues) {
@@ -125,15 +154,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         mode: 'updated',
+        domain: targetDomain,
         setId: targetSetId,
         proposedSetId: targetSetId,
-        updatedKeys: refreshResult.patches.length,
+        updatedKeys: domainPatches.length,
         diffCount,
         sources: refreshResult.sources,
         refreshReport: {
           sources: refreshResult.sources,
           refreshedAt: refreshResult.refreshedAt,
-          summary: refreshResult.summary,
+          summary: `${targetDomain} 도메인 ${domainPatches.length}건 재산출`,
         },
       })
     }
@@ -149,17 +179,37 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    const targetDomain: ParameterDomain = requestedDomain || 'SAA'
+    const baseDomainSet = activeBundle.domainSets[targetDomain]
     const refreshResult = await runMarketParameterRefresh(activeBundle, almConfig)
+    const domainPatches = refreshResult.patches.filter(
+      (p) => getDomainForParam(p.param_group, p.param_key) === targetDomain
+    )
+
+    const { data: maxVerRow } = await supabase
+      .from(TABLES.parameter_sets)
+      .select('domain_version')
+      .eq('domain', targetDomain)
+      .order('domain_version', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+
+    const nextDomainVersion = Number(maxVerRow?.domain_version || 0) + 1
+    const defaultLabel = `${targetDomain} #${nextDomainVersion} (${todayStr} 자동갱신)`
 
     const { data: insertedSet, error: setErr } = await supabase
       .from(TABLES.parameter_sets)
       .insert({
-        version_label: customLabel || `${todayStr} 자동 갱신 제안`,
+        domain: targetDomain,
+        domain_version: nextDomainVersion,
+        version_label: customLabel || defaultLabel,
         as_of_date: todayStr,
         status: 'proposed',
         trigger_source: 'auto_refresh',
-        base_set_id: activeBundle.set.id,
-        notes: customNotes || refreshResult.summary,
+        base_set_id: baseDomainSet.id,
+        notes:
+          customNotes ||
+          `${targetDomain} 도메인 ${domainPatches.length}건 자동 갱신 (${refreshResult.summary})`,
         refresh_report: {
           sources: refreshResult.sources,
           refreshedAt: refreshResult.refreshedAt,
@@ -176,13 +226,16 @@ export async function POST(req: NextRequest) {
     }
 
     const newSetId = Number(insertedSet.id)
-    const patchMap = new Map<string, (typeof refreshResult.patches)[number]>()
-    for (const p of refreshResult.patches) {
+    const patchMap = new Map<string, (typeof domainPatches)[number]>()
+    for (const p of domainPatches) {
       patchMap.set(`${p.param_group}:${p.param_key}:${p.asset_scope}`, p)
     }
 
     let diffCount = 0
-    const nextRows = activeBundle.rawValues.map((orig) => {
+    const baseDomainValues = activeBundle.rawValues.filter(
+      (orig) => getDomainForParam(orig.param_group, orig.param_key) === targetDomain
+    )
+    const nextRows = baseDomainValues.map((orig) => {
       const patch = patchMap.get(`${orig.param_group}:${orig.param_key}:${orig.asset_scope}`)
       if (!patch) {
         return {
@@ -217,17 +270,21 @@ export async function POST(req: NextRequest) {
       }
     })
 
-    const { error: valErr } = await supabase.from(TABLES.parameter_values).insert(nextRows)
-    if (valErr) {
-      throw new Error(`[parameters/refresh:insertValues] ${valErr.message}`)
+    if (nextRows.length > 0) {
+      const { error: valErr } = await supabase.from(TABLES.parameter_values).insert(nextRows)
+      if (valErr) {
+        throw new Error(`[parameters/refresh:insertValues] ${valErr.message}`)
+      }
     }
 
     return NextResponse.json({
       success: true,
       mode: 'created',
+      domain: targetDomain,
+      domainVersion: nextDomainVersion,
       setId: newSetId,
       proposedSetId: newSetId,
-      updatedKeys: refreshResult.patches.length,
+      updatedKeys: domainPatches.length,
       diffCount,
       sources: refreshResult.sources,
       refreshReport: {

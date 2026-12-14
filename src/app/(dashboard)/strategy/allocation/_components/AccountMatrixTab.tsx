@@ -5,6 +5,7 @@ import { Card, CardBody } from '@/components/ui/card'
 import {
   AccountAllocationLike,
   AccountLocationResult,
+  AlmCashflowScheduleRow,
   MAJOR_9_ASSETS,
   Major9Key,
   Weights9,
@@ -15,12 +16,16 @@ import { formatKRW } from '@/lib/utils'
 import { toast } from 'sonner'
 import {
   AlertCircle,
+  CalendarPlus,
   Check,
   CheckCircle2,
+  Coins,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  TrendingUp,
+  Wallet,
   Wand2,
   X,
 } from 'lucide-react'
@@ -30,6 +35,8 @@ interface AccountMatrixTabProps {
   currentTotalEval: number
   targetTotalEval: number
   expectedInflow: number
+  setExpectedInflow: (next: number | ((prev: number) => number)) => void
+  cashflowSchedules: AlmCashflowScheduleRow[]
   currentAmounts: Record<Major9Key, number>
   saaWeights: Weights9
   taaWeights: Weights9
@@ -54,6 +61,8 @@ export function AccountMatrixTab({
   currentTotalEval,
   targetTotalEval,
   expectedInflow,
+  setExpectedInflow,
+  cashflowSchedules,
   currentAmounts,
   saaWeights,
   taaWeights,
@@ -243,8 +252,130 @@ export function AccountMatrixTab({
     setEditDeltaInputVal(String(Math.round(targetVal - currentVal)))
   }
 
+  const handleLoadScheduledMonthlyInflow = () => {
+    const monthlyPositive = cashflowSchedules
+      .filter((s) => s.is_active && s.cadence === 'monthly' && s.amount_krw > 0)
+      .reduce((acc, s) => acc + Number(s.amount_krw), 0)
+    if (monthlyPositive <= 0) {
+      setExpectedInflow(0)
+      toast.info('등록된 정기 월간 현금 유입 스케줄이 없습니다.')
+      return
+    }
+    setExpectedInflow(monthlyPositive)
+    toast.success(
+      `정기 월간 유입 합계(+${Math.round(monthlyPositive / 10_000).toLocaleString()}만 원)를 반영했습니다.`
+    )
+  }
+
   return (
     <div className="space-y-4">
+      {/* 실행용 총자산 목표금액 & 자금 유출입 컨트롤 바 (TWR 정책 비중·성과분석과 분리된 매매실행 시뮬레이터) */}
+      <Card className="border-emerald-500/20 bg-gradient-to-r from-slate-900 via-slate-900 to-slate-900/90 shadow-lg">
+        <CardBody className="p-4 sm:p-5">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-center">
+            <div className="space-y-1 border-b md:border-b-0 md:border-r border-slate-800 pb-3 md:pb-0 pr-0 md:pr-4">
+              <div className="flex items-center gap-1.5 text-xs text-slate-400 font-medium">
+                <Wallet className="w-4 h-4 text-emerald-400" />
+                현재 포트폴리오 총평가금액
+              </div>
+              <div className="text-xl font-bold font-mono text-slate-100">
+                {formatKRW(currentTotalEval)} 원
+              </div>
+              <div className="text-[11px] text-slate-500">
+                약 {Math.round(currentTotalEval / 10_000).toLocaleString()} 만원 (실행 기준선)
+              </div>
+            </div>
+
+            <div className="space-y-2 border-b md:border-b-0 md:border-r border-slate-800 pb-3 md:pb-0 pr-0 md:pr-4">
+              <div className="flex items-center justify-between text-xs font-medium">
+                <span className="text-slate-300 flex items-center gap-1">
+                  <Coins className="w-4 h-4 text-sky-400" />
+                  이번 실행 예상 자금 유출입 (+입금 / -출금)
+                </span>
+                <span
+                  className={`font-mono font-bold ${
+                    expectedInflow > 0
+                      ? 'text-emerald-400'
+                      : expectedInflow < 0
+                      ? 'text-rose-400'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {fmtDelta(expectedInflow, true)}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  step={1_000_000}
+                  value={expectedInflow}
+                  onChange={(e) => setExpectedInflow(Number(e.target.value) || 0)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-sm font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  onClick={handleLoadScheduledMonthlyInflow}
+                  title="ALM 스케줄의 월간 정기 유입 불러오기"
+                  className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-sky-950/60 hover:bg-sky-900/60 text-sky-300 border border-sky-700/40 cursor-pointer"
+                >
+                  <CalendarPlus className="w-3.5 h-3.5" />
+                  정기유입
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[-10_000_000, -5_000_000, -1_000_000, 0, 1_000_000, 5_000_000, 10_000_000].map(
+                  (step) => (
+                    <button
+                      key={step}
+                      onClick={() => {
+                        if (step === 0) setExpectedInflow(0)
+                        else setExpectedInflow((prev) => prev + step)
+                      }}
+                      className={`text-[11px] px-2 py-0.5 rounded-lg font-mono transition cursor-pointer ${
+                        step === 0
+                          ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          : step > 0
+                          ? 'bg-emerald-950/40 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-900/40'
+                          : 'bg-rose-950/40 text-rose-400 border border-rose-500/20 hover:bg-rose-900/40'
+                      }`}
+                    >
+                      {step === 0 ? '0' : step > 0 ? `+${step / 10_000}만` : `${step / 10_000}만`}
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-medium">
+                <span className="text-slate-300 flex items-center gap-1">
+                  <TrendingUp className="w-4 h-4 text-emerald-400" />
+                  실행 목표 총자산 (현재 + 유출입)
+                </span>
+                <span className="text-xs text-emerald-400 font-mono">
+                  ({expectedInflow >= 0 ? '+' : ''}
+                  {((expectedInflow / Math.max(1, currentTotalEval)) * 100).toFixed(1)}%)
+                </span>
+              </div>
+              <input
+                type="number"
+                step={1_000_000}
+                value={targetTotalEval}
+                onChange={(e) => {
+                  const nextTarget = Number(e.target.value) || currentTotalEval
+                  setExpectedInflow(nextTarget - currentTotalEval)
+                }}
+                className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3 py-1.5 text-base font-bold font-mono text-emerald-400"
+              />
+              <div className="text-[11px] text-slate-400">
+                약 {Math.round(targetTotalEval / 10_000).toLocaleString()} 만원 · 계좌 배정 솔버 전용(DB 미저장)
+              </div>
+            </div>
+          </div>
+        </CardBody>
+      </Card>
+
       {/* 11계좌 절세 자동배정 솔버 바 */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-slate-900/90 p-4 rounded-2xl border border-slate-800 shadow-md">
         <div className="flex flex-wrap items-center gap-3 text-xs">

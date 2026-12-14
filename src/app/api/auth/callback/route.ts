@@ -4,7 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url)
   const code = searchParams.get('code')
-  const next = searchParams.get('next') ?? '/profit'
+  const next = searchParams.get('next') ?? '/dashboard'
 
   // 로컬 호스트 판별 유틸 (로컬 데스크톱 프로덕션 환경 포함)
   const forwardedHost = request.headers.get('x-forwarded-host')

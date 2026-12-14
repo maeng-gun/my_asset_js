@@ -5,6 +5,7 @@ import {
   ExpandedCashflowEvent,
   LiabilityWithSummary,
   MAJOR_9_ASSETS,
+  resolveGlidePathEquityPct,
 } from './alm-tpa-types'
 import { BalanceSheetRecord } from './types'
 
@@ -605,20 +606,7 @@ export function findUnmatchedMaturityDebts(
 }
 
 export function getGlidePathEquityPct(age: number, almConfig: AlmConfigRow | null): number {
-  const stages = [...(almConfig?.glide_path ?? [])].sort((a, b) => a.age_start - b.age_start)
-  if (stages.length === 0) return 0
-  const baseStageEq = stages[0].equity_ref_pct
-  for (const st of stages) {
-    if (age >= st.age_start && age <= st.age_end) {
-      if (st.annual_step_pct && st.annual_step_pct < 0) {
-        const yearsIn = age - st.age_start + 1
-        return Math.max(st.equity_ref_pct, Number((baseStageEq + yearsIn * st.annual_step_pct).toFixed(1)))
-      }
-      return st.equity_ref_pct
-    }
-  }
-  if (age < stages[0].age_start) return stages[0].equity_ref_pct
-  return stages[stages.length - 1].equity_ref_pct
+  return resolveGlidePathEquityPct(age, almConfig) ?? 0
 }
 
 export function projectAlm30Years(params: {

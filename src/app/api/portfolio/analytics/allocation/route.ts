@@ -4,7 +4,7 @@ import { TABLES } from '@/lib/supabase/tables'
 import { fetchAll } from '@/lib/supabase/utils'
 import { AlloTableLikeRow, runAllocationBacktest } from '@/lib/engine/backtest'
 import { AllocationPolicyRow } from '@/lib/engine/alm-tpa-types'
-import { getActiveParameterBundle } from '@/lib/actions/db'
+import { getActiveParameterBundle, getAlmConfig } from '@/lib/actions/db'
 
 export async function GET(req: NextRequest) {
   try {
@@ -12,13 +12,14 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url)
     const baseMonth = searchParams.get('baseMonth') || '2024-05'
 
-    const [activeBundle, { data: alloRows }, { data: policyRows }] = await Promise.all([
+    const [activeBundle, almConfig, { data: alloRows }, { data: policyRows }] = await Promise.all([
       getActiveParameterBundle(),
+      getAlmConfig(),
       fetchAll(supabase, TABLES.allo_table, '행번호'),
       supabase
         .from(TABLES.allocation_policies)
         .select('*')
-        .eq('is_current', true),
+        .order('start_date', { ascending: true }),
     ])
 
     if (!activeBundle) {
@@ -27,7 +28,7 @@ export async function GET(req: NextRequest) {
           success: false,
           error: 'NO_ACTIVE_PARAMETER_SET',
           message:
-            '활성화된 모델 파라미터 세트가 없습니다. [배분전략 > 0. 모델 파라미터 관리]에서 세트를 승인해 주세요.',
+            '활성화된 모델 파라미터 세트가 없습니다. [배분전략 > 0. 파라미터]에서 세트를 승인해 주세요.',
         },
         { status: 422 }
       )
@@ -36,7 +37,8 @@ export async function GET(req: NextRequest) {
     const strategies = await runAllocationBacktest(
       (alloRows || []) as AlloTableLikeRow[],
       (policyRows || []) as AllocationPolicyRow[],
-      activeBundle
+      activeBundle,
+      almConfig
     )
 
     return NextResponse.json({

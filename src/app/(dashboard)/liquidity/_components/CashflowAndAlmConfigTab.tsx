@@ -14,9 +14,11 @@ import {
   AlmCashflowScheduleRow,
   AlmConfigRow,
   AlmFlowType,
+  AlmGlidePathStage,
   LiabilityInterestCadence,
   LiabilityRateType,
   LiabilityWithSummary,
+  resolveGlidePathEquityPct,
 } from '@/lib/engine/alm-tpa-types'
 import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { formatKRW } from '@/lib/utils'
@@ -808,6 +810,172 @@ export function CashflowAndAlmConfigTab({
                 }
                 className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-slate-100"
               />
+            </div>
+          </div>
+
+          {/* 생애주기 글라이드패스 (1층 Ref 기준) */}
+          <div className="space-y-2 pt-2 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                  생애주기 글라이드패스 (1층 Ref 기준 주식:채권 목표)
+                </span>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  연령 구간별 1층 Ref 기준 비중을 설정하면 배분전략·성과귀인·30년 ALM 투사가 자동 연동됩니다.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {(() => {
+                  const curYear = new Date().getFullYear()
+                  const curAge = curYear - (activeConfig.birth_year || 1985)
+                  const eqPct = resolveGlidePathEquityPct(curAge, activeConfig) ?? 75
+                  return (
+                    <span className="px-2.5 py-1 rounded-lg bg-sky-950/60 border border-sky-700/40 font-mono text-[11px] text-sky-300">
+                      {curYear}년(만 {curAge}세) Ref 기준: 주식 {eqPct}% / 채권{' '}
+                      {Number((100 - eqPct).toFixed(2))}%
+                    </span>
+                  )
+                })()}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const existing = activeConfig.glide_path || []
+                    const lastEnd = existing.length > 0 ? existing[existing.length - 1].age_end : 41
+                    const nextStage: AlmGlidePathStage = {
+                      stage: `단계 ${existing.length + 1}`,
+                      age_start: lastEnd + 1,
+                      age_end: lastEnd + 10,
+                      equity_ref_pct: 60,
+                      bond_ref_pct: 40,
+                      annual_step_pct: 0,
+                      note: '',
+                    }
+                    updateConfigField('glide_path', [...existing, nextStage])
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                >
+                  <PlusCircle className="w-3.5 h-3.5 text-emerald-400" /> 단계 추가
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                    <th className="py-2 px-2">단계명</th>
+                    <th className="py-2 px-2 text-right">시작(세)</th>
+                    <th className="py-2 px-2 text-right">종료(세)</th>
+                    <th className="py-2 px-2 text-right">주식 Ref(%)</th>
+                    <th className="py-2 px-2 text-right">채권 Ref(%)</th>
+                    <th className="py-2 px-2 text-right">연간 체감(%p/년)</th>
+                    <th className="py-2 px-2">비고</th>
+                    <th className="py-2 px-2 text-center">삭제</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {(activeConfig.glide_path || []).map((st, idx) => {
+                    const updateStage = (patch: Partial<AlmGlidePathStage>) => {
+                      const next = (activeConfig.glide_path || []).map((row, rIdx) => {
+                        if (rIdx !== idx) return row
+                        const merged = { ...row, ...patch }
+                        merged.bond_ref_pct = Number(
+                          Math.max(0, 100 - (Number(merged.equity_ref_pct) || 0)).toFixed(2)
+                        )
+                        return merged
+                      })
+                      updateConfigField('glide_path', next)
+                    }
+                    return (
+                      <tr key={idx}>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={st.stage}
+                            onChange={(e) => updateStage({ stage: e.target.value })}
+                            className="w-40 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-100"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          <input
+                            type="number"
+                            value={st.age_start}
+                            onChange={(e) =>
+                              updateStage({ age_start: parseInt(e.target.value, 10) || 0 })
+                            }
+                            className="w-16 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-slate-100"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          <input
+                            type="number"
+                            value={st.age_end}
+                            onChange={(e) =>
+                              updateStage({ age_end: parseInt(e.target.value, 10) || 0 })
+                            }
+                            className="w-16 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-slate-100"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          <input
+                            type="number"
+                            step={0.5}
+                            min={0}
+                            max={100}
+                            value={st.equity_ref_pct}
+                            onChange={(e) =>
+                              updateStage({
+                                equity_ref_pct: Math.max(
+                                  0,
+                                  Math.min(100, parseFloat(e.target.value) || 0)
+                                ),
+                              })
+                            }
+                            className="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-sky-300"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono text-slate-400">
+                          {Number((100 - (Number(st.equity_ref_pct) || 0)).toFixed(1))}%
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          <input
+                            type="number"
+                            step={0.5}
+                            value={st.annual_step_pct}
+                            onChange={(e) =>
+                              updateStage({ annual_step_pct: parseFloat(e.target.value) || 0 })
+                            }
+                            className="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-amber-300"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={st.note || ''}
+                            onChange={(e) => updateStage({ note: e.target.value })}
+                            className="w-56 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-300"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = (activeConfig.glide_path || []).filter(
+                                (_, rIdx) => rIdx !== idx
+                              )
+                              updateConfigField('glide_path', next)
+                            }}
+                            className="p-1 rounded hover:bg-slate-700 text-rose-400"
+                            title="단계 삭제"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
 

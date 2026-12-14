@@ -459,9 +459,15 @@ export interface LiabilityWithSummary extends LiabilityRow {
   status: 'active' | 'repaid'
 }
 
+export type PolicyPeriodType = 'annual' | 'quarterly' | 'half_year' | 'custom' | 'glide_path'
+
 export interface AllocationPolicyRow {
   id?: number
   effective_date: string
+  start_date: string
+  end_date: string
+  period_type: PolicyPeriodType
+  period_label: string
   policy_type: 'REF' | 'SAA' | 'TAA'
   weights_9: Weights9
   corridor_rule: CorridorRule
@@ -473,6 +479,156 @@ export interface AllocationPolicyRow {
   parameter_set_id?: number | null
   created_at?: string
   updated_at?: string
+}
+
+/**
+ * Single SSOT for age-based glide-path equity reference (%).
+ * Transition brackets with negative/positive annual_step_pct interpolate smoothly
+ * from the previous stage's end equity weight toward the current stage's equity_ref_pct floor/ceiling.
+ */
+export function resolveGlidePathEquityPct(
+  age: number,
+  almConfig: AlmConfigRow | null | undefined
+): number | null {
+  if (!almConfig || !Array.isArray(almConfig.glide_path) || almConfig.glide_path.length === 0) {
+    return null
+  }
+  const stages = [...almConfig.glide_path].sort((a, b) => a.age_start - b.age_start)
+  if (!Number.isFinite(age)) return null
+  if (age < stages[0].age_start) {
+    return Number(Number(stages[0].equity_ref_pct).toFixed(2))
+  }
+
+  let prevEndEquity = Number(stages[0].equity_ref_pct)
+  for (const st of stages) {
+    const targetEq = Number(st.equity_ref_pct)
+    const step = Number(st.annual_step_pct || 0)
+    if (age >= st.age_start && age <= st.age_end) {
+      if (step < 0) {
+        const yearsIn = age - st.age_start + 1
+        return Math.max(targetEq, Number((prevEndEquity + yearsIn * step).toFixed(2)))
+      }
+      if (step > 0) {
+        const yearsIn = age - st.age_start + 1
+        return Math.min(targetEq, Number((prevEndEquity + yearsIn * step).toFixed(2)))
+      }
+      return Number(targetEq.toFixed(2))
+    }
+    prevEndEquity = targetEq
+  }
+
+  return Number(Number(stages[stages.length - 1].equity_ref_pct).toFixed(2))
+}
+
+function lastDayOfMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate()
+}
+
+function parseYmdParts(ymd: string): [number, number, number] | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((ymd || '').slice(0, 10))
+  if (!m) return null
+  return [Number(m[1]), Number(m[2]), Number(m[3])]
+}
+
+function exactQuarterIndex(
+  sy: number,
+  sm: number,
+  sd: number,
+  ey: number,
+  em: number,
+  ed: number
+): { startQ: [number, number]; endQ: [number, number] } | null {
+  const isStartQ = sd === 1 && (sm === 1 || sm === 4 || sm === 7 || sm === 10)
+  const isEndQ =
+    ed === lastDayOfMonth(ey, em) && (em === 3 || em === 6 || em === 9 || em === 12)
+  if (!isStartQ || !isEndQ) return null
+  return {
+    startQ: [sy, Math.floor((sm - 1) / 3) + 1],
+    endQ: [ey, Math.floor((em - 1) / 3) + 1],
+  }
+}
+
+export function inferPeriodType(startDate: string, endDate: string): PolicyPeriodType {
+  const s = parseYmdParts(startDate)
+  const e = parseYmdParts(endDate)
+  if (!s || !e) return 'custom'
+  const [sy, sm, sd] = s
+  const [ey, em, ed] = e
+
+  if (sm === 1 && sd === 1 && em === 12 && ed === 31) return 'annual'
+  if (sy === ey && sm === 1 && sd === 1 && em === 6 && ed === 30) return 'half_year'
+  if (sy === ey && sm === 7 && sd === 1 && em === 12 && ed === 31) return 'half_year'
+
+  const q = exactQuarterIndex(sy, sm, sd, ey, em, ed)
+  if (q && q.startQ[0] === q.endQ[0] && q.startQ[1] === q.endQ[1]) {
+    return 'quarterly'
+  }
+  return 'custom'
+}
+
+export function formatPolicyPeriodLabel(startDate: string, endDate: string): string {
+  const s = parseYmdParts(startDate)
+  const e = parseYmdParts(endDate)
+  if (!s || !e) return `${startDate}~${endDate}`
+  const [sy, sm, sd] = s
+  const [ey, em, ed] = e
+
+  // Full calendar year(s)
+  if (sm === 1 && sd === 1 && em === 12 && ed === 31) {
+    return sy === ey ? `${sy}` : `${sy}~${ey}`
+  }
+  // Exact half-year within same year
+  if (sy === ey && sm === 1 && sd === 1 && em === 6 && ed === 30) {
+    return `${sy}H1`
+  }
+  if (sy === ey && sm === 7 && sd === 1 && em === 12 && ed === 31) {
+    return `${sy}H2`
+  }
+  // Exact quarter(s)
+  const q = exactQuarterIndex(sy, sm, sd, ey, em, ed)
+  if (q) {
+    const sLabel = `${q.startQ[0]}Q${q.startQ[1]}`
+    const eLabel = `${q.endQ[0]}Q${q.endQ[1]}`
+    return sLabel === eLabel ? sLabel : `${sLabel}~${eLabel}`
+  }
+  // Exact full month(s)
+  if (sd === 1 && ed === lastDayOfMonth(ey, em)) {
+    const sYm = `${sy}.${String(sm).padStart(2, '0')}`
+    const eYm = `${ey}.${String(em).padStart(2, '0')}`
+    return sYm === eYm ? sYm : `${sYm}~${eYm}`
+  }
+  // Arbitrary dates
+  const sStr = `${sy}.${String(sm).padStart(2, '0')}.${String(sd).padStart(2, '0')}`
+  const eStr =
+    sy === ey
+      ? `${String(em).padStart(2, '0')}.${String(ed).padStart(2, '0')}`
+      : `${ey}.${String(em).padStart(2, '0')}.${String(ed).padStart(2, '0')}`
+  return startDate.slice(0, 10) === endDate.slice(0, 10) ? sStr : `${sStr}~${eStr}`
+}
+
+export function buildPeriodPreset(
+  kind: 'annual' | 'half_year' | 'quarterly',
+  year: number,
+  sub = 1
+): { startDate: string; endDate: string; periodType: PolicyPeriodType; periodLabel: string } {
+  if (kind === 'annual') {
+    const startDate = `${year}-01-01`
+    const endDate = `${year}-12-31`
+    return { startDate, endDate, periodType: 'annual', periodLabel: `${year}` }
+  }
+  if (kind === 'half_year') {
+    const isH1 = sub === 1
+    const startDate = isH1 ? `${year}-01-01` : `${year}-07-01`
+    const endDate = isH1 ? `${year}-06-30` : `${year}-12-31`
+    return { startDate, endDate, periodType: 'half_year', periodLabel: `${year}H${isH1 ? 1 : 2}` }
+  }
+  const q = Math.min(4, Math.max(1, sub))
+  const startMonth = (q - 1) * 3 + 1
+  const endMonth = q * 3
+  const endDay = lastDayOfMonth(year, endMonth)
+  const startDate = `${year}-${String(startMonth).padStart(2, '0')}-01`
+  const endDate = `${year}-${String(endMonth).padStart(2, '0')}-${String(endDay).padStart(2, '0')}`
+  return { startDate, endDate, periodType: 'quarterly', periodLabel: `${year}Q${q}` }
 }
 
 export type StrategyRole = 'core' | 'satellite' | 'cash'

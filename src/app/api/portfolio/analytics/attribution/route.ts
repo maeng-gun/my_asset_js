@@ -9,16 +9,27 @@ import {
   Weights9,
   classifyLeafToMajor9,
   createZeroWeights9,
-  normalizeWeights9,
 } from '@/lib/engine/alm-tpa-types'
-import { computeFiveStageAttribution } from '@/lib/engine/attribution-engine'
+import {
+  DailyPolicyTimeline,
+  computeFiveStageAttribution,
+  simulateWarmUpDriftedWeights,
+} from '@/lib/engine/attribution-engine'
 import { DatePricePoint, fetchKrwPriceSeries, stitchKrwSeries } from '@/lib/engine/fx-benchmark'
-import { getActiveParameterBundle } from '@/lib/actions/db'
+import {
+  getActiveParameterBundle,
+  getAlmConfig,
+  getParameterSets,
+} from '@/lib/actions/db'
 import {
   TotalProfitYearRow,
   buildStitchedTotalPortfolioSeries,
   computePeriodMwrSummary,
 } from '@/lib/engine/portfolio-return-stitcher'
+import {
+  getTierResetDateForQuery,
+  resolvePolicyForDate,
+} from '@/lib/engine/policy-resolver'
 
 interface ReturnRow {
   기준일: string
@@ -27,6 +38,43 @@ interface ReturnRow {
   세부자산군2: string
   총손익: number
   평가금액: number
+}
+
+function buildAlignedDailyReturns(
+  dates: string[],
+  etfKeys: Major9Key[],
+  bmPriceMaps: Map<Major9Key, DatePricePoint[]>,
+  cashDailyRet: number
+): Record<Major9Key, number[]> {
+  const bmDailyReturns = {} as Record<Major9Key, number[]>
+  for (const k of etfKeys) {
+    let series = bmPriceMaps.get(k) ?? []
+    if (series.length < 2 && k === '시장형채권') {
+      series = bmPriceMaps.get('만기보유채권') ?? []
+    }
+
+    const alignedPx: number[] = []
+    let ptr = 0
+    let lastPx = series[0]?.px ?? 0
+
+    for (const d of dates) {
+      while (ptr < series.length && series[ptr].date <= d) {
+        lastPx = series[ptr].px
+        ptr++
+      }
+      alignedPx.push(lastPx)
+    }
+
+    const rets: number[] = [0]
+    for (let i = 1; i < alignedPx.length; i++) {
+      const p0 = alignedPx[i - 1]
+      const p1 = alignedPx[i]
+      rets.push(p0 > 0 && p1 > 0 ? (p1 - p0) / p0 : 0)
+    }
+    bmDailyReturns[k] = rets
+  }
+  bmDailyReturns.현금성자산 = dates.map((_, idx) => (idx === 0 ? 0 : cashDailyRet))
+  return bmDailyReturns
 }
 
 export async function GET(req: NextRequest) {
@@ -39,42 +87,45 @@ export async function GET(req: NextRequest) {
     const startDate = searchParams.get('startDate') || defaultStart
     const endDate = searchParams.get('endDate') || todayStr
 
-    // 1. Fetch active parameter bundle, current policies, total_profit & return rows
     const fetchMinDate = startDate > '2025-12-31' ? '2025-12-31' : startDate
-    const [activeBundle, { data: policyRows }, { data: summaryRows }, returnRows] = await Promise.all([
-      getActiveParameterBundle(),
-      supabase
-        .from(TABLES.allocation_policies)
-        .select('*')
-        .eq('is_current', true),
-      supabase
-        .from(TABLES.latest_portfolio_summary)
-        .select('total_profit')
-        .limit(1),
-      (async () => {
-        const all: ReturnRow[] = []
-        const limit = 1000
-        let start = 0
-        while (true) {
-          const { data, error } = (await supabase
-            .from(TABLES.return)
-            .select('기준일, 자산군, 세부자산군, 세부자산군2, 총손익, 평가금액')
-            .gte('기준일', fetchMinDate)
-            .lte('기준일', endDate)
-            .order('기준일', { ascending: true })
-            .range(start, start + limit - 1)) as unknown as {
-            data: ReturnRow[] | null
-            error: Error | null
+    const [activeBundle, almConfig, parameterSets, { data: policyRows }, { data: summaryRows }, returnRows] =
+      await Promise.all([
+        getActiveParameterBundle(),
+        getAlmConfig(),
+        getParameterSets(),
+        supabase
+          .from(TABLES.allocation_policies)
+          .select('*')
+          .order('start_date', { ascending: true }),
+        supabase
+          .from(TABLES.latest_portfolio_summary)
+          .select('total_profit')
+          .limit(1),
+        (async () => {
+          const all: ReturnRow[] = []
+          const limit = 1000
+          let start = 0
+          while (true) {
+            const { data, error } = (await supabase
+              .from(TABLES.return)
+              .select('기준일, 자산군, 세부자산군, 세부자산군2, 총손익, 평가금액')
+              .gte('기준일', fetchMinDate)
+              .lte('기준일', endDate)
+              .order('기준일', { ascending: true })
+              .range(start, start + limit - 1)) as unknown as {
+              data: ReturnRow[] | null
+              error: Error | null
+            }
+            if (error) throw error
+            if (!data || data.length === 0) break
+            all.push(...data)
+            if (data.length < limit) break
+            start += limit
           }
-          if (error) throw error
-          if (!data || data.length === 0) break
-          all.push(...data)
-          if (data.length < limit) break
-          start += limit
-        }
-        return all
-      })(),
-    ])
+          return all
+        })(),
+      ])
+
     const totalProfitRows: TotalProfitYearRow[] = Array.isArray(summaryRows?.[0]?.total_profit)
       ? (summaryRows[0].total_profit as TotalProfitYearRow[])
       : []
@@ -85,7 +136,7 @@ export async function GET(req: NextRequest) {
           success: false,
           error: 'NO_ACTIVE_PARAMETER_SET',
           message:
-            '활성화된 모델 파라미터 세트가 없습니다. [배분전략 > 0. 모델 파라미터 관리]에서 세트를 승인해 주세요.',
+            '활성화된 모델 파라미터 세트가 없습니다. [배분전략 > 0. 파라미터]에서 세트를 승인해 주세요.',
         },
         { status: 422 }
       )
@@ -96,15 +147,12 @@ export async function GET(req: NextRequest) {
     ) as Record<Major9Key, string>
 
     const policies = (policyRows || []) as AllocationPolicyRow[]
-    const refWeights = policies.find((p) => p.policy_type === 'REF')?.weights_9
-      ? normalizeWeights9(policies.find((p) => p.policy_type === 'REF')!.weights_9)
-      : activeBundle.refWeights
-    const saaWeights = policies.find((p) => p.policy_type === 'SAA')?.weights_9
-      ? normalizeWeights9(policies.find((p) => p.policy_type === 'SAA')!.weights_9)
-      : refWeights
-    const taaWeights = policies.find((p) => p.policy_type === 'TAA')?.weights_9
-      ? normalizeWeights9(policies.find((p) => p.policy_type === 'TAA')!.weights_9)
-      : saaWeights
+    const resolveCtx = {
+      policies,
+      almConfig,
+      refPolicy: activeBundle.refPolicy,
+      parameterSets,
+    }
 
     const normalized = returnRows.map((r) => ({
       ...r,
@@ -123,14 +171,17 @@ export async function GET(req: NextRequest) {
     const uniqueDates = stitched.series.map((p) => p.date)
 
     if (uniqueDates.length < 2) {
+      const refPt = resolvePolicyForDate(startDate, 'REF', resolveCtx, 'attribution')
+      const saaPt = resolvePolicyForDate(startDate, 'SAA', resolveCtx, 'attribution')
+      const taaPt = resolvePolicyForDate(startDate, 'TAA', resolveCtx, 'attribution')
       const empty = computeFiveStageAttribution({
         dates: uniqueDates,
         bmDailyReturns: {} as Record<Major9Key, number[]>,
         myPfDailyReturns: [],
         actualDailyWeights: [],
-        refWeights,
-        saaWeights,
-        taaWeights,
+        refWeights: refPt.weights9,
+        saaWeights: saaPt.weights9,
+        taaWeights: taaPt.weights9,
       })
       return NextResponse.json({
         success: true,
@@ -141,9 +192,22 @@ export async function GET(req: NextRequest) {
         interpolatedUntil: stitched.interpolatedUntil,
         actualStartDate: stitched.actualStartDate,
         ...empty,
-        policiesUsed: { refWeights, saaWeights, taaWeights },
+        policiesUsed: {
+          refWeights: refPt.weights9,
+          saaWeights: saaPt.weights9,
+          taaWeights: taaPt.weights9,
+        },
+        appliedPoliciesSummary: { ref: [refPt.periodLabel], saa: [saaPt.periodLabel], taa: [taaPt.periodLabel] },
+        hasFallbackRange: false,
         bmTickers,
       })
+    }
+
+    // Build dynamic daily policy timeline for every trading date
+    const dailyPolicyTimeline: DailyPolicyTimeline = {
+      ref: uniqueDates.map((d) => resolvePolicyForDate(d, 'REF', resolveCtx, 'attribution')),
+      saa: uniqueDates.map((d) => resolvePolicyForDate(d, 'SAA', resolveCtx, 'attribution')),
+      taa: uniqueDates.map((d) => resolvePolicyForDate(d, 'TAA', resolveCtx, 'attribution')),
     }
 
     const leafAmountsByDate = new Map<string, Weights9>()
@@ -160,9 +224,9 @@ export async function GET(req: NextRequest) {
     }
 
     const myPfDailyReturns = stitched.series.map((p) => p.dailyReturn)
-    const actualDailyWeights: Weights9[] = stitched.series.map((p) => {
+    const actualDailyWeights: Weights9[] = stitched.series.map((p, idx) => {
       if (p.isInterpolated) {
-        return { ...taaWeights }
+        return { ...dailyPolicyTimeline.taa[idx].weights9 }
       }
       const rawLeaf = leafAmountsByDate.get(p.date)
       const leafSum = rawLeaf
@@ -175,7 +239,7 @@ export async function GET(req: NextRequest) {
         }
         return wPct
       }
-      return { ...saaWeights }
+      return { ...dailyPolicyTimeline.saa[idx].weights9 }
     })
 
     const totalSummary = computePeriodMwrSummary({
@@ -187,8 +251,14 @@ export async function GET(req: NextRequest) {
       actualStartDate: stitched.actualStartDate,
     })
 
-    // 3. Fetch KRW-converted benchmark prices for 8 ETFs over [startDate - 10d, endDate]
-    const fetchStart = format(subDays(new Date(uniqueDates[0]), 10), 'yyyy-MM-dd')
+    // 3. Determine earliest warm-up reset date for mid-period Buy-and-Hold accuracy
+    const firstDate = uniqueDates[0]
+    const refResetDate = getTierResetDateForQuery(firstDate, dailyPolicyTimeline.ref[0], 'REF')
+    const saaResetDate = getTierResetDateForQuery(firstDate, dailyPolicyTimeline.saa[0], 'SAA')
+    const taaResetDate = getTierResetDateForQuery(firstDate, dailyPolicyTimeline.taa[0], 'TAA')
+    const earliestReset = [firstDate, refResetDate, saaResetDate, taaResetDate].sort()[0]
+
+    const fetchStart = format(subDays(new Date(earliestReset), 10), 'yyyy-MM-dd')
     const etfKeys = MAJOR_9_KEYS.filter((k) => k !== '현금성자산')
     const fxCache = new Map<string, DatePricePoint[]>()
     const bmPriceMaps = new Map<Major9Key, DatePricePoint[]>()
@@ -212,57 +282,100 @@ export async function GET(req: NextRequest) {
       })
     )
 
-    const bmDailyReturns = {} as Record<Major9Key, number[]>
-    for (const k of etfKeys) {
-      let series = bmPriceMaps.get(k) ?? []
-      if (series.length < 2 && k === '시장형채권') {
-        series = bmPriceMaps.get('만기보유채권') ?? []
-      }
-
-      const alignedPx: number[] = []
-      let ptr = 0
-      let lastPx = series[0]?.px ?? 0
-
-      for (const d of uniqueDates) {
-        while (ptr < series.length && series[ptr].date <= d) {
-          lastPx = series[ptr].px
-          ptr++
-        }
-        alignedPx.push(lastPx)
-      }
-
-      const rets: number[] = [0]
-      for (let i = 1; i < alignedPx.length; i++) {
-        const p0 = alignedPx[i - 1]
-        const p1 = alignedPx[i]
-        rets.push(p0 > 0 && p1 > 0 ? (p1 - p0) / p0 : 0)
-      }
-      bmDailyReturns[k] = rets
-    }
     const cashDailyRet = activeBundle.rates.riskFreeRatePct / 100 / 252
-    bmDailyReturns.현금성자산 = uniqueDates.map((_, idx) => (idx === 0 ? 0 : cashDailyRet))
+    const bmDailyReturns = buildAlignedDailyReturns(uniqueDates, etfKeys, bmPriceMaps, cashDailyRet)
+
+    // Warm-up drift when query startDate falls strictly inside an active policy period
+    let warmUpDrift:
+      | {
+          refInitialWeights: Weights9
+          saaInitialWeights: Weights9
+          taaInitialWeights: Weights9
+        }
+      | undefined
+
+    if (earliestReset < firstDate) {
+      const backboneDates = Array.from(
+        new Set(
+          (bmPriceMaps.get('국내주식') ?? bmPriceMaps.get('선진국주식') ?? [])
+            .map((p) => p.date)
+            .filter((d) => d >= earliestReset && d <= firstDate)
+        )
+      ).sort()
+      if (!backboneDates.includes(firstDate)) {
+        backboneDates.push(firstDate)
+        backboneDates.sort()
+      }
+      if (backboneDates.length >= 2) {
+        const warmBmRets = buildAlignedDailyReturns(backboneDates, etfKeys, bmPriceMaps, cashDailyRet)
+        warmUpDrift = {
+          refInitialWeights: simulateWarmUpDriftedWeights(
+            dailyPolicyTimeline.ref[0].weights9,
+            backboneDates,
+            warmBmRets,
+            refResetDate,
+            firstDate
+          ),
+          saaInitialWeights: simulateWarmUpDriftedWeights(
+            dailyPolicyTimeline.saa[0].weights9,
+            backboneDates,
+            warmBmRets,
+            saaResetDate,
+            firstDate
+          ),
+          taaInitialWeights: simulateWarmUpDriftedWeights(
+            dailyPolicyTimeline.taa[0].weights9,
+            backboneDates,
+            warmBmRets,
+            taaResetDate,
+            firstDate
+          ),
+        }
+      }
+    }
 
     const result = computeFiveStageAttribution({
       dates: uniqueDates,
       bmDailyReturns,
       myPfDailyReturns,
       actualDailyWeights,
-      refWeights,
-      saaWeights,
-      taaWeights,
+      refWeights: dailyPolicyTimeline.ref[0].weights9,
+      saaWeights: dailyPolicyTimeline.saa[0].weights9,
+      taaWeights: dailyPolicyTimeline.taa[0].weights9,
+      dailyPolicyTimeline,
+      warmUpDrift,
+      rebalanceMode: 'period_buy_and_hold',
     })
 
+    const uniqLabels = (pts: typeof dailyPolicyTimeline.ref) =>
+      Array.from(new Set(pts.map((p) => (p.modelLabel ? `${p.periodLabel} (${p.modelLabel})` : p.periodLabel))))
+
+    const hasFallbackRange = [...dailyPolicyTimeline.saa, ...dailyPolicyTimeline.taa].some(
+      (p) => p.source === 'backfill' || p.source === 'saa_neutral' || p.source === 'carry_forward'
+    )
+
+    const lastIdx = uniqueDates.length - 1
     return NextResponse.json({
       success: true,
       startDate: uniqueDates[0],
-      endDate: uniqueDates[uniqueDates.length - 1],
+      endDate: uniqueDates[lastIdx],
       tradingDays: uniqueDates.length,
       hasInterpolatedRange: stitched.hasInterpolatedRange,
       interpolatedUntil: stitched.interpolatedUntil,
       actualStartDate: stitched.actualStartDate,
       totalSummary,
       ...result,
-      policiesUsed: { refWeights, saaWeights, taaWeights },
+      policiesUsed: {
+        refWeights: dailyPolicyTimeline.ref[lastIdx].weights9,
+        saaWeights: dailyPolicyTimeline.saa[lastIdx].weights9,
+        taaWeights: dailyPolicyTimeline.taa[lastIdx].weights9,
+      },
+      appliedPoliciesSummary: {
+        ref: uniqLabels(dailyPolicyTimeline.ref),
+        saa: uniqLabels(dailyPolicyTimeline.saa),
+        taa: uniqLabels(dailyPolicyTimeline.taa),
+      },
+      hasFallbackRange,
       bmTickers,
     })
   } catch (err: unknown) {

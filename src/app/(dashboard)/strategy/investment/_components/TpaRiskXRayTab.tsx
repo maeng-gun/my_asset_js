@@ -7,19 +7,21 @@ import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import {
   getActiveParameterBundle,
   getAllocationPolicies,
+  getAlmConfig,
   getAssetFactorWeights,
   getAssetStrategyTags,
   getLatestPortfolioSummary,
   getRiskFactors,
 } from '@/lib/actions/db'
 import {
+  AlmConfigRow,
   HoldingLike,
   MAJOR_9_ASSETS,
   MAJOR_9_KEYS,
-  normalizeWeights9,
 } from '@/lib/engine/alm-tpa-types'
 import { computeCoreSatelliteXRay } from '@/lib/engine/attribution-engine'
 import { AllocationParameterBundle } from '@/lib/engine/parameter-types'
+import { resolveOperationalPoliciesAsOf } from '@/lib/engine/policy-resolver'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
 import { formatKRW, formatPercent } from '@/lib/utils'
 import { AlertTriangle, Layers, ShieldAlert, ShieldCheck, Sliders } from 'lucide-react'
@@ -38,6 +40,11 @@ export function TpaRiskXRayTab() {
   const { data: policies = [] } = useQuery({
     queryKey: ['allocation-policies'],
     queryFn: async () => await getAllocationPolicies(),
+  })
+
+  const { data: almConfig = null } = useQuery({
+    queryKey: ['alm-config'],
+    queryFn: async () => (await getAlmConfig()) as AlmConfigRow | null,
   })
 
   const { data: strategyTags = [] } = useQuery({
@@ -63,9 +70,12 @@ export function TpaRiskXRayTab() {
   const xray = useMemo(() => {
     if (!activeBundle) return null
     const holdings = ((summary?.t_comm2 || []) as unknown) as HoldingLike[]
-    const curRef = policies.find((p) => p.policy_type === 'REF' && p.is_current)
-    const curSaa = policies.find((p) => p.policy_type === 'SAA' && p.is_current)
-    const curTaa = policies.find((p) => p.policy_type === 'TAA' && p.is_current)
+    const todayStr = new Date().toISOString().slice(0, 10)
+    const resolved = resolveOperationalPoliciesAsOf(todayStr, {
+      policies,
+      almConfig,
+      refPolicy: activeBundle.refPolicy,
+    })
 
     return computeCoreSatelliteXRay({
       holdings,
@@ -73,11 +83,11 @@ export function TpaRiskXRayTab() {
       riskFactors,
       assetFactorWeights,
       params: activeBundle,
-      refWeights: curRef?.weights_9 ? normalizeWeights9(curRef.weights_9) : activeBundle.refWeights,
-      saaWeights: curSaa?.weights_9 ? normalizeWeights9(curSaa.weights_9) : undefined,
-      taaWeights: curTaa?.weights_9 ? normalizeWeights9(curTaa.weights_9) : undefined,
+      refWeights: resolved.ref.weights9,
+      saaWeights: resolved.saa.weights9,
+      taaWeights: resolved.taa.weights9,
     })
-  }, [summary, policies, strategyTags, riskFactors, assetFactorWeights, activeBundle])
+  }, [summary, policies, almConfig, strategyTags, riskFactors, assetFactorWeights, activeBundle])
 
   const filteredHoldings = useMemo(() => {
     if (!xray) return []

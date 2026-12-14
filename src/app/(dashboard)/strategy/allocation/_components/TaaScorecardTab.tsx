@@ -4,7 +4,7 @@ import { useMemo } from 'react'
 import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import {
-  AlmCashflowScheduleRow,
+  AllocationPolicyRow,
   CorridorRule,
   LtcmaModelInputs,
   MAJOR_9_ASSETS,
@@ -12,36 +12,41 @@ import {
   Major9Key,
   TaaScorecard4Axis,
   Weights9,
+  buildPeriodPreset,
   computeEquityEqBeta,
+  formatPolicyPeriodLabel,
   sumWeights9,
 } from '@/lib/engine/alm-tpa-types'
-import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
+import {
+  AllocationParameterBundle,
+  ParameterSetRow,
+  formatModelCode,
+} from '@/lib/engine/parameter-types'
 import {
   computeTaaFromScorecard,
   evaluateCorridors,
   evaluateTpaRiskMetrics,
 } from '@/lib/engine/saa-taa-optimizer'
-import { formatKRW, formatPercent } from '@/lib/utils'
+import { formatPercent } from '@/lib/utils'
 import { toast } from 'sonner'
 import {
   Calculator,
-  CalendarPlus,
-  Coins,
+  Calendar,
   Copy,
+  Plus,
   RotateCcw,
   Save,
-  TrendingUp,
-  Wallet,
+  Trash2,
 } from 'lucide-react'
+import type { PeriodFormState } from './SaaDesignerTab'
 
 interface TaaScorecardTabProps {
   currentTotalEval: number
-  expectedInflow: number
-  setExpectedInflow: (next: number | ((prev: number) => number)) => void
   currentAmounts: Record<Major9Key, number>
   currentWeights: Weights9
   refWeights: Weights9
   saaWeights: Weights9
+  matchedSaaLabel: string
   taaWeights: Weights9
   setTaaWeights: (next: Weights9 | ((prev: Weights9) => Weights9)) => void
   scorecard: TaaScorecard4Axis
@@ -49,9 +54,15 @@ interface TaaScorecardTabProps {
   corridorRule: CorridorRule
   ltcmaInputs: LtcmaModelInputs
   minNonPensionDebtFloorPct: number
-  cashflowSchedules: AlmCashflowScheduleRow[]
+  allocationPolicies: AllocationPolicyRow[]
+  parameterSets: ParameterSetRow[]
+  taaForm: PeriodFormState
+  setTaaForm: (next: PeriodFormState | ((prev: PeriodFormState) => PeriodFormState)) => void
+  onSelectPolicyForEdit: (pol: AllocationPolicyRow) => void
+  onNewTaaQuarter: (year?: number, quarter?: number) => void
+  onSaveTaaPolicy: () => Promise<void>
+  onDeletePolicy: (id: number) => Promise<void>
   unitMode: 'won' | 'man'
-  onSavePolicies: () => Promise<void>
   onResetFromDb: () => void
   isSaving: boolean
   activeParams: AllocationParameterBundle
@@ -70,12 +81,11 @@ const AXIS_DEFS: Array<{
 
 export function TaaScorecardTab({
   currentTotalEval,
-  expectedInflow,
-  setExpectedInflow,
   currentAmounts,
   currentWeights,
   refWeights,
   saaWeights,
+  matchedSaaLabel,
   taaWeights,
   setTaaWeights,
   scorecard,
@@ -83,14 +93,31 @@ export function TaaScorecardTab({
   corridorRule,
   ltcmaInputs,
   minNonPensionDebtFloorPct,
-  cashflowSchedules,
+  allocationPolicies,
+  parameterSets,
+  taaForm,
+  setTaaForm,
+  onSelectPolicyForEdit,
+  onNewTaaQuarter,
+  onSaveTaaPolicy,
+  onDeletePolicy,
   unitMode,
-  onSavePolicies,
   onResetFromDb,
   isSaving,
   activeParams,
 }: TaaScorecardTabProps) {
-  const targetTotalEval = currentTotalEval + expectedInflow
+  const taaPolicies = useMemo(
+    () =>
+      allocationPolicies
+        .filter((p) => p.policy_type === 'TAA')
+        .sort((a, b) => (b.start_date || '').localeCompare(a.start_date || '')),
+    [allocationPolicies]
+  )
+  const taaModelSets = useMemo(
+    () => parameterSets.filter((s) => (s.domain || 'COMMON') === 'TAA'),
+    [parameterSets]
+  )
+  const nextYear = new Date().getFullYear() + 1
 
   const fmtMoney = (val: number, withUnit = false) => {
     if (unitMode === 'man') {
@@ -123,21 +150,6 @@ export function TaaScorecardTab({
     () => evaluateCorridors(currentWeights, taaWeights, corridorRule),
     [currentWeights, taaWeights, corridorRule]
   )
-
-  const handleLoadScheduledMonthlyInflow = () => {
-    const monthlyPositive = cashflowSchedules
-      .filter((s) => s.is_active && s.cadence === 'monthly' && s.amount_krw > 0)
-      .reduce((acc, s) => acc + Number(s.amount_krw), 0)
-    if (monthlyPositive <= 0) {
-      setExpectedInflow(0)
-      toast.info('등록된 정기 월간 현금 유입 스케줄이 없습니다.')
-      return
-    }
-    setExpectedInflow(monthlyPositive)
-    toast.success(
-      `정기 월간 유입 합계(+${Math.round(monthlyPositive / 10_000).toLocaleString()}만 원)를 반영했습니다.`
-    )
-  }
 
   const handleComputeFromScorecard = (useManual = false) => {
     const sc: TaaScorecard4Axis = useManual
@@ -239,10 +251,10 @@ export function TaaScorecardTab({
   const tradeChartOption = useMemo(() => {
     const categories = MAJOR_9_ASSETS.map((m) => m.shortLabel)
     const saaTrades = MAJOR_9_KEYS.map((k) =>
-      Math.round((targetTotalEval * ((saaWeights[k] || 0) / 100) - (currentAmounts[k] || 0)) / 10_000)
+      Math.round((currentTotalEval * ((saaWeights[k] || 0) / 100) - (currentAmounts[k] || 0)) / 10_000)
     )
     const taaTrades = MAJOR_9_KEYS.map((k) =>
-      Math.round((targetTotalEval * ((taaWeights[k] || 0) / 100) - (currentAmounts[k] || 0)) / 10_000)
+      Math.round((currentTotalEval * ((taaWeights[k] || 0) / 100) - (currentAmounts[k] || 0)) / 10_000)
     )
 
     return {
@@ -284,113 +296,184 @@ export function TaaScorecardTab({
         },
       ],
     }
-  }, [targetTotalEval, currentAmounts, saaWeights, taaWeights])
+  }, [currentTotalEval, currentAmounts, saaWeights, taaWeights])
+
+  const refEqPct = activeParams.refPolicy.equityTotalPct
+  const taaBetaTolPct = activeParams.guardrails.taaBetaTolPct
+  const betaLow = Number((refEqPct - taaBetaTolPct).toFixed(1))
+  const betaHigh = Number((refEqPct + taaBetaTolPct).toFixed(1))
 
   return (
     <div className="space-y-6">
-      {/* 총자산 목표금액 & 자금 유출입 컨트롤 바 */}
-      <Card className="border-emerald-500/20 bg-gradient-to-r from-slate-900 via-slate-900 to-slate-900/90 shadow-lg">
-        <CardBody className="p-4 sm:p-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-center">
-            <div className="space-y-1 border-b md:border-b-0 md:border-r border-slate-800 pb-4 md:pb-0 pr-0 md:pr-4">
-              <div className="flex items-center gap-1.5 text-xs text-slate-400 font-medium">
-                <Wallet className="w-4 h-4 text-emerald-400" />
-                현재 포트폴리오 총평가금액
-              </div>
-              <div className="text-2xl font-bold font-mono text-slate-100">
-                {formatKRW(currentTotalEval)} 원
-              </div>
-              <div className="text-xs text-slate-500">
-                약 {Math.round(currentTotalEval / 10_000).toLocaleString()} 만원 (100.0%)
-              </div>
-            </div>
-
-            <div className="space-y-2 border-b md:border-b-0 md:border-r border-slate-800 pb-4 md:pb-0 pr-0 md:pr-4">
-              <div className="flex items-center justify-between text-xs font-medium">
-                <span className="text-slate-300 flex items-center gap-1">
-                  <Coins className="w-4 h-4 text-sky-400" />
-                  예상 자금 유출입 (+입금 / -출금)
-                </span>
-                <span
-                  className={`font-mono font-bold ${
-                    expectedInflow > 0
-                      ? 'text-emerald-400'
-                      : expectedInflow < 0
-                      ? 'text-rose-400'
-                      : 'text-slate-400'
-                  }`}
-                >
-                  {fmtDelta(expectedInflow, true)}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  step={1_000_000}
-                  value={expectedInflow}
-                  onChange={(e) => setExpectedInflow(Number(e.target.value) || 0)}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-sm font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
-                />
-                <button
-                  onClick={handleLoadScheduledMonthlyInflow}
-                  title="ALM 스케줄의 월간 정기 유입(한투+농협IRP) 불러오기"
-                  className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-sky-950/60 hover:bg-sky-900/60 text-sky-300 border border-sky-700/40"
-                >
-                  <CalendarPlus className="w-3.5 h-3.5" />
-                  정기유입
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {[-10_000_000, -5_000_000, -1_000_000, 0, 1_000_000, 5_000_000, 10_000_000].map(
-                  (step) => (
-                    <button
-                      key={step}
-                      onClick={() => {
-                        if (step === 0) setExpectedInflow(0)
-                        else setExpectedInflow((prev) => prev + step)
-                      }}
-                      className={`text-[11px] px-2 py-0.5 rounded-lg font-mono transition ${
-                        step === 0
-                          ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                          : step > 0
-                          ? 'bg-emerald-950/40 text-emerald-400 border border-emerald-500/20 hover:bg-emerald-900/40'
-                          : 'bg-rose-950/40 text-rose-400 border border-rose-500/20 hover:bg-rose-900/40'
-                      }`}
-                    >
-                      {step === 0 ? '0' : step > 0 ? `+${step / 10_000}만` : `${step / 10_000}만`}
-                    </button>
-                  )
-                )}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs font-medium">
-                <span className="text-slate-300 flex items-center gap-1">
-                  <TrendingUp className="w-4 h-4 text-emerald-400" />
-                  총자산 목표금액 (현재 + 유출입)
-                </span>
-                <span className="text-xs text-emerald-400 font-mono">
-                  ({expectedInflow >= 0 ? '+' : ''}
-                  {((expectedInflow / Math.max(1, currentTotalEval)) * 100).toFixed(1)}%)
-                </span>
-              </div>
-              <input
-                type="number"
-                step={1_000_000}
-                value={targetTotalEval}
+      {/* TAA 적용 기간 & 파라미터 모델 귀속 컨트롤 바 */}
+      <Card className="border-sky-500/20 bg-slate-900/90">
+        <CardBody className="p-4 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Calendar className="w-4 h-4 text-emerald-400" />
+              <span className="font-semibold text-slate-200">TAA 적용 기간 & 모델 귀속:</span>
+              <select
+                value={taaForm.id ?? 'new'}
                 onChange={(e) => {
-                  const nextTarget = Number(e.target.value) || currentTotalEval
-                  setExpectedInflow(nextTarget - currentTotalEval)
+                  const val = e.target.value
+                  if (val === 'new') {
+                    onNewTaaQuarter(nextYear, 1)
+                  } else {
+                    const found = taaPolicies.find((p) => String(p.id) === val)
+                    if (found) onSelectPolicyForEdit(found)
+                  }
                 }}
-                className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3 py-1.5 text-base font-bold font-mono text-emerald-400"
+                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-100 font-medium"
+              >
+                {taaPolicies.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    [{p.period_label}] {p.start_date} ~ {p.end_date}
+                  </option>
+                ))}
+                <option value="new">+ 신규 분기 TAA 작성</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => onNewTaaQuarter(nextYear, 1)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" /> 신규 분기
+              </button>
+              <span className="px-2 py-0.5 rounded-full bg-sky-950/60 border border-sky-700/40 text-sky-300 font-mono">
+                대조 기준 SAA: {matchedSaaLabel}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { label: `${nextYear - 1}Q4`, kind: 'quarterly' as const, y: nextYear - 1, sub: 4 },
+                { label: `${nextYear}Q1`, kind: 'quarterly' as const, y: nextYear, sub: 1 },
+                { label: `${nextYear}Q2`, kind: 'quarterly' as const, y: nextYear, sub: 2 },
+                { label: `${nextYear}Q3`, kind: 'quarterly' as const, y: nextYear, sub: 3 },
+                { label: `${nextYear}Q4`, kind: 'quarterly' as const, y: nextYear, sub: 4 },
+              ].map((p) => (
+                <button
+                  key={p.label}
+                  type="button"
+                  onClick={() => {
+                    const preset = buildPeriodPreset(p.kind, p.y, p.sub)
+                    setTaaForm((prev) => ({
+                      ...prev,
+                      startDate: preset.startDate,
+                      endDate: preset.endDate,
+                      periodLabel: preset.periodLabel,
+                    }))
+                  }}
+                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono cursor-pointer"
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end">
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">시작일</label>
+              <input
+                type="date"
+                value={taaForm.startDate}
+                onChange={(e) => {
+                  const s = e.target.value
+                  setTaaForm((prev) => ({
+                    ...prev,
+                    startDate: s,
+                    periodLabel: formatPolicyPeriodLabel(s, prev.endDate),
+                  }))
+                }}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 [color-scheme:dark]"
               />
-              <div className="text-xs text-slate-500 flex items-center justify-between">
-                <span>약 {Math.round(targetTotalEval / 10_000).toLocaleString()} 만원</span>
-                <span className="text-slate-400 font-mono">TAA 기대수익 {taaRisk.expectedReturnPct}% / Vol {taaRisk.volatilityPct}%</span>
-              </div>
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">종료일</label>
+              <input
+                type="date"
+                value={taaForm.endDate}
+                onChange={(e) => {
+                  const end = e.target.value
+                  setTaaForm((prev) => ({
+                    ...prev,
+                    endDate: end,
+                    periodLabel: formatPolicyPeriodLabel(prev.startDate, end),
+                  }))
+                }}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 [color-scheme:dark]"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">기간 레이블</label>
+              <input
+                type="text"
+                value={taaForm.periodLabel}
+                onChange={(e) => setTaaForm((prev) => ({ ...prev, periodLabel: e.target.value }))}
+                placeholder="예: 2027Q1"
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 font-mono text-emerald-300"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">귀속 TAA 모델</label>
+              <select
+                value={taaForm.parameterSetId ?? ''}
+                onChange={(e) =>
+                  setTaaForm((prev) => ({
+                    ...prev,
+                    parameterSetId: Number(e.target.value) || null,
+                  }))
+                }
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-slate-100"
+              >
+                {taaModelSets.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {formatModelCode(s)} ({s.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="col-span-2">
+              <label className="text-[11px] text-slate-400 block mb-1">정책 근거 메모</label>
+              <input
+                type="text"
+                value={taaForm.rationale}
+                onChange={(e) => setTaaForm((prev) => ({ ...prev, rationale: e.target.value }))}
+                placeholder="예: 27Q1 매크로 스코어카드 기반 전술 틸트"
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-200"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/70">
+            <span className="text-[11px] text-slate-400">
+              ※ TWR 기반 정책 비중(%) 설계 전용입니다. 이번 리밸런싱 시 입출금 반영은{' '}
+              <strong className="text-emerald-300">[3. 계좌 배정]</strong> 탭에서 실행하세요. (TAA 예상 E[R] {taaRisk.expectedReturnPct}% / Vol {taaRisk.volatilityPct}%)
+            </span>
+            <div className="flex items-center gap-2">
+              {taaForm.id !== null && (
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => {
+                    if (taaForm.id && confirm(`[${taaForm.periodLabel}] TAA 기간 정책을 삭제할까요?`)) {
+                      onDeletePolicy(taaForm.id)
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 text-rose-300 border border-rose-700/40 font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> 삭제
+                </button>
+              )}
+              <button
+                onClick={onSaveTaaPolicy}
+                disabled={isSaving || Math.abs(taaSum - 100) > 0.05}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-50 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {taaForm.id ? `[${taaForm.periodLabel}] TAA 수정 저장` : `[${taaForm.periodLabel}] TAA 신규 저장`}
+              </button>
             </div>
           </div>
         </CardBody>
@@ -496,12 +579,12 @@ export function TaaScorecardTab({
             <div className="flex items-center gap-3 font-mono">
               <span
                 className={`px-2.5 py-1 rounded-lg border ${
-                  Math.abs(taaBeta - 75) <= 7.5
+                  Math.abs(taaBeta - refEqPct) <= taaBetaTolPct
                     ? 'bg-emerald-950/40 text-emerald-300 border-emerald-700/40'
                     : 'bg-rose-950/40 text-rose-300 border-rose-700/40'
                 }`}
               >
-                β_eq: {taaBeta.toFixed(2)}% (허용 67.5%~82.5%)
+                β_eq: {taaBeta.toFixed(2)}% (허용 {betaLow}%~{betaHigh}%)
               </span>
               <span
                 className={`px-2.5 py-1 rounded-lg border ${
@@ -540,11 +623,11 @@ export function TaaScorecardTab({
                 <RotateCcw className="w-3.5 h-3.5" /> DB 복원
               </button>
               <button
-                onClick={onSavePolicies}
+                onClick={onSaveTaaPolicy}
                 disabled={isSaving || Math.abs(taaSum - 100) > 0.05}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-950/40 disabled:opacity-50"
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-950/40 disabled:opacity-50 cursor-pointer"
               >
-                <Save className="w-3.5 h-3.5" /> 정책 DB 저장 (9대 + allo_table)
+                <Save className="w-3.5 h-3.5" /> [{taaForm.periodLabel}] TAA 정책 저장
               </button>
             </div>
           }
@@ -578,7 +661,7 @@ export function TaaScorecardTab({
                 const taaPct = taaWeights[asset.key] || 0
                 const tilt = taaPct - saaPct
                 const corr = corridors[idx]
-                const targetAmt = targetTotalEval * (taaPct / 100)
+                const targetAmt = currentTotalEval * (taaPct / 100)
                 const tradeAmt = targetAmt - curAmt
 
                 return (

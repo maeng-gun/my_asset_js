@@ -9,13 +9,14 @@ import {
 } from './stats-helpers'
 import {
   AllocationPolicyRow,
+  AlmConfigRow,
   MAJOR_9_KEYS,
   Major9Key,
   Weights9,
   createZeroWeights9,
-  normalizeWeights9,
 } from './alm-tpa-types'
 import { AllocationParameterBundle } from './parameter-types'
+import { resolveOperationalPoliciesAsOf } from './policy-resolver'
 import { DatePricePoint, fetchKrwPriceSeries, stitchKrwSeries } from './fx-benchmark'
 
 export interface AlloTableLikeRow {
@@ -88,32 +89,45 @@ export function allo6RowToWeights9(row: AlloTableLikeRow, referenceWeights?: Wei
 export async function runAllocationBacktest(
   alloRows: AlloTableLikeRow[],
   policies: AllocationPolicyRow[] = [],
-  params: AllocationParameterBundle
+  params: AllocationParameterBundle,
+  almConfig: AlmConfigRow | null = null
 ) {
-  const refPol = policies.find((p) => p.policy_type === 'REF' && p.is_current)
-  const saaPol = policies.find((p) => p.policy_type === 'SAA' && p.is_current)
-  const taaPol = policies.find((p) => p.policy_type === 'TAA' && p.is_current)
-
-  const latestSaaRow = selectLatestAlloRow(alloRows, ['SAA'])
-  const latestTaaRow = selectLatestAlloRow(alloRows, ['TAA', 'TAA2', 'TAA1'])
-
-  const refWeights: Weights9 = refPol?.weights_9
-    ? normalizeWeights9(refPol.weights_9)
-    : params.refWeights
-  const saaWeights: Weights9 = saaPol?.weights_9
-    ? normalizeWeights9(saaPol.weights_9)
-    : latestSaaRow
-    ? allo6RowToWeights9(latestSaaRow, refWeights)
-    : refWeights
-  const taaWeights: Weights9 = taaPol?.weights_9
-    ? normalizeWeights9(taaPol.weights_9)
-    : latestTaaRow
-    ? allo6RowToWeights9(latestTaaRow, saaWeights)
-    : saaWeights
-
   const today = new Date()
+  const todayStr = format(today, 'yyyy-MM-dd')
   const startDate = format(subYears(today, params.estimationRules.windowYears), 'yyyy-MM-dd')
-  const endDate = format(today, 'yyyy-MM-dd')
+  const endDate = todayStr
+
+  let refWeights: Weights9 = params.refWeights
+  let saaWeights: Weights9 = params.refWeights
+  let taaWeights: Weights9 = params.refWeights
+
+  if (policies.length > 0 || almConfig) {
+    const resolved = resolveOperationalPoliciesAsOf(todayStr, {
+      policies,
+      almConfig,
+      refPolicy: params.refPolicy,
+    })
+    refWeights = resolved.ref.weights9
+    saaWeights =
+      policies.some((p) => p.policy_type === 'SAA')
+        ? resolved.saa.weights9
+        : (() => {
+            const latestSaaRow = selectLatestAlloRow(alloRows, ['SAA'])
+            return latestSaaRow ? allo6RowToWeights9(latestSaaRow, refWeights) : refWeights
+          })()
+    taaWeights =
+      policies.some((p) => p.policy_type === 'TAA')
+        ? resolved.taa.weights9
+        : (() => {
+            const latestTaaRow = selectLatestAlloRow(alloRows, ['TAA', 'TAA2', 'TAA1'])
+            return latestTaaRow ? allo6RowToWeights9(latestTaaRow, saaWeights) : saaWeights
+          })()
+  } else {
+    const latestSaaRow = selectLatestAlloRow(alloRows, ['SAA'])
+    const latestTaaRow = selectLatestAlloRow(alloRows, ['TAA', 'TAA2', 'TAA1'])
+    saaWeights = latestSaaRow ? allo6RowToWeights9(latestSaaRow, refWeights) : refWeights
+    taaWeights = latestTaaRow ? allo6RowToWeights9(latestTaaRow, saaWeights) : saaWeights
+  }
 
   const tickerEntries = MAJOR_9_KEYS.filter((k) => k !== '현금성자산')
   const fxCache = new Map<string, DatePricePoint[]>()

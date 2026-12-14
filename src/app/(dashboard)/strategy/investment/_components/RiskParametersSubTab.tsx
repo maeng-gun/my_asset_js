@@ -38,8 +38,8 @@ export function RiskParametersSubTab() {
   const queryClient = useQueryClient()
 
   const { data: parameterSets = [] } = useQuery({
-    queryKey: ['parameter-sets'],
-    queryFn: async () => (await getParameterSets()) as ParameterSetRow[],
+    queryKey: ['parameter-sets', 'SAA'],
+    queryFn: async () => (await getParameterSets('SAA')) as ParameterSetRow[],
   })
 
   const activeSet = useMemo(

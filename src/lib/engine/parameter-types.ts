@@ -8,7 +8,41 @@ import {
   Major9Key,
   Weights9,
   createZeroWeights9,
+  resolveGlidePathEquityPct,
 } from './alm-tpa-types'
+
+export type ParameterDomain = 'COMMON' | 'REF' | 'SAA' | 'TAA'
+export const ALL_PARAMETER_DOMAINS: readonly ParameterDomain[] = ['REF', 'SAA', 'TAA', 'COMMON'] as const
+
+export const PARAMETER_DOMAIN_META: Record<
+  ParameterDomain,
+  { code: ParameterDomain; label: string; shortLabel: string; description: string }
+> = {
+  REF: {
+    code: 'REF',
+    label: '1. Ref 파라미터',
+    shortLabel: 'Ref 모델',
+    description: '1층 기준 포트폴리오 규칙 (글라이드패스 연계 · 선진/신흥 분할 · 기준 채권)',
+  },
+  SAA: {
+    code: 'SAA',
+    label: '2. SAA 파라미터',
+    shortLabel: 'SAA 모델',
+    description: 'BL 전역 모수 · 9대 세후 LTCMA · 9×9 상관계수 · SAA/TPA 가드레일',
+  },
+  TAA: {
+    code: 'TAA',
+    label: '3. TAA 파라미터',
+    shortLabel: 'TAA 모델',
+    description: 'TAA 전술 한도 · 4축 거시지표(10Y Z-Score) · 9대 자산군 민감도',
+  },
+  COMMON: {
+    code: 'COMMON',
+    label: '4. 공통·실행 파라미터',
+    shortLabel: '공통·실행',
+    description: 'BM·추정규칙·무위험금리·주식베타·리밸런싱 밴드·11계좌 IPS·솔버',
+  },
+}
 
 export type ParameterSetStatus = 'draft' | 'proposed' | 'active' | 'archived'
 export type ParameterTriggerSource =
@@ -59,6 +93,8 @@ export interface RefreshSourceStatus {
 
 export interface ParameterSetRow {
   id: number
+  domain?: ParameterDomain
+  domain_version?: number
   version_label: string
   as_of_date: string
   status: ParameterSetStatus
@@ -73,6 +109,26 @@ export interface ParameterSetRow {
   approved_at: string | null
   created_at: string
   updated_at: string
+}
+
+export function formatModelCode(
+  set: Pick<ParameterSetRow, 'id' | 'domain' | 'domain_version'> | null | undefined
+): string {
+  if (!set) return '-'
+  if (set.domain && set.domain_version) {
+    return `${set.domain} #${set.domain_version}`
+  }
+  return `#${set.id}`
+}
+
+export function getDomainForParam(group: ParameterGroup, key: string): ParameterDomain {
+  if (group === 'ref_policy') return 'REF'
+  if (group === 'ltcma' || group === 'covariance') return 'SAA'
+  if (group === 'taa_rules' || group === 'taa_sensitivity') return 'TAA'
+  if (group === 'guardrails') {
+    return key === 'taa_beta_tol_pct' || key === 'taa_max_asset_tilt_pct' ? 'TAA' : 'SAA'
+  }
+  return 'COMMON'
 }
 
 export interface ParameterValueRow {
@@ -186,6 +242,7 @@ export interface RefPolicyConfig {
 
 export interface AllocationParameterBundle {
   set: ParameterSetRow
+  domainSets: Record<ParameterDomain, ParameterSetRow>
   rawValues: ParameterValueRow[]
   ltcma: LtcmaModelInputs
   corrMatrix: number[][]
@@ -242,40 +299,16 @@ export function makeProvenanceKey(
 
 /**
  * Derive current target equity reference (%) from alm_config.glide_path and birth_year.
- * Returns null if glide_path is missing or age doesn't match any configured bracket.
+ * Delegates to resolveGlidePathEquityPct SSOT.
  */
 export function deriveGlidePathEquityPct(
   almConfig: AlmConfigRow | null | undefined,
   asOfYear = new Date().getFullYear()
 ): number | null {
-  if (!almConfig || !Array.isArray(almConfig.glide_path) || almConfig.glide_path.length === 0) {
-    return null
-  }
+  if (!almConfig) return null
   const birthYear = Number(almConfig.birth_year)
   if (!Number.isFinite(birthYear) || birthYear <= 1900) return null
-
-  const age = asOfYear - birthYear
-  const sorted = [...almConfig.glide_path].sort((a, b) => a.age_start - b.age_start)
-  const bracket = sorted.find((s) => age >= s.age_start && age <= s.age_end)
-
-  if (bracket) {
-    const baseEq = Number(bracket.equity_ref_pct)
-    const step = Number(bracket.annual_step_pct || 0)
-    if (step !== 0 && age > bracket.age_start) {
-      const yearsIn = age - bracket.age_start
-      const nextBracket = sorted.find((s) => s.age_start > bracket.age_end)
-      const floorEq = nextBracket ? Number(nextBracket.equity_ref_pct) : 0
-      const interpolated = Math.max(floorEq, baseEq + step * yearsIn)
-      return Number(interpolated.toFixed(2))
-    }
-    return Number(baseEq.toFixed(2))
-  }
-
-  if (age < sorted[0].age_start) {
-    return Number(Number(sorted[0].equity_ref_pct).toFixed(2))
-  }
-  const last = sorted[sorted.length - 1]
-  return Number(Number(last.equity_ref_pct).toFixed(2))
+  return resolveGlidePathEquityPct(asOfYear - birthYear, almConfig)
 }
 
 export function buildRefWeightsFromPolicy(refPolicy: RefPolicyConfig): Weights9 {
@@ -293,11 +326,45 @@ export function buildRefWeightsFromPolicy(refPolicy: RefPolicyConfig): Weights9 
   return out
 }
 
+function isDomainSetMap(
+  input: ParameterSetRow | Partial<Record<ParameterDomain, ParameterSetRow>>
+): input is Partial<Record<ParameterDomain, ParameterSetRow>> {
+  return !('version_label' in input)
+}
+
 export function hydrateParameterBundle(
-  setRow: ParameterSetRow,
+  setOrDomainSets: ParameterSetRow | Partial<Record<ParameterDomain, ParameterSetRow>>,
   valueRows: ParameterValueRow[],
   almConfig?: AlmConfigRow | null
 ): AllocationParameterBundle {
+  let domainSets: Record<ParameterDomain, ParameterSetRow>
+  let setRow: ParameterSetRow
+
+  if (isDomainSetMap(setOrDomainSets)) {
+    const fallback =
+      setOrDomainSets.COMMON ||
+      setOrDomainSets.SAA ||
+      setOrDomainSets.TAA ||
+      setOrDomainSets.REF
+    if (!fallback) {
+      throw new Error('활성 파라미터 세트 정보가 비어 있습니다.')
+    }
+    domainSets = {
+      COMMON: setOrDomainSets.COMMON ?? { ...fallback, domain: 'COMMON', domain_version: 1 },
+      REF: setOrDomainSets.REF ?? { ...fallback, domain: 'REF', domain_version: 1 },
+      SAA: setOrDomainSets.SAA ?? { ...fallback, domain: 'SAA', domain_version: 1 },
+      TAA: setOrDomainSets.TAA ?? { ...fallback, domain: 'TAA', domain_version: 1 },
+    }
+    setRow = domainSets.COMMON
+  } else {
+    setRow = setOrDomainSets
+    domainSets = {
+      COMMON: setRow,
+      REF: setRow,
+      SAA: setRow,
+      TAA: setRow,
+    }
+  }
   const byKey = new Map<string, ParameterValueRow>()
   const provenanceMap: Record<string, ParameterProvenance> = {}
 
@@ -519,6 +586,7 @@ export function hydrateParameterBundle(
 
   return {
     set: setRow,
+    domainSets,
     rawValues: valueRows,
     ltcma,
     corrMatrix,

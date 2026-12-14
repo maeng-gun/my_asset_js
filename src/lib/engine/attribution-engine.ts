@@ -15,7 +15,22 @@ import {
   isPensionSafeName,
 } from './alm-tpa-types'
 import type { AllocationParameterBundle } from './parameter-types'
+import type { ResolvedPolicyPoint } from './policy-resolver'
 import { evaluateTpaRiskMetrics } from './saa-taa-optimizer'
+
+export type AttributionRebalanceMode = 'period_buy_and_hold' | 'daily_constant_mix'
+
+export interface DailyPolicyTimeline {
+  ref: ResolvedPolicyPoint[]
+  saa: ResolvedPolicyPoint[]
+  taa: ResolvedPolicyPoint[]
+}
+
+export interface WarmUpDriftWeights {
+  refInitialWeights: Weights9
+  saaInitialWeights: Weights9
+  taaInitialWeights: Weights9
+}
 
 export interface FiveStageAttributionInput {
   dates: string[]
@@ -25,6 +40,9 @@ export interface FiveStageAttributionInput {
   refWeights: Weights9
   saaWeights: Weights9
   taaWeights: Weights9
+  dailyPolicyTimeline?: DailyPolicyTimeline
+  warmUpDrift?: WarmUpDriftWeights
+  rebalanceMode?: AttributionRebalanceMode
 }
 
 export interface FiveStageBreakdown {
@@ -49,9 +67,43 @@ export interface FiveStageSeriesPoint {
   myPfCumPct: number
 }
 
+export interface PolicyAttributionSegment {
+  segmentIndex: number
+  startDate: string
+  endDate: string
+  tradingDays: number
+  refLabel: string
+  saaLabel: string
+  taaLabel: string
+  refModelLabel: string | null
+  saaModelLabel: string | null
+  taaModelLabel: string | null
+  refSource: ResolvedPolicyPoint['source']
+  saaSource: ResolvedPolicyPoint['source']
+  taaSource: ResolvedPolicyPoint['source']
+  standalone: FiveStageBreakdown
+  linked: {
+    refReturnPct: number
+    saaEffectPct: number
+    taaEffectPct: number
+    driftEffectPct: number
+    selectionExecutionEffectPct: number
+    myPfReturnPct: number
+  }
+}
+
+export interface PolicyTransitionMarker {
+  date: string
+  tier: 'REF' | 'SAA' | 'TAA' | 'MULTI'
+  label: string
+}
+
 export interface FiveStageAttributionResult {
   breakdown: FiveStageBreakdown
   series: FiveStageSeriesPoint[]
+  segments: PolicyAttributionSegment[]
+  policyTransitions: PolicyTransitionMarker[]
+  rebalanceMode: AttributionRebalanceMode
 }
 
 function dotWeightsReturn(
@@ -68,10 +120,132 @@ function dotWeightsReturn(
   return r
 }
 
+function driftWeightsOneDay(
+  weightsPct: Weights9,
+  bmDailyReturns: Record<Major9Key, number[]>,
+  idx: number
+): Weights9 {
+  const portRet = dotWeightsReturn(weightsPct, bmDailyReturns, idx)
+  const denom = 1 + portRet
+  if (denom <= 1e-8) return { ...weightsPct }
+  const next = createZeroWeights9()
+  let sum = 0
+  for (const k of MAJOR_9_KEYS) {
+    const w = Number(weightsPct[k]) || 0
+    const ret = bmDailyReturns[k]?.[idx] ?? 0
+    const drifted = (w * (1 + ret)) / denom
+    next[k] = drifted
+    sum += drifted
+  }
+  if (sum > 0 && Math.abs(sum - 100) > 1e-9) {
+    const scale = 100 / sum
+    for (const k of MAJOR_9_KEYS) next[k] *= scale
+  }
+  return next
+}
+
+/**
+ * Simulate floating Buy-and-Hold weights from resetDate up to and including queryStartDate
+ * so mid-period attribution queries enter with exact drifted benchmark weights.
+ */
+export function simulateWarmUpDriftedWeights(
+  targetWeights: Weights9,
+  bmDates: string[],
+  bmDailyReturns: Record<Major9Key, number[]>,
+  resetDate: string,
+  queryStartDate: string
+): Weights9 {
+  let w: Weights9 = { ...targetWeights }
+  if (!bmDates || bmDates.length === 0) return w
+  const idx0 = bmDates.findIndex((d) => d >= resetDate)
+  if (idx0 < 0) return w
+  for (let i = idx0 + 1; i < bmDates.length; i++) {
+    if (bmDates[i] > queryStartDate) break
+    w = driftWeightsOneDay(w, bmDailyReturns, i)
+  }
+  return w
+}
+
+function carinoCoefficient(rA: number, rB: number): number {
+  const diff = rB - rA
+  if (Math.abs(diff) < 1e-10) {
+    return 1 / Math.max(1e-8, 1 + rA)
+  }
+  const num = Math.log(Math.max(1e-8, 1 + rB)) - Math.log(Math.max(1e-8, 1 + rA))
+  return num / diff
+}
+
+function linkCarinoEffects(
+  segReturns: Array<{ rA: number; rB: number }>,
+  totalRa: number,
+  totalRb: number,
+  targetTotalEffectPct: number
+): number[] {
+  if (segReturns.length === 0) return []
+  const K = carinoCoefficient(totalRa, totalRb)
+  const raw = segReturns.map(({ rA, rB }) => {
+    const kp = carinoCoefficient(rA, rB)
+    const val = K !== 0 ? (kp / K) * (rB - rA) * 100 : 0
+    return Number(val.toFixed(2))
+  })
+  const sum = Number(raw.reduce((a, b) => a + b, 0).toFixed(2))
+  const residual = Number((targetTotalEffectPct - sum).toFixed(2))
+  if (Math.abs(residual) > 0) {
+    let bestIdx = 0
+    let bestAbs = -1
+    for (let i = 0; i < raw.length; i++) {
+      const ab = Math.abs(raw[i])
+      if (ab > bestAbs) {
+        bestAbs = ab
+        bestIdx = i
+      }
+    }
+    raw[bestIdx] = Number((raw[bestIdx] + residual).toFixed(2))
+  }
+  return raw
+}
+
+function makeStaticTimeline(
+  dates: string[],
+  refWeights: Weights9,
+  saaWeights: Weights9,
+  taaWeights: Weights9
+): DailyPolicyTimeline {
+  const start = dates[0] || ''
+  const end = dates[dates.length - 1] || ''
+  const makePt = (
+    policyType: 'REF' | 'SAA' | 'TAA',
+    weights9: Weights9,
+    periodLabel: string
+  ): ResolvedPolicyPoint => ({
+    policyType,
+    weights9,
+    policyId: null,
+    periodLabel,
+    startDate: start,
+    endDate: end,
+    parameterSetId: null,
+    modelLabel: null,
+    source: 'explicit',
+  })
+  return {
+    ref: dates.map(() => makePt('REF', refWeights, '1층 Ref')),
+    saa: dates.map(() => makePt('SAA', saaWeights, '2층-A SAA')),
+    taa: dates.map(() => makePt('TAA', taaWeights, '2층-B TAA')),
+  }
+}
+
+function segmentSignature(pt: ResolvedPolicyPoint): string {
+  return `${pt.policyId ?? 'null'}|${pt.periodLabel}|${pt.source}`
+}
+
 export function computeFiveStageAttribution(
   input: FiveStageAttributionInput
 ): FiveStageAttributionResult {
   const n = input.dates.length
+  const mode: AttributionRebalanceMode =
+    input.rebalanceMode ?? (input.dailyPolicyTimeline ? 'period_buy_and_hold' : 'daily_constant_mix')
+
   if (n === 0) {
     return {
       breakdown: {
@@ -87,8 +261,15 @@ export function computeFiveStageAttribution(
         excessVsRefPct: 0,
       },
       series: [],
+      segments: [],
+      policyTransitions: [],
+      rebalanceMode: mode,
     }
   }
+
+  const timeline =
+    input.dailyPolicyTimeline ??
+    makeStaticTimeline(input.dates, input.refWeights, input.saaWeights, input.taaWeights)
 
   let refWealth = 1
   let saaWealth = 1
@@ -96,7 +277,54 @@ export function computeFiveStageAttribution(
   let actWbmWealth = 1
   let myPfWealth = 1
 
+  let curRefW: Weights9 = input.warmUpDrift
+    ? { ...input.warmUpDrift.refInitialWeights }
+    : { ...timeline.ref[0].weights9 }
+  let curSaaW: Weights9 = input.warmUpDrift
+    ? { ...input.warmUpDrift.saaInitialWeights }
+    : { ...timeline.saa[0].weights9 }
+  let curTaaW: Weights9 = input.warmUpDrift
+    ? { ...input.warmUpDrift.taaInitialWeights }
+    : { ...timeline.taa[0].weights9 }
+
   const series: FiveStageSeriesPoint[] = []
+  const policyTransitions: PolicyTransitionMarker[] = []
+
+  // Per-segment wealth accumulators
+  interface SegmentAccumulator {
+    startDate: string
+    endDate: string
+    tradingDays: number
+    refPt: ResolvedPolicyPoint
+    saaPt: ResolvedPolicyPoint
+    taaPt: ResolvedPolicyPoint
+    refWealth: number
+    saaWealth: number
+    taaWealth: number
+    actWbmWealth: number
+    myPfWealth: number
+  }
+  const segAccs: SegmentAccumulator[] = []
+
+  const getComboSig = (idx: number) =>
+    `${segmentSignature(timeline.ref[idx])}##${segmentSignature(timeline.saa[idx])}##${segmentSignature(
+      timeline.taa[idx]
+    )}`
+
+  let currentSeg: SegmentAccumulator = {
+    startDate: input.dates[0],
+    endDate: input.dates[0],
+    tradingDays: 1,
+    refPt: timeline.ref[0],
+    saaPt: timeline.saa[0],
+    taaPt: timeline.taa[0],
+    refWealth: 1,
+    saaWealth: 1,
+    taaWealth: 1,
+    actWbmWealth: 1,
+    myPfWealth: 1,
+  }
+  let prevComboSig = getComboSig(0)
 
   for (let i = 0; i < n; i++) {
     if (i === 0) {
@@ -111,11 +339,75 @@ export function computeFiveStageAttribution(
       continue
     }
 
-    const rRef = dotWeightsReturn(input.refWeights, input.bmDailyReturns, i)
-    const rSaa = dotWeightsReturn(input.saaWeights, input.bmDailyReturns, i)
-    const rTaa = dotWeightsReturn(input.taaWeights, input.bmDailyReturns, i)
+    const dPrev = input.dates[i - 1]
+    const dCurr = input.dates[i]
+    const yearChanged = dCurr.slice(0, 4) !== dPrev.slice(0, 4)
+
+    const refChanged =
+      segmentSignature(timeline.ref[i]) !== segmentSignature(timeline.ref[i - 1])
+    const saaChanged =
+      segmentSignature(timeline.saa[i]) !== segmentSignature(timeline.saa[i - 1])
+    const taaChanged =
+      segmentSignature(timeline.taa[i]) !== segmentSignature(timeline.taa[i - 1])
+
+    const comboSig = getComboSig(i)
+    if (comboSig !== prevComboSig) {
+      segAccs.push(currentSeg)
+      currentSeg = {
+        startDate: dCurr,
+        endDate: dCurr,
+        tradingDays: 0,
+        refPt: timeline.ref[i],
+        saaPt: timeline.saa[i],
+        taaPt: timeline.taa[i],
+        refWealth: 1,
+        saaWealth: 1,
+        taaWealth: 1,
+        actWbmWealth: 1,
+        myPfWealth: 1,
+      }
+      prevComboSig = comboSig
+
+      const changedTiers: Array<'REF' | 'SAA' | 'TAA'> = []
+      if (refChanged) changedTiers.push('REF')
+      if (saaChanged) changedTiers.push('SAA')
+      if (taaChanged) changedTiers.push('TAA')
+      const tier: PolicyTransitionMarker['tier'] =
+        changedTiers.length > 1 ? 'MULTI' : changedTiers[0] || 'TAA'
+      const labelParts: string[] = []
+      if (refChanged) labelParts.push(`Ref:${timeline.ref[i].periodLabel}`)
+      if (saaChanged) labelParts.push(`SAA:${timeline.saa[i].periodLabel}`)
+      if (taaChanged) labelParts.push(`TAA:${timeline.taa[i].periodLabel}`)
+      policyTransitions.push({
+        date: dCurr,
+        tier,
+        label: labelParts.join(' · '),
+      })
+    }
+
+    if (mode === 'daily_constant_mix') {
+      curRefW = timeline.ref[i].weights9
+      curSaaW = timeline.saa[i].weights9
+      curTaaW = timeline.taa[i].weights9
+    } else {
+      // Pension-fund standard Period Buy-and-Hold:
+      // REF & SAA reset on policy change OR Jan 1 (new year); TAA resets on policy start/change.
+      if (yearChanged || refChanged) {
+        curRefW = { ...timeline.ref[i].weights9 }
+      }
+      if (yearChanged || saaChanged) {
+        curSaaW = { ...timeline.saa[i].weights9 }
+      }
+      if (taaChanged || (timeline.taa[i].source === 'saa_neutral' && yearChanged)) {
+        curTaaW = { ...timeline.taa[i].weights9 }
+      }
+    }
+
+    const rRef = dotWeightsReturn(curRefW, input.bmDailyReturns, i)
+    const rSaa = dotWeightsReturn(curSaaW, input.bmDailyReturns, i)
+    const rTaa = dotWeightsReturn(curTaaW, input.bmDailyReturns, i)
     // Use lagged actual weight w_{t-1} for ActW x BM to eliminate look-ahead bias
-    const laggedActW = input.actualDailyWeights[i - 1] ?? input.taaWeights
+    const laggedActW = input.actualDailyWeights[i - 1] ?? curTaaW
     const rActWbm = dotWeightsReturn(laggedActW, input.bmDailyReturns, i)
     const rMyPf = input.myPfDailyReturns[i] ?? 0
 
@@ -125,8 +417,22 @@ export function computeFiveStageAttribution(
     actWbmWealth *= 1 + rActWbm
     myPfWealth *= 1 + rMyPf
 
+    currentSeg.endDate = dCurr
+    currentSeg.tradingDays += 1
+    currentSeg.refWealth *= 1 + rRef
+    currentSeg.saaWealth *= 1 + rSaa
+    currentSeg.taaWealth *= 1 + rTaa
+    currentSeg.actWbmWealth *= 1 + rActWbm
+    currentSeg.myPfWealth *= 1 + rMyPf
+
+    if (mode === 'period_buy_and_hold') {
+      curRefW = driftWeightsOneDay(curRefW, input.bmDailyReturns, i)
+      curSaaW = driftWeightsOneDay(curSaaW, input.bmDailyReturns, i)
+      curTaaW = driftWeightsOneDay(curTaaW, input.bmDailyReturns, i)
+    }
+
     series.push({
-      date: input.dates[i],
+      date: dCurr,
       refCumPct: Number(((refWealth - 1) * 100).toFixed(2)),
       saaCumPct: Number(((saaWealth - 1) * 100).toFixed(2)),
       taaCumPct: Number(((taaWealth - 1) * 100).toFixed(2)),
@@ -134,6 +440,7 @@ export function computeFiveStageAttribution(
       myPfCumPct: Number(((myPfWealth - 1) * 100).toFixed(2)),
     })
   }
+  segAccs.push(currentSeg)
 
   const refReturnPct = Number(((refWealth - 1) * 100).toFixed(2))
   const saaReturnPct = Number(((saaWealth - 1) * 100).toFixed(2))
@@ -149,6 +456,99 @@ export function computeFiveStageAttribution(
     (myPfReturnPct - (refReturnPct + saaEffectPct + taaEffectPct + driftEffectPct)).toFixed(2)
   )
 
+  const totalR_ref = refWealth - 1
+  const totalR_saa = saaWealth - 1
+  const totalR_taa = taaWealth - 1
+  const totalR_act = actWbmWealth - 1
+  const totalR_mypf = myPfWealth - 1
+
+  const linkedRefList = linkCarinoEffects(
+    segAccs.map((s) => ({ rA: 0, rB: s.refWealth - 1 })),
+    0,
+    totalR_ref,
+    refReturnPct
+  )
+  const linkedSaaList = linkCarinoEffects(
+    segAccs.map((s) => ({ rA: s.refWealth - 1, rB: s.saaWealth - 1 })),
+    totalR_ref,
+    totalR_saa,
+    saaEffectPct
+  )
+  const linkedTaaList = linkCarinoEffects(
+    segAccs.map((s) => ({ rA: s.saaWealth - 1, rB: s.taaWealth - 1 })),
+    totalR_saa,
+    totalR_taa,
+    taaEffectPct
+  )
+  const linkedDriftList = linkCarinoEffects(
+    segAccs.map((s) => ({ rA: s.taaWealth - 1, rB: s.actWbmWealth - 1 })),
+    totalR_taa,
+    totalR_act,
+    driftEffectPct
+  )
+  const linkedSelList = linkCarinoEffects(
+    segAccs.map((s) => ({ rA: s.actWbmWealth - 1, rB: s.myPfWealth - 1 })),
+    totalR_act,
+    totalR_mypf,
+    selectionExecutionEffectPct
+  )
+  const linkedMyPfList = linkCarinoEffects(
+    segAccs.map((s) => ({ rA: 0, rB: s.myPfWealth - 1 })),
+    0,
+    totalR_mypf,
+    myPfReturnPct
+  )
+
+  const segments: PolicyAttributionSegment[] = segAccs.map((s, idx) => {
+    const segRefRet = Number(((s.refWealth - 1) * 100).toFixed(2))
+    const segSaaRet = Number(((s.saaWealth - 1) * 100).toFixed(2))
+    const segTaaRet = Number(((s.taaWealth - 1) * 100).toFixed(2))
+    const segActRet = Number(((s.actWbmWealth - 1) * 100).toFixed(2))
+    const segMyPfRet = Number(((s.myPfWealth - 1) * 100).toFixed(2))
+    const segSaaEff = Number((segSaaRet - segRefRet).toFixed(2))
+    const segTaaEff = Number((segTaaRet - segSaaRet).toFixed(2))
+    const segDriftEff = Number((segActRet - segTaaRet).toFixed(2))
+    const segSelEff = Number(
+      (segMyPfRet - (segRefRet + segSaaEff + segTaaEff + segDriftEff)).toFixed(2)
+    )
+
+    return {
+      segmentIndex: idx + 1,
+      startDate: s.startDate,
+      endDate: s.endDate,
+      tradingDays: s.tradingDays,
+      refLabel: s.refPt.periodLabel,
+      saaLabel: s.saaPt.periodLabel,
+      taaLabel: s.taaPt.periodLabel,
+      refModelLabel: s.refPt.modelLabel,
+      saaModelLabel: s.saaPt.modelLabel,
+      taaModelLabel: s.taaPt.modelLabel,
+      refSource: s.refPt.source,
+      saaSource: s.saaPt.source,
+      taaSource: s.taaPt.source,
+      standalone: {
+        refReturnPct: segRefRet,
+        saaEffectPct: segSaaEff,
+        taaEffectPct: segTaaEff,
+        driftEffectPct: segDriftEff,
+        selectionExecutionEffectPct: segSelEff,
+        saaReturnPct: segSaaRet,
+        taaReturnPct: segTaaRet,
+        actWbmReturnPct: segActRet,
+        myPfReturnPct: segMyPfRet,
+        excessVsRefPct: Number((segMyPfRet - segRefRet).toFixed(2)),
+      },
+      linked: {
+        refReturnPct: linkedRefList[idx] ?? 0,
+        saaEffectPct: linkedSaaList[idx] ?? 0,
+        taaEffectPct: linkedTaaList[idx] ?? 0,
+        driftEffectPct: linkedDriftList[idx] ?? 0,
+        selectionExecutionEffectPct: linkedSelList[idx] ?? 0,
+        myPfReturnPct: linkedMyPfList[idx] ?? 0,
+      },
+    }
+  })
+
   return {
     breakdown: {
       refReturnPct,
@@ -163,6 +563,9 @@ export function computeFiveStageAttribution(
       excessVsRefPct: Number((myPfReturnPct - refReturnPct).toFixed(2)),
     },
     series,
+    segments,
+    policyTransitions,
+    rebalanceMode: mode,
   }
 }
 

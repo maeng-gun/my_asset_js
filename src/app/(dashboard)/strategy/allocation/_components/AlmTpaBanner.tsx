@@ -35,6 +35,11 @@ interface AlmTpaBannerProps {
   satelliteSummary: SatelliteSummary
   unitMode: 'won' | 'man'
   activeParams: AllocationParameterBundle
+  activePeriodSummary?: {
+    refLabel?: string
+    saaLabel?: string
+    taaLabel?: string
+  }
 }
 
 export function AlmTpaBanner({
@@ -48,6 +53,7 @@ export function AlmTpaBanner({
   satelliteSummary,
   unitMode,
   activeParams,
+  activePeriodSummary,
 }: AlmTpaBannerProps) {
   const fmtMoney = (val: number) => {
     if (unitMode === 'man') {
@@ -170,14 +176,14 @@ export function AlmTpaBanner({
         </div>
       )}
 
-      {/* 3. 1층 TPA 주식등가 펀딩비율 */}
+      {/* 3. 1층 Ref 주식등가 펀딩비율 */}
       <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-1.5">
-        <div className="flex items-center justify-between text-xs">
-          <span className="flex items-center gap-1.5 font-medium text-emerald-300">
-            <Activity className="w-3.5 h-3.5" />
-            1층 TPA 주식등가 펀딩비율 (β_eq)
+        <div className="flex items-center justify-between text-xs gap-2">
+          <span className="flex items-center gap-1.5 font-medium text-emerald-300 truncate">
+            <Activity className="w-3.5 h-3.5 shrink-0" />
+            1층 Ref 주식등가 펀딩비율 (β_eq)
           </span>
-          <span className="text-[11px] text-slate-400 font-mono">기준 {refEqPct.toFixed(1)}%</span>
+          <span className="text-[11px] text-slate-400 font-mono shrink-0">기준 {refEqPct.toFixed(1)}%</span>
         </div>
         <div className="grid grid-cols-3 gap-2 pt-0.5 font-mono text-center">
           <div className="bg-slate-950/70 rounded-lg p-1.5 border border-slate-800">
@@ -215,8 +221,13 @@ export function AlmTpaBanner({
             </div>
           </div>
         </div>
-        <div className="text-[10px] text-slate-500 text-right font-mono">
-          TAA 합계 {taaSum.toFixed(2)}%
+        <div className="text-[10px] text-slate-500 flex items-center justify-between gap-2 font-mono">
+          <span className="truncate text-sky-400/90">
+            {activePeriodSummary
+              ? `SAA ${activePeriodSummary.saaLabel ?? '-'} · TAA ${activePeriodSummary.taaLabel ?? '-'}`
+              : ''}
+          </span>
+          <span className="shrink-0">TAA 합계 {taaSum.toFixed(2)}%</span>
         </div>
       </div>
 

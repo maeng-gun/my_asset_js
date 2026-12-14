@@ -5,6 +5,7 @@ import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import {
   AllocationPolicyRow,
+  AlmConfigRow,
   CorridorRule,
   FactorCapBreach,
   LtcmaModelInputs,
@@ -12,9 +13,15 @@ import {
   MAJOR_9_KEYS,
   Major9Key,
   Weights9,
+  buildPeriodPreset,
+  formatPolicyPeriodLabel,
   sumWeights9,
 } from '@/lib/engine/alm-tpa-types'
-import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
+import {
+  AllocationParameterBundle,
+  ParameterSetRow,
+  formatModelCode,
+} from '@/lib/engine/parameter-types'
 import {
   computeBlackLittermanSAA,
   computeProportionalCorridor,
@@ -24,19 +31,33 @@ import { formatPercent } from '@/lib/utils'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
+  Calendar,
   ChevronDown,
   ChevronUp,
   Cpu,
+  Plus,
   RotateCcw,
+  Save,
   ShieldCheck,
   Sparkles,
+  Trash2,
 } from 'lucide-react'
+
+export interface PeriodFormState {
+  id: number | null
+  startDate: string
+  endDate: string
+  periodLabel: string
+  parameterSetId: number | null
+  rationale: string
+}
 
 interface SaaDesignerTabProps {
   currentTotalEval: number
   currentAmounts: Record<Major9Key, number>
   currentWeights: Weights9
   refWeights: Weights9
+  refSourceLabel: string
   saaWeights: Weights9
   setSaaWeights: (next: Weights9 | ((prev: Weights9) => Weights9)) => void
   ltcmaInputs: LtcmaModelInputs
@@ -51,9 +72,17 @@ interface SaaDesignerTabProps {
     maxSingleStockPct: number
   }
   allocationPolicies: AllocationPolicyRow[]
+  parameterSets: ParameterSetRow[]
+  almConfig: AlmConfigRow | null
+  saaForm: PeriodFormState
+  setSaaForm: (next: PeriodFormState | ((prev: PeriodFormState) => PeriodFormState)) => void
+  onSelectPolicyForEdit: (pol: AllocationPolicyRow) => void
+  onNewSaaPeriod: (presetYear?: number) => void
+  onSaveSaaPolicy: () => Promise<void>
+  onSaveRefOverride: (form: PeriodFormState) => Promise<void>
+  onDeletePolicy: (id: number) => Promise<void>
   alloRows: Array<Record<string, unknown>>
   unitMode: 'won' | 'man'
-  onSavePolicies: () => Promise<void>
   isSaving: boolean
   activeParams: AllocationParameterBundle
   onGoToParameters?: () => void
@@ -64,6 +93,7 @@ export function SaaDesignerTab({
   currentAmounts,
   currentWeights,
   refWeights,
+  refSourceLabel,
   saaWeights,
   setSaaWeights,
   ltcmaInputs,
@@ -72,14 +102,29 @@ export function SaaDesignerTab({
   minNonPensionDebtFloorPct,
   satelliteMetrics,
   allocationPolicies,
+  parameterSets,
+  saaForm,
+  setSaaForm,
+  onSelectPolicyForEdit,
+  onNewSaaPeriod,
+  onSaveSaaPolicy,
+  onSaveRefOverride,
+  onDeletePolicy,
   alloRows,
   unitMode,
-  onSavePolicies,
   isSaving,
   activeParams,
   onGoToParameters,
 }: SaaDesignerTabProps) {
   const [showLtcmaEditor, setShowLtcmaEditor] = useState(false)
+  const [showRefSnapshotForm, setShowRefSnapshotForm] = useState(false)
+  const [refSnapStart, setRefSnapStart] = useState(`${new Date().getFullYear()}-01-01`)
+  const [refSnapEnd, setRefSnapEnd] = useState(`${new Date().getFullYear()}-12-31`)
+  const [refSnapLabel, setRefSnapLabel] = useState(`${new Date().getFullYear()} Ref`)
+  const [refSnapSetId, setRefSnapSetId] = useState<number | null>(
+    activeParams.domainSets?.REF?.id ?? null
+  )
+  const [refSnapRationale, setRefSnapRationale] = useState('')
   const [blResult, setBlResult] = useState(() =>
     computeBlackLittermanSAA(activeParams, {
       ltcmaOverride: ltcmaInputs,
@@ -87,6 +132,29 @@ export function SaaDesignerTab({
       minNonPensionDebtFloorPct,
     })
   )
+
+  const saaPolicies = useMemo(
+    () =>
+      allocationPolicies
+        .filter((p) => p.policy_type === 'SAA')
+        .sort((a, b) => (b.start_date || '').localeCompare(a.start_date || '')),
+    [allocationPolicies]
+  )
+  const saaModelSets = useMemo(
+    () => parameterSets.filter((s) => (s.domain || 'COMMON') === 'SAA'),
+    [parameterSets]
+  )
+  const refModelSets = useMemo(
+    () => parameterSets.filter((s) => (s.domain || 'COMMON') === 'REF'),
+    [parameterSets]
+  )
+  const modelMap = useMemo(() => {
+    const m = new Map<number, ParameterSetRow>()
+    for (const s of parameterSets) m.set(s.id, s)
+    return m
+  }, [parameterSets])
+  const todayStr = new Date().toISOString().slice(0, 10)
+  const thisYear = new Date().getFullYear()
 
   const fmtMoney = (val: number) => {
     if (unitMode === 'man') return Math.round(val / 10_000).toLocaleString('ko-KR')
@@ -186,14 +254,96 @@ export function SaaDesignerTab({
 
   return (
     <div className="space-y-6">
-      {/* 1층 TPA 레퍼런스 & 리스크 가드레일 경보판 */}
+      {/* 1층 Ref 기준 포트폴리오 & 리스크 가드레일 경보판 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card className="border-sky-500/20">
           <CardHeader
-            title="1층 TPA 레퍼런스 포트폴리오 (75:25 기준선)"
-            subtitle="글로벌 올컨트리 주식(환노출 원화환산) 75% + 국내 종합채권 25%"
+            title={`1층 Ref 기준 포트폴리오 (${refSourceLabel})`}
+            subtitle={`글라이드패스 자동 파생 + 선진/신흥(${activeParams.refPolicy.dmEmSplitRatio.dm}:${activeParams.refPolicy.dmEmSplitRatio.em}) · ${activeParams.refPolicy.bondAssetKey}`}
+            action={
+              <button
+                type="button"
+                onClick={() => setShowRefSnapshotForm((v) => !v)}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 cursor-pointer"
+              >
+                {showRefSnapshotForm ? '스냅샷 닫기' : '기간 Ref 스냅샷 저장'}
+              </button>
+            }
           />
           <CardBody className="space-y-3">
+            {showRefSnapshotForm && (
+              <div className="p-3 rounded-xl bg-slate-950/80 border border-sky-700/40 space-y-2.5 text-xs">
+                <div className="text-[11px] text-sky-300 font-semibold">
+                  특정 기간 Ref 비중 고정 스냅샷 (글라이드패스 자동 산출 대신 DM:EM 분할·채권키 변경 고정 시 사용)
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <input
+                    type="date"
+                    value={refSnapStart}
+                    onChange={(e) => {
+                      const s = e.target.value
+                      setRefSnapStart(s)
+                      setRefSnapLabel(`${formatPolicyPeriodLabel(s, refSnapEnd)} Ref`)
+                    }}
+                    className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 [color-scheme:dark]"
+                  />
+                  <input
+                    type="date"
+                    value={refSnapEnd}
+                    onChange={(e) => {
+                      const end = e.target.value
+                      setRefSnapEnd(end)
+                      setRefSnapLabel(`${formatPolicyPeriodLabel(refSnapStart, end)} Ref`)
+                    }}
+                    className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 [color-scheme:dark]"
+                  />
+                  <input
+                    type="text"
+                    value={refSnapLabel}
+                    onChange={(e) => setRefSnapLabel(e.target.value)}
+                    placeholder="예: 2027 Ref"
+                    className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 font-mono"
+                  />
+                  <select
+                    value={refSnapSetId ?? ''}
+                    onChange={(e) => setRefSnapSetId(Number(e.target.value) || null)}
+                    className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100"
+                  >
+                    {refModelSets.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {formatModelCode(s)} ({s.status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={refSnapRationale}
+                    onChange={(e) => setRefSnapRationale(e.target.value)}
+                    placeholder="변경 사유 (예: DM:EM 85:15 조정 반영)"
+                    className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-200"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() =>
+                      onSaveRefOverride({
+                        id: null,
+                        startDate: refSnapStart,
+                        endDate: refSnapEnd,
+                        periodLabel: refSnapLabel,
+                        parameterSetId: refSnapSetId,
+                        rationale: refSnapRationale,
+                      })
+                    }
+                    className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Ref 스냅샷 저장
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-4 gap-2 text-center font-mono">
               <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
                 <div className="text-[10px] text-slate-400 font-sans">기대수익률</div>
@@ -507,8 +657,139 @@ export function SaaDesignerTab({
           </CardBody>
         )}
 
-        {/* 9대 자산군 SAA 편집 테이블 */}
+        {/* SAA 기간 귀속 & 모델 바인딩 바 + 9대 자산군 SAA 편집 테이블 */}
         <CardBody className="p-0 overflow-auto">
+          <div className="p-4 bg-slate-950/70 border-b border-slate-800 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Calendar className="w-4 h-4 text-sky-400" />
+                <span className="font-semibold text-slate-200">SAA 적용 기간 & 모델 귀속:</span>
+                <select
+                  value={saaForm.id ?? 'new'}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    if (val === 'new') {
+                      onNewSaaPeriod(thisYear + 1)
+                    } else {
+                      const found = saaPolicies.find((p) => String(p.id) === val)
+                      if (found) onSelectPolicyForEdit(found)
+                    }
+                  }}
+                  className="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-100 font-medium"
+                >
+                  {saaPolicies.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      [{p.period_label}] {p.start_date} ~ {p.end_date}
+                    </option>
+                  ))}
+                  <option value="new">+ 신규 SAA 기간 작성</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => onNewSaaPeriod(thisYear + 1)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" /> 신규 연도
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[thisYear, thisYear + 1, thisYear + 2].map((yr) => (
+                  <button
+                    key={yr}
+                    type="button"
+                    onClick={() => {
+                      const preset = buildPeriodPreset('annual', yr)
+                      setSaaForm((prev) => ({
+                        ...prev,
+                        startDate: preset.startDate,
+                        endDate: preset.endDate,
+                        periodLabel: preset.periodLabel,
+                      }))
+                    }}
+                    className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono cursor-pointer"
+                  >
+                    {yr} 연간
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-end">
+              <div>
+                <label className="text-[11px] text-slate-400 block mb-1">시작일</label>
+                <input
+                  type="date"
+                  value={saaForm.startDate}
+                  onChange={(e) => {
+                    const s = e.target.value
+                    setSaaForm((prev) => ({
+                      ...prev,
+                      startDate: s,
+                      periodLabel: formatPolicyPeriodLabel(s, prev.endDate),
+                    }))
+                  }}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 [color-scheme:dark]"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-400 block mb-1">종료일</label>
+                <input
+                  type="date"
+                  value={saaForm.endDate}
+                  onChange={(e) => {
+                    const end = e.target.value
+                    setSaaForm((prev) => ({
+                      ...prev,
+                      endDate: end,
+                      periodLabel: formatPolicyPeriodLabel(prev.startDate, end),
+                    }))
+                  }}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 [color-scheme:dark]"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-400 block mb-1">기간 레이블</label>
+                <input
+                  type="text"
+                  value={saaForm.periodLabel}
+                  onChange={(e) => setSaaForm((prev) => ({ ...prev, periodLabel: e.target.value }))}
+                  placeholder="예: 2027"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 font-mono text-sky-300"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-400 block mb-1">귀속 SAA 모델</label>
+                <select
+                  value={saaForm.parameterSetId ?? ''}
+                  onChange={(e) =>
+                    setSaaForm((prev) => ({
+                      ...prev,
+                      parameterSetId: Number(e.target.value) || null,
+                    }))
+                  }
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100"
+                >
+                  {saaModelSets.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {formatModelCode(s)} ({s.status})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="col-span-2">
+                <label className="text-[11px] text-slate-400 block mb-1">정책 근거 메모</label>
+                <input
+                  type="text"
+                  value={saaForm.rationale}
+                  onChange={(e) => setSaaForm((prev) => ({ ...prev, rationale: e.target.value }))}
+                  placeholder="예: 2027년 LTCMA 기반 BL 최적화"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-200"
+                />
+              </div>
+            </div>
+          </div>
+
           <div className="px-4 py-2.5 bg-slate-900/70 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-slate-400">
               비례 리밸런싱 밴드 공식:{' '}
@@ -524,12 +805,27 @@ export function SaaDesignerTab({
               >
                 SAA 비중 합계: {saaSum.toFixed(2)}%
               </span>
+              {saaForm.id !== null && (
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => {
+                    if (saaForm.id && confirm(`[${saaForm.periodLabel}] SAA 기간 정책을 삭제할까요?`)) {
+                      onDeletePolicy(saaForm.id)
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950/50 hover:bg-rose-900/60 text-rose-300 border border-rose-700/40 font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> 삭제
+                </button>
+              )}
               <button
-                onClick={onSavePolicies}
+                onClick={onSaveSaaPolicy}
                 disabled={isSaving || Math.abs(saaSum - 100) > 0.05}
-                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-50 cursor-pointer"
               >
-                SAA/TAA 정책 저장
+                <Save className="w-3.5 h-3.5" />
+                {saaForm.id ? `[${saaForm.periodLabel}] SAA 수정 저장` : `[${saaForm.periodLabel}] SAA 신규 저장`}
               </button>
             </div>
           </div>
@@ -665,49 +961,97 @@ export function SaaDesignerTab({
 
         <Card>
           <CardHeader
-            title="정책 버전 이력 (allocation_policies & allo_table)"
-            subtitle="저장된 9대 자산군 정책 및 레거시 6컬럼 스냅샷 불러오기"
+            title="기간별 정책 타임라인 (allocation_policies)"
+            subtitle="행 클릭 시 해당 기간의 SAA/TAA/Ref 편집기로 불러옵니다 (비중첩 기간 제약 적용)"
           />
           <CardBody className="p-0 overflow-auto max-h-[340px]">
             <table className="w-full text-xs text-left border-collapse">
-              <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800">
+              <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
                 <tr>
-                  <th className="py-2 px-3">기준일</th>
+                  <th className="py-2 px-3">적용기간</th>
                   <th className="py-2 px-2">구분</th>
+                  <th className="py-2 px-2">모델</th>
                   <th className="py-2 px-2 text-right">β_eq</th>
                   <th className="py-2 px-3">근거 요약</th>
                   <th className="py-2 px-2 text-center">상태</th>
+                  <th className="py-2 px-2 text-center">삭제</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
-                {allocationPolicies.map((pol, idx) => (
-                  <tr key={pol.id ?? idx} className="hover:bg-slate-800/40">
-                    <td className="py-2 px-3 font-mono text-slate-300">{pol.effective_date}</td>
-                    <td className="py-2 px-2 font-semibold text-sky-400">{pol.policy_type}</td>
-                    <td className="py-2 px-2 text-right font-mono text-slate-300">
-                      {pol.equity_eq_beta_pct ? `${Number(pol.equity_eq_beta_pct).toFixed(2)}%` : '-'}
-                    </td>
-                    <td className="py-2 px-3 text-slate-400 max-w-[220px] truncate" title={pol.rationale || ''}>
-                      {pol.rationale || '-'}
-                    </td>
-                    <td className="py-2 px-2 text-center">
-                      {pol.is_current ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                          현행
-                        </span>
-                      ) : (
-                        <span className="text-[10px] text-slate-500">이력</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {allocationPolicies.map((pol, idx) => {
+                  const sDate = (pol.start_date || pol.effective_date || '').slice(0, 10)
+                  const eDate = (pol.end_date || pol.effective_date || '').slice(0, 10)
+                  const isActiveNow = sDate <= todayStr && todayStr <= eDate
+                  const isFuture = sDate > todayStr
+                  const boundSet = pol.parameter_set_id ? modelMap.get(pol.parameter_set_id) : undefined
+                  return (
+                    <tr
+                      key={pol.id ?? idx}
+                      onClick={() => onSelectPolicyForEdit(pol)}
+                      className="hover:bg-slate-800/40 cursor-pointer"
+                    >
+                      <td className="py-2 px-3 whitespace-nowrap">
+                        <div className="font-mono font-semibold text-slate-200">
+                          {pol.period_label || sDate}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500">
+                          {sDate} ~ {eDate}
+                        </div>
+                      </td>
+                      <td className="py-2 px-2 font-semibold text-sky-400">{pol.policy_type}</td>
+                      <td className="py-2 px-2 font-mono text-[11px] text-slate-300 whitespace-nowrap">
+                        {boundSet ? formatModelCode(boundSet) : pol.parameter_set_id ? `#${pol.parameter_set_id}` : '-'}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono text-slate-300">
+                        {pol.equity_eq_beta_pct ? `${Number(pol.equity_eq_beta_pct).toFixed(2)}%` : '-'}
+                      </td>
+                      <td className="py-2 px-3 text-slate-400 max-w-[200px] truncate" title={pol.rationale || ''}>
+                        {pol.rationale || '-'}
+                      </td>
+                      <td className="py-2 px-2 text-center whitespace-nowrap">
+                        {isActiveNow ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                            적용중
+                          </span>
+                        ) : isFuture ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                            예정
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-slate-500">종료</span>
+                        )}
+                      </td>
+                      <td className="py-2 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                        {pol.id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (
+                                pol.id &&
+                                confirm(`[${pol.period_label || sDate}] ${pol.policy_type} 정책을 삭제하시겠습니까?`)
+                              ) {
+                                onDeletePolicy(pol.id)
+                              }
+                            }}
+                            className="p-1 rounded hover:bg-slate-700 text-rose-400 cursor-pointer"
+                            title="삭제"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
                 {allocationPolicies.length === 0 &&
                   alloRows.map((r, i) => (
                     <tr key={i}>
                       <td className="py-2 px-3 font-mono text-slate-300">{String(r.배분일자 || '')}</td>
                       <td className="py-2 px-2 text-emerald-400">{String(r.구분 || '')}</td>
+                      <td className="py-2 px-2">-</td>
                       <td className="py-2 px-2 text-right">-</td>
                       <td className="py-2 px-3 text-slate-400">레거시 allo_table 행</td>
+                      <td className="py-2 px-2 text-center">-</td>
                       <td className="py-2 px-2 text-center">-</td>
                     </tr>
                   ))}

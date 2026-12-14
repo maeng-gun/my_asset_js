@@ -17,20 +17,28 @@ import {
   FactorWeightDraft,
   LtcmaModelInputs,
   Major9Key,
+  PolicyPeriodType,
   RiskFactorRow,
   TaaScorecard4Axis,
   Weights9,
   aggregate9ToAllo6,
   computeEquityEqBeta,
+  formatPolicyPeriodLabel,
   formatPrimaryFactorSummary,
+  inferPeriodType,
+  sumWeights9,
   validateMeceFactorWeights,
 } from '@/lib/engine/alm-tpa-types'
 import {
+  ALL_PARAMETER_DOMAINS,
   AllocationParameterBundle,
+  ParameterDomain,
   ParameterGroup,
   ParameterSetRow,
   ParameterSourceType,
   ParameterValueRow,
+  formatModelCode,
+  getDomainForParam,
   hydrateParameterBundle,
 } from '@/lib/engine/parameter-types'
 
@@ -642,11 +650,139 @@ export async function getAllocationPolicies(): Promise<AllocationPolicyRow[]> {
   const { data, error } = await supabase
     .from(TABLES.allocation_policies)
     .select('*')
-    .order('effective_date', { ascending: false })
+    .order('policy_type', { ascending: true })
+    .order('start_date', { ascending: false })
     .order('id', { ascending: false })
 
   if (error) throw new Error(`[getAllocationPolicies] ${error.message}`)
   return (data || []) as AllocationPolicyRow[]
+}
+
+export interface UpsertAllocationPolicyInput {
+  id?: number | null
+  policyType: 'REF' | 'SAA' | 'TAA'
+  startDate: string
+  endDate: string
+  periodType?: PolicyPeriodType
+  periodLabel?: string
+  effectiveDate?: string
+  parameterSetId: number | null
+  weights9: Weights9
+  corridorRule: CorridorRule
+  betaEqMap: Record<Major9Key, number>
+  ltcmaInputs?: LtcmaModelInputs | null
+  taaScorecard?: TaaScorecard4Axis | null
+  rationale?: string | null
+  mirrorAlloTable?: boolean
+}
+
+export async function upsertAllocationPolicy(input: UpsertAllocationPolicyInput): Promise<AllocationPolicyRow> {
+  const supabase = createAdminClient()
+  const startDate = input.startDate.slice(0, 10)
+  const endDate = input.endDate.slice(0, 10)
+  if (!startDate || !endDate || startDate > endDate) {
+    throw new Error(`적용 기간이 올바르지 않습니다. (${startDate} ~ ${endDate})`)
+  }
+  const weightSum = sumWeights9(input.weights9)
+  if (Math.abs(weightSum - 100) > 0.05) {
+    throw new Error(`${input.policyType} 비중 합계가 100.00%여야 합니다. (현재 ${weightSum.toFixed(2)}%)`)
+  }
+
+  // Overlap check against existing policies of the same policy_type
+  const { data: existingOfType, error: listErr } = await supabase
+    .from(TABLES.allocation_policies)
+    .select('id, start_date, end_date, period_label')
+    .eq('policy_type', input.policyType)
+
+  if (listErr) throw new Error(`[upsertAllocationPolicy:check] ${listErr.message}`)
+
+  for (const row of existingOfType || []) {
+    if (input.id && Number(row.id) === Number(input.id)) continue
+    const rStart = String(row.start_date || '').slice(0, 10)
+    const rEnd = String(row.end_date || '').slice(0, 10)
+    if (rStart && rEnd && rStart <= endDate && startDate <= rEnd) {
+      throw new Error(
+        `기존 ${input.policyType} 기간 [${row.period_label || `${rStart}~${rEnd}`}] (${rStart} ~ ${rEnd})과 기간이 겹칩니다. 기존 기간을 수정하거나 겹치지 않게 지정하세요.`
+      )
+    }
+  }
+
+  const periodType = input.periodType || inferPeriodType(startDate, endDate)
+  const periodLabel = input.periodLabel?.trim() || formatPolicyPeriodLabel(startDate, endDate)
+  const todayStr = new Date().toISOString().slice(0, 10)
+  const effectiveDate = input.effectiveDate?.slice(0, 10) || startDate
+  const coversToday = startDate <= todayStr && todayStr <= endDate
+  const nowIso = new Date().toISOString()
+
+  if (coversToday) {
+    await supabase
+      .from(TABLES.allocation_policies)
+      .update({ is_current: false, updated_at: nowIso })
+      .eq('policy_type', input.policyType)
+      .eq('is_current', true)
+  }
+
+  const record = {
+    effective_date: effectiveDate,
+    start_date: startDate,
+    end_date: endDate,
+    period_type: periodType,
+    period_label: periodLabel,
+    policy_type: input.policyType,
+    weights_9: input.weights9,
+    corridor_rule: input.corridorRule,
+    ltcma_inputs: input.policyType === 'SAA' ? (input.ltcmaInputs ?? null) : null,
+    taa_scorecard: input.policyType === 'TAA' ? (input.taaScorecard ?? null) : null,
+    equity_eq_beta_pct: computeEquityEqBeta(input.weights9, input.betaEqMap),
+    parameter_set_id: input.parameterSetId,
+    rationale:
+      input.rationale?.trim() ||
+      (input.policyType === 'REF'
+        ? `1층 Ref 기준 (${periodLabel})`
+        : input.policyType === 'SAA'
+        ? `2층-A SAA (${periodLabel})`
+        : `2층-B TAA (${periodLabel})`),
+    is_current: coversToday,
+    updated_at: nowIso,
+  }
+
+  let savedRow: AllocationPolicyRow
+  if (input.id) {
+    const { data, error: updErr } = await supabase
+      .from(TABLES.allocation_policies)
+      .update(record)
+      .eq('id', input.id)
+      .select('*')
+      .single()
+    if (updErr || !data) {
+      throw new Error(`[upsertAllocationPolicy:update] ${updErr?.message || '수정 실패'}`)
+    }
+    savedRow = data as AllocationPolicyRow
+  } else {
+    const { data, error: insErr } = await supabase
+      .from(TABLES.allocation_policies)
+      .insert({ ...record, created_at: nowIso })
+      .select('*')
+      .single()
+    if (insErr || !data) {
+      throw new Error(`[upsertAllocationPolicy:insert] ${insErr?.message || '저장 실패'}`)
+    }
+    savedRow = data as AllocationPolicyRow
+  }
+
+  // Backward-compatible mirroring to 6-column legacy allo_table when policy covers today & SAA/TAA
+  if (input.mirrorAlloTable !== false && coversToday && (input.policyType === 'SAA' || input.policyType === 'TAA')) {
+    await saveAlloStrategy(input.policyType, aggregate9ToAllo6(input.weights9), todayStr)
+  }
+
+  return savedRow
+}
+
+export async function deleteAllocationPolicy(id: number): Promise<boolean> {
+  const supabase = createAdminClient()
+  const { error } = await supabase.from(TABLES.allocation_policies).delete().eq('id', id)
+  if (error) throw new Error(`[deleteAllocationPolicy] ${error.message}`)
+  return true
 }
 
 export interface SaveAllocationPoliciesInput {
@@ -665,98 +801,62 @@ export interface SaveAllocationPoliciesInput {
 }
 
 export async function saveAllocationPolicies(input: SaveAllocationPoliciesInput) {
-  const supabase = createAdminClient()
-  const effectiveDate = input.effectiveDate || new Date().toISOString().slice(0, 10)
-  const corridorRule: CorridorRule = input.corridorRule
-  const nowIso = new Date().toISOString()
+  const todayStr = input.effectiveDate || new Date().toISOString().slice(0, 10)
+  const year = parseInt(todayStr.slice(0, 4), 10) || new Date().getFullYear()
+  const month = parseInt(todayStr.slice(5, 7), 10) || 1
+  const q = Math.floor((month - 1) / 3) + 1
+  const qStartMonth = (q - 1) * 3 + 1
+  const qEndMonth = q * 3
+  const qEndDay = new Date(Date.UTC(year, qEndMonth, 0)).getUTCDate()
 
-  const policiesToSave: Array<{
-    policy_type: 'REF' | 'SAA' | 'TAA'
-    weights_9: Weights9
-    ltcma_inputs: LtcmaModelInputs | null
-    taa_scorecard: TaaScorecard4Axis | null
-    rationale: string | null
-  }> = []
-
-  if (input.refWeights) {
-    policiesToSave.push({
-      policy_type: 'REF',
-      weights_9: input.refWeights,
-      ltcma_inputs: null,
-      taa_scorecard: null,
-      rationale:
-        input.rationaleRef ||
-        '1층 TPA 레퍼런스: 글로벌 올컨트리 주식(환노출 원화환산) + 국내 종합채권',
-    })
-  }
-
-  policiesToSave.push({
-    policy_type: 'SAA',
-    weights_9: input.saaWeights,
-    ltcma_inputs: input.ltcmaInputs ?? null,
-    taa_scorecard: null,
-    rationale: input.rationaleSaa || '2층-A 9대 자산군 장기 SAA 목표비중',
+  await upsertAllocationPolicy({
+    policyType: 'SAA',
+    startDate: `${year}-01-01`,
+    endDate: `${year}-12-31`,
+    periodType: 'annual',
+    periodLabel: `${year}`,
+    effectiveDate: todayStr,
+    parameterSetId: input.parameterSetId,
+    weights9: input.saaWeights,
+    corridorRule: input.corridorRule,
+    betaEqMap: input.betaEqMap,
+    ltcmaInputs: input.ltcmaInputs ?? null,
+    rationale: input.rationaleSaa,
+    mirrorAlloTable: true,
   })
 
-  policiesToSave.push({
-    policy_type: 'TAA',
-    weights_9: input.taaWeights,
-    ltcma_inputs: null,
-    taa_scorecard: input.taaScorecard ?? null,
-    rationale: input.rationaleTaa || '2층-B 4축 스코어카드 기반 TAA 목표비중',
+  await upsertAllocationPolicy({
+    policyType: 'TAA',
+    startDate: `${year}-${String(qStartMonth).padStart(2, '0')}-01`,
+    endDate: `${year}-${String(qEndMonth).padStart(2, '0')}-${String(qEndDay).padStart(2, '0')}`,
+    periodType: 'quarterly',
+    periodLabel: `${year}Q${q}`,
+    effectiveDate: todayStr,
+    parameterSetId: input.parameterSetId,
+    weights9: input.taaWeights,
+    corridorRule: input.corridorRule,
+    betaEqMap: input.betaEqMap,
+    taaScorecard: input.taaScorecard ?? null,
+    rationale: input.rationaleTaa,
+    mirrorAlloTable: true,
   })
-
-  for (const item of policiesToSave) {
-    const { error: deactivateErr } = await supabase
-      .from(TABLES.allocation_policies)
-      .update({ is_current: false, updated_at: nowIso })
-      .eq('policy_type', item.policy_type)
-      .eq('is_current', true)
-
-    if (deactivateErr) {
-      throw new Error(`[saveAllocationPolicies:deactivate:${item.policy_type}] ${deactivateErr.message}`)
-    }
-
-    const { error: insertErr } = await supabase.from(TABLES.allocation_policies).insert({
-      effective_date: effectiveDate,
-      policy_type: item.policy_type,
-      weights_9: item.weights_9,
-      corridor_rule: corridorRule,
-      ltcma_inputs: item.ltcma_inputs,
-      taa_scorecard: item.taa_scorecard,
-      equity_eq_beta_pct: computeEquityEqBeta(item.weights_9, input.betaEqMap),
-      parameter_set_id: input.parameterSetId,
-      rationale: item.rationale,
-      is_current: true,
-      created_at: nowIso,
-      updated_at: nowIso,
-    })
-
-    if (insertErr) {
-      throw new Error(`[saveAllocationPolicies:insert:${item.policy_type}] ${insertErr.message}`)
-    }
-  }
-
-  // Backward-compatible mirroring to 6-column legacy allo_table
-  await saveBothAlloStrategies(
-    aggregate9ToAllo6(input.saaWeights),
-    aggregate9ToAllo6(input.taaWeights),
-    effectiveDate
-  )
 
   return true
 }
 
 // ==============================================================================
-// Model Parameter Sets & Values (Zero-Hardcoding DB SSOT)
+// Model Parameter Sets & Values (4-Domain Independent DB SSOT)
 // ==============================================================================
 
-export async function getParameterSets(): Promise<ParameterSetRow[]> {
+export async function getParameterSets(domain?: ParameterDomain): Promise<ParameterSetRow[]> {
   const supabase = createAdminClient()
-  const { data, error } = await supabase
-    .from(TABLES.parameter_sets)
-    .select('*')
-    .order('created_at', { ascending: false })
+  let query = supabase.from(TABLES.parameter_sets).select('*')
+  if (domain) {
+    query = query.eq('domain', domain)
+  }
+  const { data, error } = await query
+    .order('domain', { ascending: true })
+    .order('domain_version', { ascending: false })
     .order('id', { ascending: false })
 
   if (error) throw new Error(`[getParameterSets] ${error.message}`)
@@ -789,50 +889,99 @@ export async function getParameterSetDetail(setId: number): Promise<{
   }
 }
 
-export async function getActiveParameterBundle(): Promise<AllocationParameterBundle | null> {
+export async function getParameterBundleForModels(
+  overrides?: Partial<Record<ParameterDomain, number | null | undefined>>
+): Promise<AllocationParameterBundle | null> {
   const supabase = createAdminClient()
-  const [{ data: activeSet, error: setErr }, almConfig] = await Promise.all([
-    supabase
-      .from(TABLES.parameter_sets)
-      .select('*')
-      .eq('status', 'active')
-      .maybeSingle(),
+  const [{ data: activeSets, error: setErr }, almConfig] = await Promise.all([
+    supabase.from(TABLES.parameter_sets).select('*').eq('status', 'active'),
     getAlmConfig(),
   ])
 
-  if (setErr) throw new Error(`[getActiveParameterBundle:set] ${setErr.message}`)
-  if (!activeSet) return null
+  if (setErr) throw new Error(`[getParameterBundleForModels:active] ${setErr.message}`)
+  const activeRows = (activeSets || []) as ParameterSetRow[]
+  if (activeRows.length === 0) return null
+
+  const domainSets: Partial<Record<ParameterDomain, ParameterSetRow>> = {}
+  for (const row of activeRows) {
+    const dom = (row.domain || 'COMMON') as ParameterDomain
+    domainSets[dom] = row
+  }
+
+  // Apply explicit model overrides (e.g. historical SAA #1 or TAA #2 bound to a period policy)
+  const overrideIds = ALL_PARAMETER_DOMAINS.map((d) => overrides?.[d]).filter(
+    (id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0
+  )
+
+  if (overrideIds.length > 0) {
+    const { data: overrideRows, error: ovErr } = await supabase
+      .from(TABLES.parameter_sets)
+      .select('*')
+      .in('id', overrideIds)
+    if (ovErr) throw new Error(`[getParameterBundleForModels:overrides] ${ovErr.message}`)
+    for (const r of (overrideRows || []) as ParameterSetRow[]) {
+      const dom = (r.domain || 'COMMON') as ParameterDomain
+      if (overrides?.[dom] === r.id) {
+        domainSets[dom] = r
+      }
+    }
+  }
+
+  // Require all 4 domains to have a resolved set (unless legacy single COMMON set fallback)
+  const selectedIds = Array.from(
+    new Set(
+      Object.values(domainSets)
+        .filter((s): s is ParameterSetRow => Boolean(s))
+        .map((s) => s.id)
+    )
+  )
+  if (selectedIds.length === 0) return null
 
   const { data: valRows, error: valErr } = await supabase
     .from(TABLES.parameter_values)
     .select('*')
-    .eq('set_id', activeSet.id)
+    .in('set_id', selectedIds)
     .order('id', { ascending: true })
 
-  if (valErr) throw new Error(`[getActiveParameterBundle:values] ${valErr.message}`)
+  if (valErr) throw new Error(`[getParameterBundleForModels:values] ${valErr.message}`)
 
-  return hydrateParameterBundle(
-    activeSet as ParameterSetRow,
-    (valRows || []) as ParameterValueRow[],
-    almConfig
-  )
+  return hydrateParameterBundle(domainSets, (valRows || []) as ParameterValueRow[], almConfig)
+}
+
+export async function getActiveParameterBundle(): Promise<AllocationParameterBundle | null> {
+  return getParameterBundleForModels()
 }
 
 export async function createManualProposedSet(
   baseSetId: number,
   versionLabel: string,
-  notes?: string
+  notes?: string,
+  domainOverride?: ParameterDomain
 ): Promise<number> {
   const supabase = createAdminClient()
   const detail = await getParameterSetDetail(baseSetId)
   if (!detail) throw new Error(`기준 파라미터 세트(#${baseSetId})를 찾을 수 없습니다.`)
 
+  const domain = domainOverride || (detail.set.domain as ParameterDomain) || 'COMMON'
+  const { data: maxVerRow } = await supabase
+    .from(TABLES.parameter_sets)
+    .select('domain_version')
+    .eq('domain', domain)
+    .order('domain_version', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  const nextDomainVersion = Number(maxVerRow?.domain_version || 0) + 1
   const nowIso = new Date().toISOString()
   const todayStr = nowIso.slice(0, 10)
+  const defaultLabel = `${domain} #${nextDomainVersion} (${todayStr} 수기 초안)`
+
   const { data: insertedSet, error: insErr } = await supabase
     .from(TABLES.parameter_sets)
     .insert({
-      version_label: versionLabel.trim() || `${todayStr} 수기 편집 초안`,
+      domain,
+      domain_version: nextDomainVersion,
+      version_label: versionLabel.trim() || defaultLabel,
       as_of_date: todayStr,
       status: 'proposed',
       trigger_source: 'manual_clone',
@@ -849,7 +998,10 @@ export async function createManualProposedSet(
   }
 
   const newSetId = Number(insertedSet.id)
-  const cloneRows = detail.values.map((v) => ({
+  const domainValues = detail.values.filter(
+    (v) => getDomainForParam(v.param_group, v.param_key) === domain
+  )
+  const cloneRows = (domainValues.length > 0 ? domainValues : detail.values).map((v) => ({
     set_id: newSetId,
     param_group: v.param_group,
     param_key: v.param_key,
@@ -863,9 +1015,11 @@ export async function createManualProposedSet(
     updated_at: nowIso,
   }))
 
-  const { error: valInsErr } = await supabase.from(TABLES.parameter_values).insert(cloneRows)
-  if (valInsErr) {
-    throw new Error(`[createManualProposedSet:values] ${valInsErr.message}`)
+  if (cloneRows.length > 0) {
+    const { error: valInsErr } = await supabase.from(TABLES.parameter_values).insert(cloneRows)
+    if (valInsErr) {
+      throw new Error(`[createManualProposedSet:values] ${valInsErr.message}`)
+    }
   }
   return newSetId
 }
@@ -957,20 +1111,26 @@ export async function updateParameterValues(
 
 export async function approveParameterSet(setId: number): Promise<boolean> {
   const supabase = createAdminClient()
-  const [detail, almConfig] = await Promise.all([getParameterSetDetail(setId), getAlmConfig()])
+  const detail = await getParameterSetDetail(setId)
   if (!detail) throw new Error(`승인할 파라미터 세트(#${setId})를 찾을 수 없습니다.`)
   if (detail.set.status !== 'proposed' && detail.set.status !== 'draft') {
     throw new Error(`이미 '${detail.set.status}' 상태인 세트입니다.`)
   }
 
-  // Strict validation before activation
-  const bundle = hydrateParameterBundle(detail.set, detail.values, almConfig)
+  const targetDomain = (detail.set.domain || 'COMMON') as ParameterDomain
+
+  // Strict validation combined with active sets from the other 3 domains
+  const mergedBundle = await getParameterBundleForModels({ [targetDomain]: setId })
+  if (!mergedBundle) {
+    throw new Error(`${formatModelCode(detail.set)} 검증용 통합 파라미터 조합에 실패했습니다.`)
+  }
   const nowIso = new Date().toISOString()
 
-  // Demote current active -> archived
+  // Demote current active ONLY within the same domain -> archived
   const { error: archiveErr } = await supabase
     .from(TABLES.parameter_sets)
     .update({ status: 'archived', updated_at: nowIso })
+    .eq('domain', targetDomain)
     .eq('status', 'active')
 
   if (archiveErr) throw new Error(`[approveParameterSet:archive] ${archiveErr.message}`)
@@ -982,45 +1142,6 @@ export async function approveParameterSet(setId: number): Promise<boolean> {
     .eq('id', setId)
 
   if (promoErr) throw new Error(`[approveParameterSet:promote] ${promoErr.message}`)
-
-  // If Ref weights differ from current REF policy, record new REF policy linked to this set
-  const { data: curRef } = await supabase
-    .from(TABLES.allocation_policies)
-    .select('*')
-    .eq('policy_type', 'REF')
-    .eq('is_current', true)
-    .maybeSingle()
-
-  const curWeights = (curRef?.weights_9 || {}) as Record<string, number>
-  const refChanged = Object.entries(bundle.refWeights).some(
-    ([k, v]) => Math.abs((Number(curWeights[k]) || 0) - v) > 0.01
-  )
-
-  if (!curRef || refChanged) {
-    if (curRef) {
-      await supabase
-        .from(TABLES.allocation_policies)
-        .update({ is_current: false, updated_at: nowIso })
-        .eq('id', curRef.id)
-    }
-
-    const eqPct = Math.round(bundle.refPolicy.equityTotalPct)
-    const bondPct = 100 - eqPct
-    await supabase.from(TABLES.allocation_policies).insert({
-      effective_date: detail.set.as_of_date || nowIso.slice(0, 10),
-      policy_type: 'REF',
-      weights_9: bundle.refWeights,
-      corridor_rule: bundle.corridorRule,
-      ltcma_inputs: null,
-      taa_scorecard: null,
-      equity_eq_beta_pct: computeEquityEqBeta(bundle.refWeights, bundle.betaEqMap),
-      parameter_set_id: setId,
-      rationale: `1층 TPA 레퍼런스 (${eqPct}:${bondPct} · 글라이드패스/ACWI 분할 반영 — ${detail.set.version_label})`,
-      is_current: true,
-      created_at: nowIso,
-      updated_at: nowIso,
-    })
-  }
 
   return true
 }

@@ -61,7 +61,7 @@ export async function updateSession(request: NextRequest) {
   // 3. 이미 로그인한 사용자가 로그인 페이지 진입 시 대시보드로 이동
   if (user && isAuthRoute && pathname === '/auth/login') {
     const url = request.nextUrl.clone()
-    url.pathname = '/profit'
+    url.pathname = '/dashboard'
     return NextResponse.redirect(url)
   }
 
