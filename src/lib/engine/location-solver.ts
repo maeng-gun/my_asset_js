@@ -1,3 +1,4 @@
+import { computeNonPensionKrwBufferFromHoldings } from './alm-projection'
 import {
   AccountIpsRule,
   AccountLocationRequest,
@@ -14,6 +15,24 @@ import {
   isPensionSafeName,
 } from './alm-tpa-types'
 import { ALLOCATION_ACCOUNTS } from './types'
+
+const KRW_CASH_SUBROW_TYPES = new Set(['원화상품', '단기ETF', '원화'])
+
+/**
+ * 만기부채 원화 버퍼 적격 세부행 판별 (외화상품·현금 외환·fxOnly 계좌 만기채 제외)
+ */
+export function isKrwBufferEligibleSubRow(
+  sub: { 자산군: string; 세부자산군: string; 세부자산군2: string },
+  accountRule?: AccountIpsRule
+): boolean {
+  if (sub.자산군 === '채권' && sub.세부자산군 === '만기보유') {
+    return !accountRule?.fxOnly
+  }
+  if (sub.자산군 === '현금성') {
+    return KRW_CASH_SUBROW_TYPES.has(sub.세부자산군2)
+  }
+  return false
+}
 
 const CANONICAL_SUBROW: Record<Major9Key, { 자산군: string; 세부자산군: string; 세부자산군2: string; label: string }> = {
   선진국주식: { 자산군: '주식', 세부자산군: '선진국', 세부자산군2: '인덱스', label: '선진국 인덱스' },
@@ -105,6 +124,12 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
   }
 
   const targetTotalKrw = Math.max(0, currentTotalKrw + (Number(req.expectedInflowKrw) || 0))
+  const carveOutTargetKrw = Math.max(0, roundKrw(req.carveOutTargetKrw ?? 0))
+  const targetInvTotalKrw = Math.max(0, targetTotalKrw - carveOutTargetKrw)
+  const useHtmCarveOut = (req.nearestMaturityMonths ?? 24) > 12
+  const carveOutHtmKrw = carveOutTargetKrw > 0 && useHtmCarveOut ? carveOutTargetKrw : 0
+  const carveOutCashKrw = carveOutTargetKrw > 0 && !useHtmCarveOut ? carveOutTargetKrw : 0
+
   const currentMacro: Weights9 = createZeroWeights9()
   for (const m of MAJOR_9_KEYS) {
     currentMacro[m] = accounts.reduce((acc, a) => acc + curMatrix[a][m], 0)
@@ -113,14 +138,20 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
   const targetMacro: Weights9 = createZeroWeights9()
   const macroGap: Weights9 = createZeroWeights9()
   for (const m of MAJOR_9_KEYS) {
-    targetMacro[m] = roundKrw(targetTotalKrw * ((Number(req.targetWeights9[m]) || 0) / 100))
+    targetMacro[m] = roundKrw(targetInvTotalKrw * ((Number(req.targetWeights9[m]) || 0) / 100))
+  }
+  // Adjust rounding residual on 현금성자산 within pure investment total
+  const targetSum = MAJOR_9_KEYS.reduce((a, m) => a + targetMacro[m], 0)
+  const totalResidual = roundKrw(targetInvTotalKrw) - targetSum
+  targetMacro.현금성자산 += totalResidual
+
+  // Add LDI Carve-Out buffer to non-pension safe buckets
+  targetMacro.만기보유채권 += carveOutHtmKrw
+  targetMacro.현금성자산 += carveOutCashKrw
+
+  for (const m of MAJOR_9_KEYS) {
     macroGap[m] = targetMacro[m] - currentMacro[m]
   }
-  // Adjust rounding residual on 현금성자산
-  const targetSum = MAJOR_9_KEYS.reduce((a, m) => a + targetMacro[m], 0)
-  const totalResidual = roundKrw(targetTotalKrw) - targetSum
-  targetMacro.현금성자산 += totalResidual
-  macroGap.현금성자산 += totalResidual
 
   // Calculate initial DC/IRP safe assets (시장형채권 + 현금성자산 + safe TDF overrides)
   const dcIrpSafeBaseline: Record<string, number> = {}
@@ -197,7 +228,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
       internalCashPool[acct] = Math.max(0, curMatrix[acct].현금성자산)
     }
     let hubNewInflowPool = Math.max(0, Number(req.expectedInflowKrw) || 0)
-    const hubCashReserve = Math.max(0, targetMacro.현금성자산 * hubCashReserveRatio)
+    const hubCashReserve = Math.max(0, targetMacro.현금성자산 * hubCashReserveRatio, carveOutCashKrw)
     const hubDeployableCash = Math.max(0, internalCashPool[hubAcct] - hubCashReserve)
     internalCashPool[hubAcct] = hubDeployableCash
 
@@ -505,9 +536,16 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
             s.세부자산군2 === canon.세부자산군2
         ) ?? major.subRows[0]
 
-        // Prefer index subRow if already held in account
+        // Prefer index subRow if already held in account (skip FX cash subRows for non-fxOnly KRW cash additions)
         let maxCur = -1
         for (const sub of major.subRows) {
+          if (
+            m === '현금성자산' &&
+            !accountIpsRules[acct]?.fxOnly &&
+            !KRW_CASH_SUBROW_TYPES.has(sub.세부자산군2)
+          ) {
+            continue
+          }
           const rk = `${sub.자산군}_${sub.세부자산군}_${sub.세부자산군2}`
           const curVal = leafLookup[acct][m][rk] ?? 0
           if (curVal > maxCur && sub.세부자산군2 !== '종목') {
@@ -608,31 +646,61 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     }
   }
 
-  // Evaluate ALM & IPS constraints
+  // Evaluate ALM & IPS constraints (KRW-only buffer basis)
   const violations: ConstraintViolation[] = []
-  const nonPensionDebtBufferBeforeKrw = roundKrw(
-    nonPensionMortgageAccounts.reduce(
-      (sum, a) => sum + (curMatrix[a]?.만기보유채권 ?? 0) + (curMatrix[a]?.현금성자산 ?? 0),
-      0
-    )
-  )
-  const nonPensionDebtBufferAfterKrw = roundKrw(
-    nonPensionMortgageAccounts.reduce(
-      (sum, a) => sum + projectedVal(a, '만기보유채권') + projectedVal(a, '현금성자산'),
-      0
-    )
+  let nonPensionDebtBufferBeforeKrw: number
+  if (req.nonPensionKrwBufferBeforeKrw !== undefined) {
+    nonPensionDebtBufferBeforeKrw = roundKrw(req.nonPensionKrwBufferBeforeKrw)
+  } else if (holdings.length > 0) {
+    nonPensionDebtBufferBeforeKrw = computeNonPensionKrwBufferFromHoldings(
+      holdings,
+      nonPensionMortgageAccounts
+    ).totalBufferKrw
+  } else {
+    let beforeSum = 0
+    for (const major of MAJOR_9_ASSETS) {
+      if (major.key !== '만기보유채권' && major.key !== '현금성자산') continue
+      for (const sub of major.subRows) {
+        const rowKey = `${sub.자산군}_${sub.세부자산군}_${sub.세부자산군2}`
+        for (const acct of nonPensionMortgageAccounts) {
+          if (!isKrwBufferEligibleSubRow(sub, accountIpsRules[acct])) continue
+          beforeSum += leafLookup[acct]?.[major.key]?.[rowKey] ?? 0
+        }
+      }
+    }
+    nonPensionDebtBufferBeforeKrw = roundKrw(beforeSum)
+  }
+
+  let krwBufferDelta = 0
+  for (const major of MAJOR_9_ASSETS) {
+    if (major.key !== '만기보유채권' && major.key !== '현금성자산') continue
+    for (const sub of major.subRows) {
+      const rowKey = `${sub.자산군}_${sub.세부자산군}_${sub.세부자산군2}`
+      for (const acct of nonPensionMortgageAccounts) {
+        if (!isKrwBufferEligibleSubRow(sub, accountIpsRules[acct])) continue
+        const curSub = leafLookup[acct]?.[major.key]?.[rowKey] ?? 0
+        const cellKey = `${rowKey}_${acct}`
+        const nextSub = matrixOverrides[cellKey] !== undefined ? matrixOverrides[cellKey] : curSub
+        krwBufferDelta += nextSub - curSub
+      }
+    }
+  }
+  const nonPensionDebtBufferAfterKrw = Math.max(
+    0,
+    roundKrw(nonPensionDebtBufferBeforeKrw + krwBufferDelta)
   )
 
-  if (mortgageFloor > 0 && nonPensionDebtBufferAfterKrw < mortgageFloor) {
+  const floorCheckTarget = mortgageFloor > 0 ? mortgageFloor : carveOutTargetKrw
+  if (floorCheckTarget > 0 && nonPensionDebtBufferAfterKrw < floorCheckTarget) {
     violations.push({
       severity: 'warning',
       code: 'MATURITY_DEBT_BUFFER_SHORTFALL',
-      message: `비연금 인출가능 계좌(${nonPensionMortgageAccounts.join('·')})의 만기보유채권+현금성 합계(${Math.round(
+      message: `비연금적격계좌(${nonPensionMortgageAccounts.join('·')})의 원화 만기보유채권+현금성 합계(${Math.round(
         nonPensionDebtBufferAfterKrw / 10_000
-      ).toLocaleString()}만 원)가 만기상환 부채 상환 하한(${Math.round(
-        mortgageFloor / 10_000
+      ).toLocaleString()}만 원)가 만기상환 부채 목표 버퍼(${Math.round(
+        floorCheckTarget / 10_000
       ).toLocaleString()}만 원)에 ${Math.round(
-        (mortgageFloor - nonPensionDebtBufferAfterKrw) / 10_000
+        (floorCheckTarget - nonPensionDebtBufferAfterKrw) / 10_000
       ).toLocaleString()}만 원 부족합니다.`,
     })
   }
@@ -673,6 +741,9 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     violations,
     nonPensionDebtBufferBeforeKrw,
     nonPensionDebtBufferAfterKrw,
+    carveOutTargetKrw,
+    carveOutHtmKrw,
+    carveOutCashKrw,
     totalBuyKrw,
     totalSellKrw,
     unallocatedGapByMajor9,

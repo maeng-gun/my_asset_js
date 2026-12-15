@@ -1936,7 +1936,14 @@ export function ParameterManagerTab({
               <Card>
                 <CardHeader
                   title="11계좌별 IPS 규정 (account_ips.account_rule)"
-                  subtitle="허용 자산군, 세율 페널티, 추가납입·인출 가능 여부, 위험자산 한도(70%), 만기부채 상환 버퍼 포함 여부"
+                  subtitle="허용 자산군, 세율 페널티, 추가납입·인출 가능 여부, 위험자산 한도(70%) — 만기부채 버퍼 대상은 운용기록 > 구분항목 관리(비연금적격계좌)와 자동 연동됩니다"
+                  action={
+                    activeBundle && (
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-950/50 border border-emerald-700/40 text-[11px] text-emerald-300">
+                        비연금적격계좌 SSOT 연동: {activeBundle.nonPensionMortgageAccounts.join(' · ') || '없음'}
+                      </span>
+                    )
+                  }
                 />
                 <CardBody className="p-0 overflow-auto">
                   <table className="w-full text-xs text-left border-collapse">
@@ -1946,7 +1953,12 @@ export function ParameterManagerTab({
                         <th className="py-2.5 px-2">명의 / Wrapper</th>
                         <th className="py-2.5 px-2 text-center">추가납입</th>
                         <th className="py-2.5 px-2 text-center">인출</th>
-                        <th className="py-2.5 px-2 text-center">만기부채버퍼</th>
+                        <th className="py-2.5 px-2 text-center">
+                          <div>만기부채버퍼</div>
+                          <div className="text-[9px] font-normal text-emerald-400">
+                            구분항목 자동연동
+                          </div>
+                        </th>
                         <th className="py-2.5 px-2 text-right">위험자산한도</th>
                         <th className="py-2.5 px-2 text-right">매도세율</th>
                         <th className="py-2.5 px-3">허용 9대 자산군</th>
@@ -2012,17 +2024,23 @@ export function ParameterManagerTab({
                                 />
                               </td>
                               <td className="py-2 px-2 text-center">
-                                <input
-                                  type="checkbox"
-                                  disabled={!isEditable}
-                                  checked={Boolean(rule.includeInMaturityDebtBuffer)}
-                                  onChange={(e) =>
-                                    setVal('account_ips', 'account_rule', v.asset_scope, {
-                                      ...rule,
-                                      includeInMaturityDebtBuffer: e.target.checked,
-                                    })
-                                  }
-                                />
+                                {(() => {
+                                  const isLinked = activeBundle
+                                    ? activeBundle.nonPensionMortgageAccounts.includes(rule.account)
+                                    : Boolean(rule.includeInMaturityDebtBuffer)
+                                  return (
+                                    <span
+                                      title="운용기록 > 구분항목 관리(비연금적격계좌)에서 자동 연동됩니다"
+                                      className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                                        isLinked
+                                          ? 'bg-emerald-950/50 text-emerald-300 border-emerald-700/40'
+                                          : 'bg-slate-900 text-slate-500 border-slate-800'
+                                      }`}
+                                    >
+                                      {isLinked ? '연동(비연금적격)' : '제외'}
+                                    </span>
+                                  )
+                                })()}
                               </td>
                               <td className="py-2 px-2 text-right font-mono">
                                 {rule.riskyAssetLimit !== null

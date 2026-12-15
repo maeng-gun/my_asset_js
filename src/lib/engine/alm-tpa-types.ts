@@ -368,6 +368,64 @@ export interface AlmTaxOffsets {
   note?: string
 }
 
+export type MaturityBufferCurveType = 'linear' | 'convex'
+export type MaturityBufferEnforcePolicy = 'warn_allow_save' | 'hard_block_save' | 'off'
+
+export interface MaturityBufferPolicy {
+  ramp_start_months: number
+  full_lock_months: number
+  curve_type: MaturityBufferCurveType
+  enforce_policy: MaturityBufferEnforcePolicy
+  carve_out_enabled: boolean
+}
+
+export const DEFAULT_MATURITY_BUFFER_POLICY: MaturityBufferPolicy = {
+  ramp_start_months: 36,
+  full_lock_months: 6,
+  curve_type: 'linear',
+  enforce_policy: 'warn_allow_save',
+  carve_out_enabled: true,
+}
+
+export function normalizeMaturityBufferPolicy(
+  raw?: Partial<MaturityBufferPolicy> | null
+): MaturityBufferPolicy {
+  const fullLock = Math.max(
+    0,
+    Math.round(Number(raw?.full_lock_months ?? DEFAULT_MATURITY_BUFFER_POLICY.full_lock_months))
+  )
+  const rampStart = Math.max(
+    fullLock,
+    Math.round(Number(raw?.ramp_start_months ?? DEFAULT_MATURITY_BUFFER_POLICY.ramp_start_months))
+  )
+  const curveType: MaturityBufferCurveType =
+    raw?.curve_type === 'convex' ? 'convex' : 'linear'
+  const enforcePolicy: MaturityBufferEnforcePolicy =
+    raw?.enforce_policy === 'hard_block_save' || raw?.enforce_policy === 'off'
+      ? raw.enforce_policy
+      : 'warn_allow_save'
+  const carveOutEnabled =
+    typeof raw?.carve_out_enabled === 'boolean'
+      ? raw.carve_out_enabled
+      : DEFAULT_MATURITY_BUFFER_POLICY.carve_out_enabled
+
+  return {
+    ramp_start_months: rampStart,
+    full_lock_months: fullLock,
+    curve_type: curveType,
+    enforce_policy: enforcePolicy,
+    carve_out_enabled: carveOutEnabled,
+  }
+}
+
+export interface TtmDividendSummary {
+  amountKrw: number
+  startDate: string
+  endDate: string
+  accounts: string[]
+  count: number
+}
+
 export interface AlmConfigRow {
   id: string
   birth_year: number
@@ -377,6 +435,7 @@ export interface AlmConfigRow {
   liabilities: AlmLiability[]
   glide_path: AlmGlidePathStage[]
   tax_offsets: AlmTaxOffsets
+  maturity_buffer_policy?: MaturityBufferPolicy | null
   updated_at?: string
 }
 
@@ -714,6 +773,9 @@ export interface AccountLocationRequest {
   expectedInflowKrw: number
   mode: 'no_sell' | 'tax_min_full'
   mortgageFloorKrw?: number
+  carveOutTargetKrw?: number
+  nearestMaturityMonths?: number | null
+  nonPensionKrwBufferBeforeKrw?: number
   strategyTags?: AssetStrategyTagRow[]
   params: AllocationParameterBundle
 }
@@ -728,6 +790,9 @@ export interface AccountLocationResult {
   violations: ConstraintViolation[]
   nonPensionDebtBufferBeforeKrw: number
   nonPensionDebtBufferAfterKrw: number
+  carveOutTargetKrw?: number
+  carveOutHtmKrw?: number
+  carveOutCashKrw?: number
   totalBuyKrw: number
   totalSellKrw: number
   unallocatedGapByMajor9: Weights9

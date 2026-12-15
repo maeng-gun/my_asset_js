@@ -5,6 +5,7 @@ import { TABLES } from '@/lib/supabase/tables'
 import { fetchAll } from '@/lib/supabase/utils'
 import { fastRecalculatePortfolio } from '@/lib/engine/portfolio-runner'
 import { convertToKRW } from '@/lib/engine/bookkeeping'
+import { computeAfterTaxDividendCashInFromRow } from '@/lib/engine/alm-projection'
 import {
   AllocationPolicyRow,
   AlmCashflowScheduleRow,
@@ -20,6 +21,7 @@ import {
   PolicyPeriodType,
   RiskFactorRow,
   TaaScorecard4Axis,
+  TtmDividendSummary,
   Weights9,
   aggregate9ToAllo6,
   computeEquityEqBeta,
@@ -893,14 +895,21 @@ export async function getParameterBundleForModels(
   overrides?: Partial<Record<ParameterDomain, number | null | undefined>>
 ): Promise<AllocationParameterBundle | null> {
   const supabase = createAdminClient()
-  const [{ data: activeSets, error: setErr }, almConfig] = await Promise.all([
-    supabase.from(TABLES.parameter_sets).select('*').eq('status', 'active'),
-    getAlmConfig(),
-  ])
+  const [{ data: activeSets, error: setErr }, almConfig, { data: assAcctRows, error: catErr }] =
+    await Promise.all([
+      supabase.from(TABLES.parameter_sets).select('*').eq('status', 'active'),
+      getAlmConfig(),
+      supabase.from(TABLES.categories).select('value').eq('key', 'ass_account'),
+    ])
 
   if (setErr) throw new Error(`[getParameterBundleForModels:active] ${setErr.message}`)
+  if (catErr) throw new Error(`[getParameterBundleForModels:categories] ${catErr.message}`)
   const activeRows = (activeSets || []) as ParameterSetRow[]
   if (activeRows.length === 0) return null
+
+  const assAccountNames = ((assAcctRows || []) as Array<{ value: string }>)
+    .map((r) => String(r.value || '').trim())
+    .filter(Boolean)
 
   const domainSets: Partial<Record<ParameterDomain, ParameterSetRow>> = {}
   for (const row of activeRows) {
@@ -945,11 +954,89 @@ export async function getParameterBundleForModels(
 
   if (valErr) throw new Error(`[getParameterBundleForModels:values] ${valErr.message}`)
 
-  return hydrateParameterBundle(domainSets, (valRows || []) as ParameterValueRow[], almConfig)
+  return hydrateParameterBundle(
+    domainSets,
+    (valRows || []) as ParameterValueRow[],
+    almConfig,
+    assAccountNames
+  )
 }
 
 export async function getActiveParameterBundle(): Promise<AllocationParameterBundle | null> {
   return getParameterBundleForModels()
+}
+
+/**
+ * 최근 12개월(TTM) 비연금적격계좌 '원화' 세후 배당·이자 실수령 현금수입 집계 (ICR 분자용)
+ */
+export async function getTtmNonPensionKrwDividendCashIn(
+  asOfDateStr: string,
+  nonPensionAccounts: string[]
+): Promise<TtmDividendSummary> {
+  const endDate = (asOfDateStr || new Date().toISOString().slice(0, 10)).slice(0, 10)
+  const dt = new Date(`${endDate}T00:00:00Z`)
+  dt.setUTCFullYear(dt.getUTCFullYear() - 1)
+  const startDate = Number.isFinite(dt.getTime()) ? dt.toISOString().slice(0, 10) : endDate
+  const accounts = Array.from(new Set(nonPensionAccounts.map((a) => a.trim()).filter(Boolean)))
+
+  if (accounts.length === 0) {
+    return { amountKrw: 0, startDate, endDate, accounts: [], count: 0 }
+  }
+
+  const supabase = createAdminClient()
+  const [{ data: dailyRows, error: dailyErr }, { data: assetRows, error: assetErr }] =
+    await Promise.all([
+      supabase
+        .from(TABLES.assets_daily)
+        .select('거래일자, 계좌, 종목코드, 이자배당액, 매도액, 현금수입, 환율')
+        .in('계좌', accounts)
+        .gt('거래일자', startDate)
+        .lte('거래일자', endDate)
+        .gt('이자배당액', 0),
+      supabase
+        .from(TABLES.assets)
+        .select('계좌, 종목코드, 통화')
+        .in('계좌', accounts),
+    ])
+
+  if (dailyErr) throw new Error(`[getTtmNonPensionKrwDividendCashIn:daily] ${dailyErr.message}`)
+  if (assetErr) throw new Error(`[getTtmNonPensionKrwDividendCashIn:assets] ${assetErr.message}`)
+
+  const currencyMap = new Map<string, string>()
+  for (const a of ((assetRows || []) as unknown) as Array<{ 계좌: string; 종목코드: string; 통화?: string | null }>) {
+    if (a.통화) {
+      currencyMap.set(`${a.계좌}|${a.종목코드}`, a.통화)
+    }
+  }
+
+  let totalKrw = 0
+  let count = 0
+  for (const r of ((dailyRows || []) as unknown) as Array<{
+    계좌: string
+    종목코드: string
+    이자배당액?: number | null
+    매도액?: number | null
+    현금수입?: number | null
+    환율?: number | null
+  }>) {
+    const cur =
+      currencyMap.get(`${r.계좌}|${r.종목코드}`) ??
+      (Number(r.환율) === 1 ? '원화' : '외화')
+    if (cur !== '원화') continue
+    const cashIn = computeAfterTaxDividendCashInFromRow(r)
+    if (cashIn > 0) {
+      totalKrw += cashIn
+      count += 1
+    }
+  }
+
+  return {
+    amountKrw: Math.round(totalKrw),
+    startDate,
+    endDate,
+    accounts,
+    count,
+  }
 }
 
 export async function createManualProposedSet(

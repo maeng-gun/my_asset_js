@@ -7,7 +7,9 @@ import {
   AccountAllocationLike,
   AlmCashflowScheduleRow,
   AlmConfigRow,
+  HoldingLike,
   LiabilityWithSummary,
+  TtmDividendSummary,
 } from '@/lib/engine/alm-tpa-types'
 import {
   computeHouseholdBalanceSheet,
@@ -33,6 +35,7 @@ interface AlmOverviewTabProps {
     인출가능현금?: number
   }>
   nonPensionMortgageAccounts: string[]
+  ttmDividendSummary?: TtmDividendSummary | null
   onGoToScheduleTab: () => void
 }
 
@@ -43,6 +46,7 @@ export function AlmOverviewTab({
   schedules,
   evalTrend,
   nonPensionMortgageAccounts,
+  ttmDividendSummary = null,
   onGoToScheduleTab,
 }: AlmOverviewTabProps) {
   const [projectionMode, setProjectionMode] = useState<'net' | 'gross'>('net')
@@ -54,6 +58,10 @@ export function AlmOverviewTab({
     () => ((summary?.account_allocation || []) as unknown) as AccountAllocationLike[],
     [summary]
   )
+  const holdings = useMemo(
+    () => ((summary?.t_comm2 || []) as unknown) as HoldingLike[],
+    [summary]
+  )
 
   const currentTotalAssetsKrw = useMemo(() => {
     const totalRow = accountAllo.find((r) => r.자산군 === '<합계>')
@@ -63,18 +71,6 @@ export function AlmOverviewTab({
   const currentYear = new Date().getFullYear()
   const asOfDate = summary?.기준일 || new Date().toISOString().slice(0, 10)
 
-  const balanceSheet = useMemo(
-    () =>
-      computeHouseholdBalanceSheet(
-        currentTotalAssetsKrw,
-        almConfig,
-        liabilities,
-        8_790_000,
-        currentYear
-      ),
-    [currentTotalAssetsKrw, almConfig, liabilities, currentYear]
-  )
-
   const maturityTracker = useMemo(
     () =>
       computeMaturityDebtTracker(
@@ -82,9 +78,39 @@ export function AlmOverviewTab({
         liabilities,
         schedules,
         nonPensionMortgageAccounts,
-        asOfDate
+        asOfDate,
+        holdings,
+        almConfig?.maturity_buffer_policy
       ),
-    [accountAllo, liabilities, schedules, nonPensionMortgageAccounts, asOfDate]
+    [accountAllo, liabilities, schedules, nonPensionMortgageAccounts, asOfDate, holdings, almConfig?.maturity_buffer_policy]
+  )
+
+  const carvedBufferKrw = maturityTracker.policy.carve_out_enabled
+    ? Math.min(maturityTracker.currentBufferKrw, maturityTracker.targetFloorNowKrw)
+    : 0
+
+  const balanceSheet = useMemo(
+    () =>
+      computeHouseholdBalanceSheet(
+        currentTotalAssetsKrw,
+        almConfig,
+        liabilities,
+        ttmDividendSummary?.amountKrw ?? 0,
+        currentYear,
+        {
+          carvedBufferKrw,
+          targetBufferKrw: maturityTracker.targetFloorNowKrw,
+        }
+      ),
+    [
+      currentTotalAssetsKrw,
+      almConfig,
+      liabilities,
+      ttmDividendSummary,
+      currentYear,
+      carvedBufferKrw,
+      maturityTracker.targetFloorNowKrw,
+    ]
   )
 
   const unmatchedMaturityDebts = useMemo(
@@ -217,12 +243,12 @@ export function AlmOverviewTab({
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis' },
       legend: {
-        data: ['비연금 만기채+현금 예상경로', '만기상환 부채 하한'],
-        textStyle: { color: '#94a3b8' },
+        data: ['비연금 원화 버퍼 예상경로', '글라이드패스 목표 궤적(B_target)', '최종 만기부채 원금(F_debt)'],
+        textStyle: { color: '#94a3b8', fontSize: 10 },
         top: '2%',
         right: '2%',
       },
-      grid: { left: '3%', right: '4%', bottom: '12%', top: '18%', containLabel: true },
+      grid: { left: '3%', right: '4%', bottom: '12%', top: '20%', containLabel: true },
       xAxis: {
         type: 'category',
         data: maturityTracker.trajectory.map((t) => t.month),
@@ -239,7 +265,7 @@ export function AlmOverviewTab({
       },
       series: [
         {
-          name: '비연금 만기채+현금 예상경로',
+          name: '비연금 원화 버퍼 예상경로',
           type: 'line',
           smooth: true,
           symbol: 'none',
@@ -248,13 +274,22 @@ export function AlmOverviewTab({
           lineStyle: { color: '#10b981', width: 2.5 },
         },
         {
-          name: '만기상환 부채 하한',
+          name: '글라이드패스 목표 궤적(B_target)',
+          type: 'line',
+          smooth: false,
+          symbol: 'none',
+          data: maturityTracker.trajectory.map((t) => Math.round(t.targetNowTrajectoryKrw / 10_000)),
+          itemStyle: { color: '#38bdf8' },
+          lineStyle: { color: '#38bdf8', width: 2 },
+        },
+        {
+          name: '최종 만기부채 원금(F_debt)',
           type: 'line',
           step: 'end',
           symbol: 'none',
-          data: maturityTracker.trajectory.map((t) => Math.round(t.targetFloorKrw / 10_000)),
+          data: maturityTracker.trajectory.map((t) => Math.round(t.finalFloorKrw / 10_000)),
           itemStyle: { color: '#f59e0b' },
-          lineStyle: { color: '#f59e0b', width: 2, type: 'dashed' },
+          lineStyle: { color: '#f59e0b', width: 1.5, type: 'dashed' },
         },
       ],
     }),
@@ -388,24 +423,28 @@ export function AlmOverviewTab({
         </Card>
         <Card>
           <CardBody className="p-4">
-            <div className="text-xs text-slate-400 mb-1">순투자자본 (E = A - D_inv)</div>
+            <div className="text-xs text-slate-400 mb-1">순투자자본 (NW = A - D)</div>
             <div className="text-xl font-bold font-mono text-emerald-400">
-              {formatKRW(balanceSheet.netInvestmentCapitalKrw)}원
+              {formatKRW(balanceSheet.netFinancialWorthKrw)}원
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
-              순금융자산(전체부채 차감):{' '}
-              {Math.round(balanceSheet.netFinancialWorthKrw / 10_000).toLocaleString()}만
+              순수 투자자산(A_inv = A - B_carved):{' '}
+              {Math.round(balanceSheet.pureInvestmentAssetsKrw / 10_000).toLocaleString()}만
             </div>
           </CardBody>
         </Card>
         <Card>
           <CardBody className="p-4">
-            <div className="text-xs text-slate-400 mb-1">레버리지 배수 (L = A / E)</div>
+            <div className="text-xs text-slate-400 mb-1">레버리지 배수 (L = A_inv / NW)</div>
             <div className="text-xl font-bold font-mono text-sky-400">
               {balanceSheet.leverageRatio.toFixed(2)}x
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
-              감내 MDD: {almConfig?.max_tolerable_mdd_pct ?? -28}%
+              감내 MDD {almConfig?.max_tolerable_mdd_pct ?? -28}% · 체감{' '}
+              {(
+                balanceSheet.leverageRatio * (almConfig?.max_tolerable_mdd_pct ?? -28)
+              ).toFixed(1)}
+              %
             </div>
           </CardBody>
         </Card>
@@ -416,8 +455,9 @@ export function AlmOverviewTab({
               {balanceSheet.icr.toFixed(2)}x
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
+              TTM 원화 세후 배당·이자{' '}
+              {Math.round(balanceSheet.annualDividendInterestKrw / 10_000).toLocaleString()}만 /
               연이자 {Math.round(balanceSheet.annualInterestOutflowKrw / 10_000).toLocaleString()}만
-              기준
             </div>
           </CardBody>
         </Card>
@@ -428,7 +468,11 @@ export function AlmOverviewTab({
         <Card className="border-amber-500/20">
           <CardHeader
             title={`만기상환 부채 매칭 트래커 (${maturityTracker.debts.length}건)`}
-            subtitle="가계 차입 부채 내역 중 만기상환(repay_at_maturity) 대상 부채 전체와 비연금 인출가능 계좌 버퍼 비교"
+            subtitle={`비연금적격계좌(${nonPensionMortgageAccounts.join('·') || '미지정'}) 원화 만기보유채권+현금성 버퍼 vs 글라이드패스 목표 (F_debt/A = ${
+              currentTotalAssetsKrw > 0
+                ? ((maturityTracker.finalMaturityDebtKrw / currentTotalAssetsKrw) * 100).toFixed(1)
+                : '0.0'
+            }%)`}
           />
           <CardBody className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -442,36 +486,48 @@ export function AlmOverviewTab({
                       {d.title}
                       {d.nonPensionOnly && (
                         <span className="px-1.5 py-0.5 text-[10px] rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                          비연금하한
+                          글라이드패스 α={d.glideAlphaPct}%
                         </span>
                       )}
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
                       만기일 {d.maturityDate} ({d.monthsRemaining}개월 남음)
+                      {d.nonPensionOnly &&
+                        ` · 현시점 목표 ${Math.round(d.targetBufferNowKrw / 10_000).toLocaleString()}만`}
                     </div>
                   </div>
-                  <div className="font-mono font-bold text-rose-300">
-                    {formatKRW(d.principalKrw)}원
+                  <div className="text-right">
+                    <div className="font-mono font-bold text-rose-300">
+                      {formatKRW(d.principalKrw)}원
+                    </div>
+                    {d.nonPensionOnly && (
+                      <div className="text-[10px] font-mono text-sky-300">
+                        목표 {formatKRW(d.targetBufferNowKrw)}원
+                      </div>
+                    )}
                   </div>
                 </div>
               ))}
             </div>
 
-            {maturityTracker.targetFloorKrw > 0 && (
+            {maturityTracker.finalMaturityDebtKrw > 0 && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
                 <div className="lg:col-span-5 space-y-3">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs gap-2">
                     <span className="text-slate-400">
-                      비연금 하한 목표 {formatKRW(maturityTracker.targetFloorKrw)}원
+                      당시점 목표 B_target {formatKRW(maturityTracker.targetFloorNowKrw)}원{' '}
+                      <span className="text-slate-500">
+                        (최종 F_debt {Math.round(maturityTracker.finalMaturityDebtKrw / 10_000).toLocaleString()}만)
+                      </span>
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded-full font-semibold ${
+                      className={`px-2 py-0.5 rounded-full font-semibold shrink-0 ${
                         maturityTracker.shortfallKrw === 0
                           ? 'bg-emerald-500/20 text-emerald-300'
                           : 'bg-amber-500/20 text-amber-300'
                       }`}
                     >
-                      충족률 {maturityTracker.coveragePct}%
+                      목표 충족률 {maturityTracker.coveragePct}%
                     </span>
                   </div>
 
@@ -484,11 +540,17 @@ export function AlmOverviewTab({
                     />
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 text-center text-xs font-mono">
+                  <div className="grid grid-cols-4 gap-2 text-center text-xs font-mono">
                     <div className="p-2 rounded-xl bg-slate-950/70 border border-slate-800">
-                      <div className="text-[10px] text-slate-500 font-sans">현재 버퍼</div>
+                      <div className="text-[10px] text-slate-500 font-sans">현재 원화 버퍼</div>
                       <div className="font-bold text-slate-100">
                         {Math.round(maturityTracker.currentBufferKrw / 10_000).toLocaleString()}만
+                      </div>
+                    </div>
+                    <div className="p-2 rounded-xl bg-slate-950/70 border border-slate-800">
+                      <div className="text-[10px] text-slate-500 font-sans">당시점 목표</div>
+                      <div className="font-bold text-sky-300">
+                        {Math.round(maturityTracker.targetFloorNowKrw / 10_000).toLocaleString()}만
                       </div>
                     </div>
                     <div className="p-2 rounded-xl bg-slate-950/70 border border-slate-800">
@@ -499,11 +561,11 @@ export function AlmOverviewTab({
                     </div>
                     <div className="p-2 rounded-xl bg-slate-950/70 border border-slate-800">
                       <div className="text-[10px] text-slate-500 font-sans">월 필요적립</div>
-                      <div className="font-bold text-sky-300">
+                      <div className="font-bold text-emerald-300">
                         {Math.round(
                           maturityTracker.requiredMonthlyPaceKrw / 10_000
                         ).toLocaleString()}
-                        만/월
+                        만
                       </div>
                     </div>
                   </div>
@@ -516,7 +578,7 @@ export function AlmOverviewTab({
                       >
                         <span className="font-sans font-semibold text-slate-200">{b.account}</span>
                         <span className="text-slate-400">
-                          만기채 {Math.round(b.htmBondKrw / 10_000).toLocaleString()}만 + 현금{' '}
+                          원화 만기채 {Math.round(b.htmBondKrw / 10_000).toLocaleString()}만 + 원화 현금{' '}
                           {Math.round(b.cashKrw / 10_000).toLocaleString()}만
                         </span>
                         <span className="text-emerald-400 font-bold">
@@ -528,7 +590,7 @@ export function AlmOverviewTab({
                 </div>
 
                 <div className="lg:col-span-7">
-                  <EChartsWrapper option={maturityChartOption} height="220px" />
+                  <EChartsWrapper option={maturityChartOption} height="240px" />
                 </div>
               </div>
             )}

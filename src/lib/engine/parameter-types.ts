@@ -335,7 +335,8 @@ function isDomainSetMap(
 export function hydrateParameterBundle(
   setOrDomainSets: ParameterSetRow | Partial<Record<ParameterDomain, ParameterSetRow>>,
   valueRows: ParameterValueRow[],
-  almConfig?: AlmConfigRow | null
+  almConfig?: AlmConfigRow | null,
+  nonPensionAccountsOverride?: string[] | null
 ): AllocationParameterBundle {
   let domainSets: Record<ParameterDomain, ParameterSetRow>
   let setRow: ParameterSetRow
@@ -538,6 +539,22 @@ export function hydrateParameterBundle(
     }
   }
 
+  const hasNonPensionOverride =
+    Array.isArray(nonPensionAccountsOverride) && nonPensionAccountsOverride.length > 0
+  const resolvedNonPensionAccounts = hasNonPensionOverride
+    ? Array.from(new Set(nonPensionAccountsOverride))
+    : nonPensionMortgageAccounts
+
+  if (hasNonPensionOverride) {
+    const overrideSet = new Set(resolvedNonPensionAccounts)
+    for (const acct of Object.keys(accountIpsRules)) {
+      accountIpsRules[acct] = {
+        ...accountIpsRules[acct],
+        includeInMaturityDebtBuffer: overrideSet.has(acct),
+      }
+    }
+  }
+
   // 11. Solver
   const buyPriority = {} as Record<Major9Key, string[]>
   for (const k of MAJOR_9_KEYS) {
@@ -600,7 +617,7 @@ export function hydrateParameterBundle(
     taaSensitivity,
     accountIpsRules,
     pensionAccounts,
-    nonPensionMortgageAccounts,
+    nonPensionMortgageAccounts: resolvedNonPensionAccounts,
     solver,
     benchmarks,
     estimationRules,

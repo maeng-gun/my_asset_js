@@ -15,11 +15,17 @@ import {
   AlmConfigRow,
   AlmFlowType,
   AlmGlidePathStage,
+  DEFAULT_MATURITY_BUFFER_POLICY,
   LiabilityInterestCadence,
   LiabilityRateType,
   LiabilityWithSummary,
+  MaturityBufferCurveType,
+  MaturityBufferEnforcePolicy,
+  MaturityBufferPolicy,
+  normalizeMaturityBufferPolicy,
   resolveGlidePathEquityPct,
 } from '@/lib/engine/alm-tpa-types'
+import { computeMaturityGlideRatio } from '@/lib/engine/alm-projection'
 import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { formatKRW } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -117,6 +123,7 @@ const DEFAULT_ALM_CONFIG: AlmConfigRow = {
     spouse_external_pension_insurance_krw: 3_600_000,
     pension_tax_credit_limit_krw: 9_000_000,
   },
+  maturity_buffer_policy: DEFAULT_MATURITY_BUFFER_POLICY,
 }
 
 interface ScheduleFormState {
@@ -162,6 +169,7 @@ interface CashflowAndAlmConfigTabProps {
     평가금액: number
     만기일: string
   }>
+  nonPensionMortgageAccounts?: string[]
 }
 
 export function CashflowAndAlmConfigTab({
@@ -169,6 +177,7 @@ export function CashflowAndAlmConfigTab({
   liabilities,
   schedules,
   maturityList,
+  nonPensionMortgageAccounts = [],
 }: CashflowAndAlmConfigTabProps) {
   const queryClient = useQueryClient()
   const [configDraft, setConfigDraft] = useState<AlmConfigRow | null>(null)
@@ -194,6 +203,8 @@ export function CashflowAndAlmConfigTab({
       toast.success('가계 ALM 마스터 설정(alm_config)이 저장되었습니다.')
       setConfigDraft(null)
       queryClient.invalidateQueries({ queryKey: ['alm-config'] })
+      queryClient.invalidateQueries({ queryKey: ['active-parameter-bundle'] })
+      queryClient.invalidateQueries({ queryKey: ['liquidity-analytics'] })
     },
     onError: (err: Error) => toast.error(`ALM 설정 저장 오류: ${err.message}`),
   })
@@ -310,6 +321,35 @@ export function CashflowAndAlmConfigTab({
     setConfigDraft((prev) => ({ ...(prev ?? activeConfig), [key]: val }))
   }
 
+  const bufferPolicy = normalizeMaturityBufferPolicy(activeConfig.maturity_buffer_policy)
+  const updateBufferPolicy = (patch: Partial<MaturityBufferPolicy>) => {
+    updateConfigField('maturity_buffer_policy', {
+      ...bufferPolicy,
+      ...patch,
+    })
+  }
+
+  const maturityBufferPreview = (() => {
+    const asOfYm = new Date().toISOString().slice(0, 7)
+    const [curY, curM] = asOfYm.split('-').map((n) => parseInt(n, 10) || 0)
+    const activeMatDebts = liabilities.filter(
+      (l) => l.repay_at_maturity && l.non_pension_only && (Number(l.current_principal_krw) || 0) > 0
+    )
+    let fDebt = 0
+    let bTarget = 0
+    for (const d of activeMatDebts) {
+      const matDate = (d.maturity_date || `${curY + 3}-12-31`).slice(0, 10)
+      const [matY, matM] = matDate.split('-').map((n) => parseInt(n, 10) || 0)
+      const monthsRem = Math.max(0, (matY - curY) * 12 + (matM - curM))
+      const principal = Math.round(Number(d.current_principal_krw) || 0)
+      const alpha = computeMaturityGlideRatio(monthsRem, bufferPolicy)
+      fDebt += principal
+      bTarget += Math.round(principal * alpha)
+    }
+    const alphaPct = fDebt > 0 ? Number(((bTarget / fDebt) * 100).toFixed(1)) : 0
+    return { count: activeMatDebts.length, fDebt, bTarget, alphaPct }
+  })()
+
   const updateLiabilityDraft = (id: number, patch: Partial<LiabilityWithSummary>) => {
     setLiabDrafts((prev) => ({
       ...prev,
@@ -319,7 +359,537 @@ export function CashflowAndAlmConfigTab({
 
   return (
     <div className="space-y-6">
-      {/* 1. 통합 현금흐름 스케줄러 (정기 + 일회성 단일 SSOT) */}
+      {/* 1. 0층 가계 ALM 마스터 설정 (alm_config CRUD + 만기부채 글라이드패스 옵션) */}
+      <Card className="border-sky-500/20">
+        <CardHeader
+          title={
+            <span className="flex items-center gap-2 text-sky-300">
+              <Landmark className="w-4 h-4" />
+              0층 가계 ALM 마스터 설정 (부채 · 생애주기 · 글라이드패스 · 세무 오프셋)
+            </span>
+          }
+          subtitle="가계 차입 부채 내역, 생애주기 글라이드패스 및 LDI 만기부채 격리 정책을 관리합니다"
+          action={
+            <div className="flex items-center gap-2">
+              {configDraft && (
+                <button
+                  onClick={() => setConfigDraft(null)}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs bg-slate-800 hover:bg-slate-700 text-slate-300"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> 되돌리기
+                </button>
+              )}
+              <button
+                onClick={() => saveConfigMutation.mutate()}
+                disabled={saveConfigMutation.isPending}
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" /> ALM 설정 DB 저장
+              </button>
+            </div>
+          }
+        />
+        <CardBody className="space-y-5">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+            <div>
+              <label className="text-slate-400 block mb-1">출생연도</label>
+              <input
+                type="number"
+                value={activeConfig.birth_year}
+                onChange={(e) =>
+                  updateConfigField('birth_year', parseInt(e.target.value, 10) || 1985)
+                }
+                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">근로축적 종료(세)</label>
+              <input
+                type="number"
+                value={activeConfig.accumulation_end_age}
+                onChange={(e) =>
+                  updateConfigField('accumulation_end_age', parseInt(e.target.value, 10) || 60)
+                }
+                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">연금개시(세)</label>
+              <input
+                type="number"
+                value={activeConfig.pension_start_age}
+                onChange={(e) =>
+                  updateConfigField('pension_start_age', parseInt(e.target.value, 10) || 67)
+                }
+                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">최대 감내 MDD(%)</label>
+              <input
+                type="number"
+                step={1}
+                value={activeConfig.max_tolerable_mdd_pct}
+                onChange={(e) =>
+                  updateConfigField('max_tolerable_mdd_pct', parseFloat(e.target.value) || -28)
+                }
+                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-rose-300"
+              />
+            </div>
+            <div>
+              <label className="text-slate-400 block mb-1">배우자 외부연금(원/년)</label>
+              <input
+                type="number"
+                step={100_000}
+                value={activeConfig.tax_offsets?.spouse_external_pension_insurance_krw ?? 3_600_000}
+                onChange={(e) =>
+                  updateConfigField('tax_offsets', {
+                    ...activeConfig.tax_offsets,
+                    spouse_external_pension_insurance_krw: parseInt(e.target.value, 10) || 0,
+                  })
+                }
+                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-slate-100"
+              />
+            </div>
+          </div>
+
+          {/* 생애주기 글라이드패스 (1층 Ref 기준) */}
+          <div className="space-y-2 pt-2 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                  생애주기 글라이드패스 (1층 Ref 기준 주식:채권 목표)
+                </span>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  연령 구간별 1층 Ref 기준 비중을 설정하면 배분전략·성과귀인·30년 ALM 투사가 자동 연동됩니다.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {(() => {
+                  const curYear = new Date().getFullYear()
+                  const curAge = curYear - (activeConfig.birth_year || 1985)
+                  const eqPct = resolveGlidePathEquityPct(curAge, activeConfig) ?? 75
+                  return (
+                    <span className="px-2.5 py-1 rounded-lg bg-sky-950/60 border border-sky-700/40 font-mono text-[11px] text-sky-300">
+                      {curYear}년(만 {curAge}세) Ref 기준: 주식 {eqPct}% / 채권{' '}
+                      {Number((100 - eqPct).toFixed(2))}%
+                    </span>
+                  )
+                })()}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const existing = activeConfig.glide_path || []
+                    const lastEnd = existing.length > 0 ? existing[existing.length - 1].age_end : 41
+                    const nextStage: AlmGlidePathStage = {
+                      stage: `단계 ${existing.length + 1}`,
+                      age_start: lastEnd + 1,
+                      age_end: lastEnd + 10,
+                      equity_ref_pct: 60,
+                      bond_ref_pct: 40,
+                      annual_step_pct: 0,
+                      note: '',
+                    }
+                    updateConfigField('glide_path', [...existing, nextStage])
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                >
+                  <PlusCircle className="w-3.5 h-3.5 text-emerald-400" /> 단계 추가
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                    <th className="py-2 px-2">단계명</th>
+                    <th className="py-2 px-2 text-right">시작(세)</th>
+                    <th className="py-2 px-2 text-right">종료(세)</th>
+                    <th className="py-2 px-2 text-right">주식 Ref(%)</th>
+                    <th className="py-2 px-2 text-right">채권 Ref(%)</th>
+                    <th className="py-2 px-2 text-right">연간 체감(%p/년)</th>
+                    <th className="py-2 px-2">비고</th>
+                    <th className="py-2 px-2 text-center">삭제</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {(activeConfig.glide_path || []).map((st, idx) => {
+                    const updateStage = (patch: Partial<AlmGlidePathStage>) => {
+                      const next = (activeConfig.glide_path || []).map((row, rIdx) => {
+                        if (rIdx !== idx) return row
+                        const merged = { ...row, ...patch }
+                        merged.bond_ref_pct = Number(
+                          Math.max(0, 100 - (Number(merged.equity_ref_pct) || 0)).toFixed(2)
+                        )
+                        return merged
+                      })
+                      updateConfigField('glide_path', next)
+                    }
+                    return (
+                      <tr key={idx}>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={st.stage}
+                            onChange={(e) => updateStage({ stage: e.target.value })}
+                            className="w-40 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-100"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          <input
+                            type="number"
+                            value={st.age_start}
+                            onChange={(e) =>
+                              updateStage({ age_start: parseInt(e.target.value, 10) || 0 })
+                            }
+                            className="w-16 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-slate-100"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          <input
+                            type="number"
+                            value={st.age_end}
+                            onChange={(e) =>
+                              updateStage({ age_end: parseInt(e.target.value, 10) || 0 })
+                            }
+                            className="w-16 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-slate-100"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          <input
+                            type="number"
+                            step={0.5}
+                            min={0}
+                            max={100}
+                            value={st.equity_ref_pct}
+                            onChange={(e) =>
+                              updateStage({
+                                equity_ref_pct: Math.max(
+                                  0,
+                                  Math.min(100, parseFloat(e.target.value) || 0)
+                                ),
+                              })
+                            }
+                            className="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-sky-300"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-mono text-slate-400">
+                          {Number((100 - (Number(st.equity_ref_pct) || 0)).toFixed(1))}%
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          <input
+                            type="number"
+                            step={0.5}
+                            value={st.annual_step_pct}
+                            onChange={(e) =>
+                              updateStage({ annual_step_pct: parseFloat(e.target.value) || 0 })
+                            }
+                            className="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-amber-300"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2">
+                          <input
+                            type="text"
+                            value={st.note || ''}
+                            onChange={(e) => updateStage({ note: e.target.value })}
+                            className="w-56 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-300"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = (activeConfig.glide_path || []).filter(
+                                (_, rIdx) => rIdx !== idx
+                              )
+                              updateConfigField('glide_path', next)
+                            }}
+                            className="p-1 rounded hover:bg-slate-700 text-rose-400"
+                            title="단계 삭제"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 차입 부채 ALM 설정 (원장은 [운용기록] -> 부채 관리에서 관리) */}
+          <div className="space-y-2 pt-2 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                  가계 차입 부채 ALM 설정 (부채 원장 SSOT 연동)
+                </span>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  신규 부채 등록 및 차입·상환 거래 입력은 [운용기록] &gt; 부채 관리 탭에서 진행하며, 여기서는 미래 이자·만기 추정 속성만 관리합니다.
+                </p>
+              </div>
+              <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showRepaidLiabilities}
+                  onChange={(e) => setShowRepaidLiabilities(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                완제 부채 보기
+              </label>
+            </div>
+            <div className="overflow-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                    <th className="py-2 px-2">종목명</th>
+                    <th className="py-2 px-2 text-right">잔여원금(원)</th>
+                    <th className="py-2 px-2">만기일</th>
+                    <th className="py-2 px-2 text-right">연이율(%)</th>
+                    <th className="py-2 px-2">금리유형</th>
+                    <th className="py-2 px-2">이자주기</th>
+                    <th className="py-2 px-2">이자계좌</th>
+                    <th className="py-2 px-2 text-center">만기상환</th>
+                    <th className="py-2 px-2 text-center">비연금하한</th>
+                    <th className="py-2 px-2 text-center">저장</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {visibleLiabilities.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="py-6 text-center text-slate-500">
+                        표시할 차입 부채가 없습니다. [운용기록] &gt; 부채 관리에서 부채 및 차입 거래를 등록하세요.
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleLiabilities.map((l) => {
+                      const d = { ...l, ...(liabDrafts[l.id] || {}) }
+                      const isDirty = Boolean(liabDrafts[l.id])
+                      return (
+                        <tr key={l.id}>
+                          <td className="py-1.5 px-2 font-medium text-slate-100 whitespace-nowrap">
+                            {l.title}
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-mono text-rose-300 whitespace-nowrap">
+                            {formatKRW(l.current_principal_krw)}
+                          </td>
+                          <td className="py-1.5 px-2 font-mono text-slate-400 whitespace-nowrap">
+                            {l.maturity_date || '무만기'}
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <input
+                              type="number"
+                              step={0.05}
+                              value={d.annual_rate_pct}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, {
+                                  annual_rate_pct: parseFloat(e.target.value) || 0,
+                                })
+                              }
+                              className="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-slate-100"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <select
+                              value={d.rate_type}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, {
+                                  rate_type: e.target.value as LiabilityRateType,
+                                })
+                              }
+                              className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200"
+                            >
+                              <option value="fixed">고정금리</option>
+                              <option value="floating_deposit">예금연동</option>
+                              <option value="floating_market">시장연동</option>
+                            </select>
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <select
+                              value={d.interest_cadence}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, {
+                                  interest_cadence: e.target.value as LiabilityInterestCadence,
+                                })
+                              }
+                              className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200"
+                            >
+                              <option value="annual">연간</option>
+                              <option value="monthly">매월</option>
+                            </select>
+                          </td>
+                          <td className="py-1.5 px-2">
+                            <select
+                              value={d.interest_account}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, { interest_account: e.target.value })
+                              }
+                              className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200"
+                            >
+                              {ALLOCATION_ACCOUNTS.map((acct) => (
+                                <option key={acct} value={acct}>
+                                  {acct}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="py-1.5 px-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={d.repay_at_maturity}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, { repay_at_maturity: e.target.checked })
+                              }
+                              className="accent-emerald-500"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={d.non_pension_only}
+                              onChange={(e) =>
+                                updateLiabilityDraft(l.id, { non_pension_only: e.target.checked })
+                              }
+                              className="accent-emerald-500"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2 text-center">
+                            <button
+                              onClick={() => saveLiabilityAlmMutation.mutate(l)}
+                              disabled={saveLiabilityAlmMutation.isPending}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition ${
+                                isDirty
+                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                              }`}
+                            >
+                              <Save className="w-3 h-3" />
+                              저장
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 만기부채 글라이드패스 옵션 (LDI 격리 버킷 · 램프업 정책) */}
+          <div className="space-y-3 pt-3 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-semibold text-amber-300 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                  만기부채 글라이드패스 옵션 (LDI 격리 버킷 · Carve-Out)
+                </span>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  만기 상환 부채의 잔여개월에 따라 비연금 원화 버퍼(만기보유채권+현금성) 목표를 점진적으로 적립하고, LDI 격리 버킷으로 순수 투자 비중(Ref·SAA·TAA 100%)을 보호합니다.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                <span className="px-2.5 py-1 rounded-lg bg-amber-950/50 border border-amber-700/40 text-amber-200">
+                  현재 α = {maturityBufferPreview.alphaPct}% · B_target {formatKRW(maturityBufferPreview.bTarget)}원 / F_debt {formatKRW(maturityBufferPreview.fDebt)}원
+                </span>
+                {nonPensionMortgageAccounts.length > 0 && (
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">
+                    연동 비연금적격계좌: {nonPensionMortgageAccounts.join(' · ')}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs">
+              <div className="flex flex-col justify-between">
+                <label className="text-slate-400 block mb-1">LDI 격리 버킷 (Carve-Out)</label>
+                <label className="flex items-center gap-2 px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bufferPolicy.carve_out_enabled}
+                    onChange={(e) => updateBufferPolicy({ carve_out_enabled: e.target.checked })}
+                    className="accent-emerald-500"
+                  />
+                  <span className={bufferPolicy.carve_out_enabled ? 'text-emerald-300 font-semibold' : 'text-slate-400'}>
+                    {bufferPolicy.carve_out_enabled ? 'ON (순수투자 분리)' : 'OFF (총자산 통합)'}
+                  </span>
+                </label>
+              </div>
+
+              <div>
+                <label className="text-slate-400 block mb-1">적립 개시 시점 (만기 N개월 전)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={bufferPolicy.ramp_start_months}
+                  onChange={(e) => {
+                    const v = Math.max(0, parseInt(e.target.value, 10) || 0)
+                    updateBufferPolicy({
+                      ramp_start_months: Math.max(v, bufferPolicy.full_lock_months),
+                    })
+                  }}
+                  className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg font-mono text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="text-slate-400 block mb-1">100% 도달 시점 (만기 M개월 전)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={bufferPolicy.full_lock_months}
+                  onChange={(e) => {
+                    const v = Math.max(0, parseInt(e.target.value, 10) || 0)
+                    updateBufferPolicy({
+                      full_lock_months: v,
+                      ramp_start_months: Math.max(bufferPolicy.ramp_start_months, v),
+                    })
+                  }}
+                  className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg font-mono text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="text-slate-400 block mb-1">적립 곡선 형태</label>
+                <select
+                  value={bufferPolicy.curve_type}
+                  onChange={(e) =>
+                    updateBufferPolicy({ curve_type: e.target.value as MaturityBufferCurveType })
+                  }
+                  className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100"
+                >
+                  <option value="linear">선형 (균등 적립)</option>
+                  <option value="convex">만기근접가속형 (볼록 u²)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-slate-400 block mb-1">미달 시 정책 제어</label>
+                <select
+                  value={bufferPolicy.enforce_policy}
+                  onChange={(e) =>
+                    updateBufferPolicy({
+                      enforce_policy: e.target.value as MaturityBufferEnforcePolicy,
+                    })
+                  }
+                  className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100"
+                >
+                  <option value="warn_allow_save">경고 표시 + 수동저장 허용</option>
+                  <option value="hard_block_save">미달 시 저장 차단</option>
+                  <option value="off">경고 끄기</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </CardBody>
+      </Card>
+
+      {/* 2. 통합 현금흐름 스케줄러 (정기 + 일회성 단일 SSOT) */}
       <Card className="border-emerald-500/20">
         <CardHeader
           title={
@@ -676,7 +1246,7 @@ export function CashflowAndAlmConfigTab({
         </CardBody>
       </Card>
 
-      {/* 2. 만기도래 내역 (채권/ELS) */}
+      {/* 3. 만기도래 내역 (채권/ELS) */}
       <Card>
         <CardHeader
           title="만기도래 예정 자산 (만기보유채권 · ELS)"
@@ -716,428 +1286,6 @@ export function CashflowAndAlmConfigTab({
               </tbody>
             </table>
           )}
-        </CardBody>
-      </Card>
-
-      {/* 3. 0층 가계 ALM 마스터 설정 (alm_config CRUD) */}
-      <Card className="border-sky-500/20">
-        <CardHeader
-          title={
-            <span className="flex items-center gap-2 text-sky-300">
-              <Landmark className="w-4 h-4" />
-              0층 가계 ALM 마스터 설정 (부채 · 생애주기 · 글라이드패스 · 세무 오프셋)
-            </span>
-          }
-          subtitle="가계 차입 부채 내역 및 생애주기 파라미터를 관리합니다"
-          action={
-            <div className="flex items-center gap-2">
-              {configDraft && (
-                <button
-                  onClick={() => setConfigDraft(null)}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs bg-slate-800 hover:bg-slate-700 text-slate-300"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" /> 되돌리기
-                </button>
-              )}
-              <button
-                onClick={() => saveConfigMutation.mutate()}
-                disabled={saveConfigMutation.isPending}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" /> ALM 설정 DB 저장
-              </button>
-            </div>
-          }
-        />
-        <CardBody className="space-y-5">
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
-            <div>
-              <label className="text-slate-400 block mb-1">출생연도</label>
-              <input
-                type="number"
-                value={activeConfig.birth_year}
-                onChange={(e) =>
-                  updateConfigField('birth_year', parseInt(e.target.value, 10) || 1985)
-                }
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="text-slate-400 block mb-1">근로축적 종료(세)</label>
-              <input
-                type="number"
-                value={activeConfig.accumulation_end_age}
-                onChange={(e) =>
-                  updateConfigField('accumulation_end_age', parseInt(e.target.value, 10) || 60)
-                }
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="text-slate-400 block mb-1">연금개시(세)</label>
-              <input
-                type="number"
-                value={activeConfig.pension_start_age}
-                onChange={(e) =>
-                  updateConfigField('pension_start_age', parseInt(e.target.value, 10) || 67)
-                }
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-slate-100"
-              />
-            </div>
-            <div>
-              <label className="text-slate-400 block mb-1">최대 감내 MDD(%)</label>
-              <input
-                type="number"
-                step={1}
-                value={activeConfig.max_tolerable_mdd_pct}
-                onChange={(e) =>
-                  updateConfigField('max_tolerable_mdd_pct', parseFloat(e.target.value) || -28)
-                }
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-rose-300"
-              />
-            </div>
-            <div>
-              <label className="text-slate-400 block mb-1">배우자 외부연금(원/년)</label>
-              <input
-                type="number"
-                step={100_000}
-                value={activeConfig.tax_offsets?.spouse_external_pension_insurance_krw ?? 3_600_000}
-                onChange={(e) =>
-                  updateConfigField('tax_offsets', {
-                    ...activeConfig.tax_offsets,
-                    spouse_external_pension_insurance_krw: parseInt(e.target.value, 10) || 0,
-                  })
-                }
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-slate-100"
-              />
-            </div>
-          </div>
-
-          {/* 생애주기 글라이드패스 (1층 Ref 기준) */}
-          <div className="space-y-2 pt-2 border-t border-slate-800/80">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div>
-                <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                  생애주기 글라이드패스 (1층 Ref 기준 주식:채권 목표)
-                </span>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  연령 구간별 1층 Ref 기준 비중을 설정하면 배분전략·성과귀인·30년 ALM 투사가 자동 연동됩니다.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {(() => {
-                  const curYear = new Date().getFullYear()
-                  const curAge = curYear - (activeConfig.birth_year || 1985)
-                  const eqPct = resolveGlidePathEquityPct(curAge, activeConfig) ?? 75
-                  return (
-                    <span className="px-2.5 py-1 rounded-lg bg-sky-950/60 border border-sky-700/40 font-mono text-[11px] text-sky-300">
-                      {curYear}년(만 {curAge}세) Ref 기준: 주식 {eqPct}% / 채권{' '}
-                      {Number((100 - eqPct).toFixed(2))}%
-                    </span>
-                  )
-                })()}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const existing = activeConfig.glide_path || []
-                    const lastEnd = existing.length > 0 ? existing[existing.length - 1].age_end : 41
-                    const nextStage: AlmGlidePathStage = {
-                      stage: `단계 ${existing.length + 1}`,
-                      age_start: lastEnd + 1,
-                      age_end: lastEnd + 10,
-                      equity_ref_pct: 60,
-                      bond_ref_pct: 40,
-                      annual_step_pct: 0,
-                      note: '',
-                    }
-                    updateConfigField('glide_path', [...existing, nextStage])
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
-                >
-                  <PlusCircle className="w-3.5 h-3.5 text-emerald-400" /> 단계 추가
-                </button>
-              </div>
-            </div>
-
-            <div className="overflow-auto">
-              <table className="w-full text-xs text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
-                    <th className="py-2 px-2">단계명</th>
-                    <th className="py-2 px-2 text-right">시작(세)</th>
-                    <th className="py-2 px-2 text-right">종료(세)</th>
-                    <th className="py-2 px-2 text-right">주식 Ref(%)</th>
-                    <th className="py-2 px-2 text-right">채권 Ref(%)</th>
-                    <th className="py-2 px-2 text-right">연간 체감(%p/년)</th>
-                    <th className="py-2 px-2">비고</th>
-                    <th className="py-2 px-2 text-center">삭제</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60">
-                  {(activeConfig.glide_path || []).map((st, idx) => {
-                    const updateStage = (patch: Partial<AlmGlidePathStage>) => {
-                      const next = (activeConfig.glide_path || []).map((row, rIdx) => {
-                        if (rIdx !== idx) return row
-                        const merged = { ...row, ...patch }
-                        merged.bond_ref_pct = Number(
-                          Math.max(0, 100 - (Number(merged.equity_ref_pct) || 0)).toFixed(2)
-                        )
-                        return merged
-                      })
-                      updateConfigField('glide_path', next)
-                    }
-                    return (
-                      <tr key={idx}>
-                        <td className="py-1.5 px-2">
-                          <input
-                            type="text"
-                            value={st.stage}
-                            onChange={(e) => updateStage({ stage: e.target.value })}
-                            className="w-40 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-100"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 text-right">
-                          <input
-                            type="number"
-                            value={st.age_start}
-                            onChange={(e) =>
-                              updateStage({ age_start: parseInt(e.target.value, 10) || 0 })
-                            }
-                            className="w-16 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-slate-100"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 text-right">
-                          <input
-                            type="number"
-                            value={st.age_end}
-                            onChange={(e) =>
-                              updateStage({ age_end: parseInt(e.target.value, 10) || 0 })
-                            }
-                            className="w-16 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-slate-100"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 text-right">
-                          <input
-                            type="number"
-                            step={0.5}
-                            min={0}
-                            max={100}
-                            value={st.equity_ref_pct}
-                            onChange={(e) =>
-                              updateStage({
-                                equity_ref_pct: Math.max(
-                                  0,
-                                  Math.min(100, parseFloat(e.target.value) || 0)
-                                ),
-                              })
-                            }
-                            className="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-sky-300"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 text-right font-mono text-slate-400">
-                          {Number((100 - (Number(st.equity_ref_pct) || 0)).toFixed(1))}%
-                        </td>
-                        <td className="py-1.5 px-2 text-right">
-                          <input
-                            type="number"
-                            step={0.5}
-                            value={st.annual_step_pct}
-                            onChange={(e) =>
-                              updateStage({ annual_step_pct: parseFloat(e.target.value) || 0 })
-                            }
-                            className="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-amber-300"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2">
-                          <input
-                            type="text"
-                            value={st.note || ''}
-                            onChange={(e) => updateStage({ note: e.target.value })}
-                            className="w-56 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-300"
-                          />
-                        </td>
-                        <td className="py-1.5 px-2 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = (activeConfig.glide_path || []).filter(
-                                (_, rIdx) => rIdx !== idx
-                              )
-                              updateConfigField('glide_path', next)
-                            }}
-                            className="p-1 rounded hover:bg-slate-700 text-rose-400"
-                            title="단계 삭제"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* 차입 부채 ALM 설정 (원장은 [운용기록] -> 부채 관리에서 관리) */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div>
-                <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-                  가계 차입 부채 ALM 설정 (부채 원장 SSOT 연동)
-                </span>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  신규 부채 등록 및 차입·상환 거래 입력은 [운용기록] &gt; 부채 관리 탭에서 진행하며, 여기서는 미래 이자·만기 추정 속성만 관리합니다.
-                </p>
-              </div>
-              <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={showRepaidLiabilities}
-                  onChange={(e) => setShowRepaidLiabilities(e.target.checked)}
-                  className="accent-emerald-500"
-                />
-                완제 부채 보기
-              </label>
-            </div>
-            <div className="overflow-auto">
-              <table className="w-full text-xs text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
-                    <th className="py-2 px-2">종목명</th>
-                    <th className="py-2 px-2 text-right">잔여원금(원)</th>
-                    <th className="py-2 px-2">만기일</th>
-                    <th className="py-2 px-2 text-right">연이율(%)</th>
-                    <th className="py-2 px-2">금리유형</th>
-                    <th className="py-2 px-2">이자주기</th>
-                    <th className="py-2 px-2">이자계좌</th>
-                    <th className="py-2 px-2 text-center">만기상환</th>
-                    <th className="py-2 px-2 text-center">비연금하한</th>
-                    <th className="py-2 px-2 text-center">저장</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60">
-                  {visibleLiabilities.length === 0 ? (
-                    <tr>
-                      <td colSpan={10} className="py-6 text-center text-slate-500">
-                        표시할 차입 부채가 없습니다. [운용기록] &gt; 부채 관리에서 부채 및 차입 거래를 등록하세요.
-                      </td>
-                    </tr>
-                  ) : (
-                    visibleLiabilities.map((l) => {
-                      const d = { ...l, ...(liabDrafts[l.id] || {}) }
-                      const isDirty = Boolean(liabDrafts[l.id])
-                      return (
-                        <tr key={l.id}>
-                          <td className="py-1.5 px-2 font-medium text-slate-100 whitespace-nowrap">
-                            {l.title}
-                          </td>
-                          <td className="py-1.5 px-2 text-right font-mono text-rose-300 whitespace-nowrap">
-                            {formatKRW(l.current_principal_krw)}
-                          </td>
-                          <td className="py-1.5 px-2 font-mono text-slate-400 whitespace-nowrap">
-                            {l.maturity_date || '무만기'}
-                          </td>
-                          <td className="py-1.5 px-2">
-                            <input
-                              type="number"
-                              step={0.05}
-                              value={d.annual_rate_pct}
-                              onChange={(e) =>
-                                updateLiabilityDraft(l.id, {
-                                  annual_rate_pct: parseFloat(e.target.value) || 0,
-                                })
-                              }
-                              className="w-20 bg-slate-950 border border-slate-800 rounded px-2 py-1 text-right font-mono text-slate-100"
-                            />
-                          </td>
-                          <td className="py-1.5 px-2">
-                            <select
-                              value={d.rate_type}
-                              onChange={(e) =>
-                                updateLiabilityDraft(l.id, {
-                                  rate_type: e.target.value as LiabilityRateType,
-                                })
-                              }
-                              className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200"
-                            >
-                              <option value="fixed">고정금리</option>
-                              <option value="floating_deposit">예금연동</option>
-                              <option value="floating_market">시장연동</option>
-                            </select>
-                          </td>
-                          <td className="py-1.5 px-2">
-                            <select
-                              value={d.interest_cadence}
-                              onChange={(e) =>
-                                updateLiabilityDraft(l.id, {
-                                  interest_cadence: e.target.value as LiabilityInterestCadence,
-                                })
-                              }
-                              className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200"
-                            >
-                              <option value="annual">연간</option>
-                              <option value="monthly">매월</option>
-                            </select>
-                          </td>
-                          <td className="py-1.5 px-2">
-                            <select
-                              value={d.interest_account}
-                              onChange={(e) =>
-                                updateLiabilityDraft(l.id, { interest_account: e.target.value })
-                              }
-                              className="bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-200"
-                            >
-                              {ALLOCATION_ACCOUNTS.map((acct) => (
-                                <option key={acct} value={acct}>
-                                  {acct}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                          <td className="py-1.5 px-2 text-center">
-                            <input
-                              type="checkbox"
-                              checked={d.repay_at_maturity}
-                              onChange={(e) =>
-                                updateLiabilityDraft(l.id, { repay_at_maturity: e.target.checked })
-                              }
-                              className="accent-emerald-500"
-                            />
-                          </td>
-                          <td className="py-1.5 px-2 text-center">
-                            <input
-                              type="checkbox"
-                              checked={d.non_pension_only}
-                              onChange={(e) =>
-                                updateLiabilityDraft(l.id, { non_pension_only: e.target.checked })
-                              }
-                              className="accent-emerald-500"
-                            />
-                          </td>
-                          <td className="py-1.5 px-2 text-center">
-                            <button
-                              onClick={() => saveLiabilityAlmMutation.mutate(l)}
-                              disabled={saveLiabilityAlmMutation.isPending}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition ${
-                                isDirty
-                                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-                              }`}
-                            >
-                              <Save className="w-3 h-3" />
-                              저장
-                            </button>
-                          </td>
-                        </tr>
-                      )
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
         </CardBody>
       </Card>
     </div>

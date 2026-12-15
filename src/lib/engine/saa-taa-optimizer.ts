@@ -5,6 +5,7 @@ import {
   LtcmaModelInputs,
   MAJOR_9_KEYS,
   Major9Key,
+  MaturityBufferEnforcePolicy,
   TaaScorecard4Axis,
   TpaRiskAlert,
   TpaRiskMetrics,
@@ -204,6 +205,10 @@ export interface TpaEvalOptions {
   factorCapBreaches?: FactorCapBreach[]
   totalIndividualStockPct?: number
   maxSingleStockPct?: number
+  nonPensionDebtFloorPct?: number
+  nonPensionBufferPct?: number
+  enforcePolicy?: MaturityBufferEnforcePolicy
+  carveOutEnabled?: boolean
 }
 
 export function evaluateTpaRiskMetrics(
@@ -327,6 +332,40 @@ export function evaluateTpaRiskMetrics(
     })
   }
 
+  const enforcePolicy = options.enforcePolicy ?? 'warn_allow_save'
+  const debtFloorPct = options.nonPensionDebtFloorPct ?? 0
+  if (enforcePolicy !== 'off' && debtFloorPct > 0) {
+    if (options.carveOutEnabled) {
+      if (
+        options.nonPensionBufferPct !== undefined &&
+        options.nonPensionBufferPct + 0.01 < debtFloorPct
+      ) {
+        alerts.push({
+          level: enforcePolicy === 'hard_block_save' ? 'critical' : 'warning',
+          code: 'MATURITY_DEBT_FLOOR_BREACH',
+          message: `비연금 원화 만기부채 버퍼 비중(${options.nonPensionBufferPct.toFixed(
+            2
+          )}%)이 현시점 글라이드패스 목표 하한(${debtFloorPct.toFixed(2)}%)에 ${(
+            debtFloorPct - options.nonPensionBufferPct
+          ).toFixed(2)}%p 미달합니다.`,
+        })
+      }
+    } else {
+      const safeWeightPct = (weights.만기보유채권 ?? 0) + (weights.현금성자산 ?? 0)
+      if (safeWeightPct + 0.01 < debtFloorPct) {
+        alerts.push({
+          level: enforcePolicy === 'hard_block_save' ? 'critical' : 'warning',
+          code: 'MATURITY_DEBT_FLOOR_BREACH',
+          message: `만기보유채권+현금성 합산 비중(${safeWeightPct.toFixed(
+            2
+          )}%)이 비연금 만기부채 하한(${debtFloorPct.toFixed(2)}%)에 ${(
+            debtFloorPct - safeWeightPct
+          ).toFixed(2)}%p 미달합니다.`,
+        })
+      }
+    }
+  }
+
   return {
     expectedReturnPct: Number((expectedReturn * 100).toFixed(2)),
     volatilityPct: Number((volatility * 100).toFixed(2)),
@@ -440,7 +479,8 @@ function projectToFeasibleSet(
 function roundWeightsToHalfPct(
   rawWeights: Weights9,
   lowerPct: number[],
-  upperPct: number[]
+  upperPct: number[],
+  minDebtFloorPct = 0
 ): Weights9 {
   const vals = MAJOR_9_KEYS.map((k, idx) => {
     const rounded = Math.round((rawWeights[k] ?? 0) * 2) / 2
@@ -469,6 +509,39 @@ function roundWeightsToHalfPct(
     }
     if (bestIdx === -1) break
     vals[bestIdx] = Number((vals[bestIdx] + step).toFixed(2))
+  }
+
+  // Guard: ensure rounding to 0.5%p never breaks minDebtFloorPct (HTM + Cash >= minDebtFloorPct)
+  if (minDebtFloorPct > 0) {
+    const htmIdx = MAJOR_9_KEYS.indexOf('만기보유채권')
+    const cashIdx = MAJOR_9_KEYS.indexOf('현금성자산')
+    for (let iter = 0; iter < 40; iter++) {
+      const debtSum = Number((vals[htmIdx] + vals[cashIdx]).toFixed(2))
+      if (debtSum + 1e-6 >= minDebtFloorPct) break
+
+      const recIdx =
+        vals[htmIdx] + 0.5 <= upperPct[htmIdx] + 1e-6
+          ? htmIdx
+          : vals[cashIdx] + 0.5 <= upperPct[cashIdx] + 1e-6
+          ? cashIdx
+          : -1
+      if (recIdx === -1) break
+
+      let donorIdx = -1
+      let bestScore = -Infinity
+      for (let i = 0; i < vals.length; i++) {
+        if (i === htmIdx || i === cashIdx) continue
+        if (vals[i] - 0.5 < lowerPct[i] - 1e-6) continue
+        const score = vals[i] - (rawWeights[MAJOR_9_KEYS[i]] ?? 0)
+        if (score > bestScore) {
+          bestScore = score
+          donorIdx = i
+        }
+      }
+      if (donorIdx === -1) break
+      vals[recIdx] = Number((vals[recIdx] + 0.5).toFixed(2))
+      vals[donorIdx] = Number((vals[donorIdx] - 0.5).toFixed(2))
+    }
   }
 
   const out = normalizeWeights9({})
@@ -570,7 +643,12 @@ export function computeBlackLittermanSAA(
   }
 
   const rawOptimalWeights9 = arrayToWeights(w)
-  const roundedWeights9 = roundWeightsToHalfPct(rawOptimalWeights9, lowerPct, upperPct)
+  const roundedWeights9 = roundWeightsToHalfPct(
+    rawOptimalWeights9,
+    lowerPct,
+    upperPct,
+    minDebtFloor * 100
+  )
   const riskMetrics = evaluateTpaRiskMetrics(roundedWeights9, refWeights, params, {
     ltcmaOverride: ltcma,
     targetBetaEqPct: targetBetaPct,
@@ -727,16 +805,52 @@ export function computeTaaFromScorecard(
   if (minDebtFloor > 0) {
     const debtSum = working.만기보유채권 + working.현금성자산
     if (debtSum < minDebtFloor) {
-      const need = minDebtFloor - debtSum
-      const addHtm = Math.min(
-        (saaWeights.만기보유채권 ?? 0) + maxTilt - working.만기보유채권,
-        need
-      )
+      let need = minDebtFloor - debtSum
+      const htmHeadroom = Math.max(0, (saaWeights.만기보유채권 ?? 0) + maxTilt - working.만기보유채권)
+      const addHtm = Math.min(htmHeadroom, need)
       if (addHtm > 0) {
         working.만기보유채권 += addHtm
-        // Deduct from 선진국주식 or 국내주식
-        const donorKey: Major9Key = working.선진국주식 >= addHtm ? '선진국주식' : '국내주식'
-        working[donorKey] = Math.max(0, working[donorKey] - addHtm)
+        need -= addHtm
+      }
+      let addCash = 0
+      if (need > 1e-6) {
+        const cashHeadroom = Math.max(0, (saaWeights.현금성자산 ?? 0) + maxTilt - working.현금성자산)
+        addCash = Math.min(cashHeadroom, need)
+        if (addCash > 0) {
+          working.현금성자산 += addCash
+          need -= addCash
+        }
+      }
+      let toDeduct = addHtm + addCash
+      const donorOrder: Major9Key[] = [
+        '선진국주식',
+        '국내주식',
+        '신흥국주식',
+        '원자재',
+        '귀금속',
+        '인컴자산',
+        '시장형채권',
+      ]
+      for (const donorKey of donorOrder) {
+        if (toDeduct <= 1e-6) break
+        const lowerBound = Math.max(0, (saaWeights[donorKey] ?? 0) - maxTilt)
+        const avail = Math.max(0, working[donorKey] - lowerBound)
+        const take = Math.min(avail, toDeduct)
+        if (take > 0) {
+          working[donorKey] -= take
+          toDeduct -= take
+        }
+      }
+      if (toDeduct > 1e-6) {
+        for (const donorKey of donorOrder) {
+          if (toDeduct <= 1e-6) break
+          const avail = Math.max(0, working[donorKey])
+          const take = Math.min(avail, toDeduct)
+          if (take > 0) {
+            working[donorKey] -= take
+            toDeduct -= take
+          }
+        }
       }
     }
   }

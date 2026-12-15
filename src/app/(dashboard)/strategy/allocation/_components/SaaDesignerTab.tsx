@@ -12,6 +12,7 @@ import {
   MAJOR_9_ASSETS,
   MAJOR_9_KEYS,
   Major9Key,
+  MaturityBufferEnforcePolicy,
   Weights9,
   buildPeriodPreset,
   formatPolicyPeriodLabel,
@@ -29,6 +30,7 @@ import {
 } from '@/lib/engine/saa-taa-optimizer'
 import { formatPercent } from '@/lib/utils'
 import { toast } from 'sonner'
+import { LdiCarveOutVerificationPanel } from './LdiCarveOutVerificationPanel'
 import {
   AlertTriangle,
   Calendar,
@@ -52,10 +54,25 @@ export interface PeriodFormState {
   rationale: string
 }
 
+export interface CarveOutSummaryInfo {
+  grossTotalEval: number
+  currentBufferKrw: number
+  targetBufferKrw: number
+  carvedBufferKrw: number
+  finalMaturityDebtKrw: number
+  glideAlphaPct: number
+  nearestMaturityMonths: number | null
+  carveOutEnabled: boolean
+  enforcePolicy: MaturityBufferEnforcePolicy
+  nonPensionDebtFloorPct: number
+  nonPensionBufferPct: number
+}
+
 interface SaaDesignerTabProps {
   currentTotalEval: number
   currentAmounts: Record<Major9Key, number>
   currentWeights: Weights9
+  carveOutSummary?: CarveOutSummaryInfo
   refWeights: Weights9
   refSourceLabel: string
   saaWeights: Weights9
@@ -92,6 +109,7 @@ export function SaaDesignerTab({
   currentTotalEval,
   currentAmounts,
   currentWeights,
+  carveOutSummary,
   refWeights,
   refSourceLabel,
   saaWeights,
@@ -184,9 +202,13 @@ export function SaaDesignerTab({
         betaTolerancePct: activeParams.guardrails.saaBetaTolPct,
         teWarnPct: activeParams.guardrails.teWarnPct,
         rcRatioWarn: activeParams.guardrails.rcRatioWarn,
+        nonPensionDebtFloorPct: carveOutSummary?.nonPensionDebtFloorPct,
+        nonPensionBufferPct: carveOutSummary?.nonPensionBufferPct,
+        enforcePolicy: carveOutSummary?.enforcePolicy,
+        carveOutEnabled: carveOutSummary?.carveOutEnabled,
         ...satelliteMetrics,
       }),
-    [saaWeights, refWeights, activeParams, ltcmaInputs, satelliteMetrics]
+    [saaWeights, refWeights, activeParams, ltcmaInputs, satelliteMetrics, carveOutSummary]
   )
 
   const handleRunBlackLitterman = () => {
@@ -1060,6 +1082,21 @@ export function SaaDesignerTab({
           </CardBody>
         </Card>
       </div>
+
+      {carveOutSummary && (
+        <LdiCarveOutVerificationPanel
+          title="SAA 기준"
+          targetWeights9={saaWeights}
+          totalAssetsKrw={carveOutSummary.grossTotalEval}
+          currentBufferKrw={carveOutSummary.currentBufferKrw}
+          targetBufferKrw={carveOutSummary.targetBufferKrw}
+          finalMaturityDebtKrw={carveOutSummary.finalMaturityDebtKrw}
+          glideAlphaPct={carveOutSummary.glideAlphaPct}
+          carveOutEnabled={carveOutSummary.carveOutEnabled}
+          nearestMaturityMonths={carveOutSummary.nearestMaturityMonths}
+          unitMode={unitMode}
+        />
+      )}
     </div>
   )
 }

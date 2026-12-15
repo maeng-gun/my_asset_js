@@ -11,6 +11,7 @@ import {
   buildAccountMonthlyProjection,
   expandCashflowSchedules,
 } from '@/lib/engine/alm-projection'
+import { getTtmNonPensionKrwDividendCashIn } from '@/lib/actions/db'
 import { AlmCashflowScheduleRow } from '@/lib/engine/alm-tpa-types'
 import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 
@@ -33,6 +34,7 @@ export async function GET(req: NextRequest) {
       { data: scheduleRows, error: schedErr },
       { data: summaryRow },
       { data: assetsMaster },
+      { data: assAccountRows },
     ] = await Promise.all([
       supabase
         .from(TABLES.return)
@@ -46,6 +48,7 @@ export async function GET(req: NextRequest) {
         .order('id', { ascending: true }),
       supabase.from(TABLES.latest_portfolio_summary).select('*').eq('id', 'latest').single(),
       fetchAll(supabase, TABLES.assets),
+      supabase.from(TABLES.categories).select('value').eq('key', 'ass_account'),
     ])
 
     if (schedErr) {
@@ -56,6 +59,14 @@ export async function GET(req: NextRequest) {
     const tComm2 = (summaryRow?.t_comm2 || []) as unknown as Parameters<typeof calcEvalTrendData>[2]
     const asOfDateStr = (summaryRow?.기준일 ? String(summaryRow.기준일).slice(0, 10) : todayStr)
     const asOfDateObj = new Date(`${asOfDateStr}T00:00:00`)
+
+    const assAccounts = ((assAccountRows || []) as Array<{ value: string }>)
+      .map((r) => String(r.value || '').trim())
+      .filter(Boolean)
+    const ttmDividendSummary = await getTtmNonPensionKrwDividendCashIn(
+      asOfDateStr,
+      assAccounts.length > 0 ? assAccounts : ['한투', '금현물', '불리오']
+    )
 
     // 2. 만기도래 분석 데이터 계산
     const maturity = calcMaturityAnalysis(tComm2, [], assetsMaster || [], [], asOfDateStr)
@@ -110,12 +121,14 @@ export async function GET(req: NextRequest) {
       maturity,
       liquidityAnalysis,
       upcomingCashflows,
+      ttmDividendSummary,
       data: {
         horizonMonths,
         evalTrend,
         maturity,
         liquidityAnalysis,
         upcomingCashflows,
+        ttmDividendSummary,
       },
     })
   } catch (err: unknown) {

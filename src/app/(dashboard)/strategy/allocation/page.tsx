@@ -40,9 +40,15 @@ import {
   Weights9,
   buildPeriodPreset,
   createZeroWeights9,
+  normalizeMaturityBufferPolicy,
   normalizeWeights9,
   sumWeights9,
 } from '@/lib/engine/alm-tpa-types'
+import {
+  computeCarveOutInvestmentAmounts,
+  computeMaturityDebtTracker,
+  computeNonPensionKrwBufferFromHoldings,
+} from '@/lib/engine/alm-projection'
 import {
   AllocationParameterBundle,
   ParameterDomain,
@@ -271,10 +277,8 @@ export default function AllocationStrategyPage() {
     return Number(totalRow?.합계) || 1
   }, [accountAllo])
 
-  const { currentAmounts, currentWeights, nonPensionDebtBufferKrw } = useMemo(() => {
+  const { currentAmounts, currentWeights } = useMemo(() => {
     const amounts = createZeroWeights9()
-    let debtBuffer = 0
-    const nonPensionSet = new Set<string>(activeBundle?.nonPensionMortgageAccounts ?? [])
 
     for (const major of MAJOR_9_ASSETS) {
       let amt = 0
@@ -287,11 +291,6 @@ export default function AllocationStrategyPage() {
         )
         if (found) {
           amt += Number(found.합계) || 0
-          if (major.key === '만기보유채권' || major.key === '현금성자산') {
-            for (const acct of nonPensionSet) {
-              debtBuffer += Number(found[acct] ?? 0) || 0
-            }
-          }
         }
       }
       amounts[major.key] = amt
@@ -301,8 +300,19 @@ export default function AllocationStrategyPage() {
     for (const k of MAJOR_9_KEYS) {
       weights[k] = currentTotalEval > 0 ? Number(((amounts[k] / currentTotalEval) * 100).toFixed(2)) : 0
     }
-    return { currentAmounts: amounts, currentWeights: weights, nonPensionDebtBufferKrw: debtBuffer }
-  }, [accountAllo, currentTotalEval, activeBundle])
+    return { currentAmounts: amounts, currentWeights: weights }
+  }, [accountAllo, currentTotalEval])
+
+  const nonPensionAccounts = useMemo(
+    () => activeBundle?.nonPensionMortgageAccounts ?? [],
+    [activeBundle]
+  )
+
+  const krwBufferBreakdown = useMemo(
+    () => computeNonPensionKrwBufferFromHoldings(holdings, nonPensionAccounts),
+    [holdings, nonPensionAccounts]
+  )
+  const nonPensionDebtBufferKrw = krwBufferBreakdown.totalBufferKrw
 
   const satelliteSummary = useMemo(() => {
     const tagMap = new Map<string, AssetStrategyTagRow>()
@@ -625,15 +635,90 @@ export default function AllocationStrategyPage() {
     [dbPolicyDefaults]
   )
 
-  const mortgageFloorKrw = useMemo(() => {
-    return liabilities
-      .filter((l) => l.repay_at_maturity && l.non_pension_only && (Number(l.current_principal_krw) || 0) > 0)
-      .reduce((acc, l) => acc + (Number(l.current_principal_krw) || 0), 0)
-  }, [liabilities])
+  const bufferPolicy = useMemo(
+    () => normalizeMaturityBufferPolicy(almConfig?.maturity_buffer_policy),
+    [almConfig?.maturity_buffer_policy]
+  )
 
-  const minNonPensionDebtFloorPct = useMemo(
-    () => Number(((mortgageFloorKrw / Math.max(1, currentTotalEval)) * 100).toFixed(2)),
-    [mortgageFloorKrw, currentTotalEval]
+  const maturityTracker = useMemo(
+    () =>
+      computeMaturityDebtTracker(
+        accountAllo,
+        liabilities,
+        cashflowSchedules,
+        nonPensionAccounts,
+        todayStr,
+        holdings,
+        bufferPolicy
+      ),
+    [accountAllo, liabilities, cashflowSchedules, nonPensionAccounts, todayStr, holdings, bufferPolicy]
+  )
+
+  const targetBufferKrw = maturityTracker.targetFloorNowKrw
+  const finalMaturityDebtKrw = maturityTracker.finalMaturityDebtKrw
+  const mortgageFloorKrw = targetBufferKrw
+  const nearestMaturityMonths = maturityTracker.hasMaturityDebt
+    ? maturityTracker.monthsRemaining
+    : null
+
+  const carveOutInfo = useMemo(
+    () =>
+      computeCarveOutInvestmentAmounts(
+        currentAmounts,
+        krwBufferBreakdown,
+        targetBufferKrw,
+        bufferPolicy.carve_out_enabled
+      ),
+    [currentAmounts, krwBufferBreakdown, targetBufferKrw, bufferPolicy.carve_out_enabled]
+  )
+
+  const effectiveTotalEvalForStrategy = bufferPolicy.carve_out_enabled
+    ? carveOutInfo.pureInvestmentAssetsActualKrw
+    : currentTotalEval
+  const effectiveAmountsForStrategy = bufferPolicy.carve_out_enabled
+    ? carveOutInfo.currentAmountsInv
+    : currentAmounts
+  const effectiveWeightsForStrategy = bufferPolicy.carve_out_enabled
+    ? carveOutInfo.currentWeightsInv
+    : currentWeights
+
+  const nonPensionDebtFloorPct = useMemo(
+    () => Number(((targetBufferKrw / Math.max(1, currentTotalEval)) * 100).toFixed(2)),
+    [targetBufferKrw, currentTotalEval]
+  )
+  const nonPensionBufferPct = useMemo(
+    () => Number(((nonPensionDebtBufferKrw / Math.max(1, currentTotalEval)) * 100).toFixed(2)),
+    [nonPensionDebtBufferKrw, currentTotalEval]
+  )
+  const minNonPensionDebtFloorPct = bufferPolicy.carve_out_enabled ? 0 : nonPensionDebtFloorPct
+
+  const carveOutSummaryProps = useMemo(
+    () => ({
+      grossTotalEval: currentTotalEval,
+      currentBufferKrw: nonPensionDebtBufferKrw,
+      targetBufferKrw,
+      carvedBufferKrw: carveOutInfo.carvedBufferKrw,
+      finalMaturityDebtKrw,
+      glideAlphaPct: maturityTracker.weightedGlideAlphaPct,
+      nearestMaturityMonths,
+      carveOutEnabled: bufferPolicy.carve_out_enabled,
+      enforcePolicy: bufferPolicy.enforce_policy,
+      nonPensionDebtFloorPct,
+      nonPensionBufferPct,
+    }),
+    [
+      currentTotalEval,
+      nonPensionDebtBufferKrw,
+      targetBufferKrw,
+      carveOutInfo.carvedBufferKrw,
+      finalMaturityDebtKrw,
+      maturityTracker.weightedGlideAlphaPct,
+      nearestMaturityMonths,
+      bufferPolicy.carve_out_enabled,
+      bufferPolicy.enforce_policy,
+      nonPensionDebtFloorPct,
+      nonPensionBufferPct,
+    ]
   )
 
   const handleSelectPolicyForEdit = useCallback(
@@ -724,6 +809,27 @@ export default function AllocationStrategyPage() {
       toast.error(`SAA 비중 합계(${saaSum.toFixed(2)}%)가 100.00%여야 저장할 수 있습니다.`)
       return
     }
+    if (bufferPolicy.enforce_policy === 'hard_block_save' && nonPensionDebtFloorPct > 0) {
+      if (bufferPolicy.carve_out_enabled && nonPensionBufferPct + 0.01 < nonPensionDebtFloorPct) {
+        toast.error(
+          `[저장 차단] 비연금 원화 만기부채 버퍼(${nonPensionBufferPct.toFixed(
+            2
+          )}%)가 목표 하한(${nonPensionDebtFloorPct.toFixed(2)}%)에 미달하여 저장할 수 없습니다.`
+        )
+        return
+      }
+      if (
+        !bufferPolicy.carve_out_enabled &&
+        saaWeights.만기보유채권 + saaWeights.현금성자산 + 0.01 < nonPensionDebtFloorPct
+      ) {
+        toast.error(
+          `[저장 차단] SAA 만기보유채권+현금성 합계(${(
+            saaWeights.만기보유채권 + saaWeights.현금성자산
+          ).toFixed(2)}%)가 만기부채 하한(${nonPensionDebtFloorPct.toFixed(2)}%)에 미달합니다.`
+        )
+        return
+      }
+    }
     setIsSaving(true)
     const toastId = 'save-saa-policy'
     toast.loading(`[${saaForm.periodLabel}] SAA 기간 정책 저장 중...`, { id: toastId })
@@ -772,6 +878,27 @@ export default function AllocationStrategyPage() {
     if (Math.abs(taaSum - 100) > 0.05) {
       toast.error(`TAA 비중 합계(${taaSum.toFixed(2)}%)가 100.00%여야 저장할 수 있습니다.`)
       return
+    }
+    if (bufferPolicy.enforce_policy === 'hard_block_save' && nonPensionDebtFloorPct > 0) {
+      if (bufferPolicy.carve_out_enabled && nonPensionBufferPct + 0.01 < nonPensionDebtFloorPct) {
+        toast.error(
+          `[저장 차단] 비연금 원화 만기부채 버퍼(${nonPensionBufferPct.toFixed(
+            2
+          )}%)가 목표 하한(${nonPensionDebtFloorPct.toFixed(2)}%)에 미달하여 저장할 수 없습니다.`
+        )
+        return
+      }
+      if (
+        !bufferPolicy.carve_out_enabled &&
+        taaWeights.만기보유채권 + taaWeights.현금성자산 + 0.01 < nonPensionDebtFloorPct
+      ) {
+        toast.error(
+          `[저장 차단] TAA 만기보유채권+현금성 합계(${(
+            taaWeights.만기보유채권 + taaWeights.현금성자산
+          ).toFixed(2)}%)가 만기부채 하한(${nonPensionDebtFloorPct.toFixed(2)}%)에 미달합니다.`
+        )
+        return
+      }
     }
     setIsSaving(true)
     const toastId = 'save-taa-policy'
@@ -901,6 +1028,9 @@ export default function AllocationStrategyPage() {
       expectedInflowKrw: expectedInflow,
       mode: solverMode,
       mortgageFloorKrw,
+      carveOutTargetKrw: bufferPolicy.carve_out_enabled ? targetBufferKrw : 0,
+      nearestMaturityMonths,
+      nonPensionKrwBufferBeforeKrw: nonPensionDebtBufferKrw,
       strategyTags,
       params: activeBundle,
     })
@@ -938,6 +1068,11 @@ export default function AllocationStrategyPage() {
           saaWeights={operationalSummary?.saa.weights9 ?? saaWeights}
           taaWeights={operationalSummary?.taa.weights9 ?? taaWeights}
           nonPensionDebtBufferKrw={nonPensionDebtBufferKrw}
+          targetBufferKrw={targetBufferKrw}
+          carvedBufferKrw={carveOutInfo.carvedBufferKrw}
+          finalMaturityDebtKrw={finalMaturityDebtKrw}
+          glideAlphaPct={maturityTracker.weightedGlideAlphaPct}
+          carveOutEnabled={bufferPolicy.carve_out_enabled}
           satelliteSummary={satelliteSummary}
           unitMode={unitMode}
           activeParams={activeBundle}
@@ -1072,9 +1207,10 @@ export default function AllocationStrategyPage() {
       {/* 탭 1: 1층 Ref · 2층-A 기간별 SAA 설계 */}
       {activeTab === 'saa' && effectiveParams && dbPolicyDefaults && ltcmaInputs && (
         <SaaDesignerTab
-          currentTotalEval={currentTotalEval}
-          currentAmounts={currentAmounts}
-          currentWeights={currentWeights}
+          currentTotalEval={effectiveTotalEvalForStrategy}
+          currentAmounts={effectiveAmountsForStrategy}
+          currentWeights={effectiveWeightsForStrategy}
+          carveOutSummary={carveOutSummaryProps}
           refWeights={refWeights}
           refSourceLabel={refSourceLabel}
           saaWeights={saaWeights}
@@ -1114,9 +1250,10 @@ export default function AllocationStrategyPage() {
       {/* 탭 2: 2층-B 기간별 4축 TAA 스코어카드 & 목표 확정 */}
       {activeTab === 'taa' && effectiveParams && dbPolicyDefaults && ltcmaInputs && (
         <TaaScorecardTab
-          currentTotalEval={currentTotalEval}
-          currentAmounts={currentAmounts}
-          currentWeights={currentWeights}
+          currentTotalEval={effectiveTotalEvalForStrategy}
+          currentAmounts={effectiveAmountsForStrategy}
+          currentWeights={effectiveWeightsForStrategy}
+          carveOutSummary={carveOutSummaryProps}
           refWeights={refWeights}
           saaWeights={taaBaselineSaaWeights}
           matchedSaaLabel={resolvedSaaForTaaPeriod?.periodLabel ?? 'SAA'}
@@ -1174,6 +1311,11 @@ export default function AllocationStrategyPage() {
           executionCount={executionAccountCount}
           onGoExecution={() => setActiveTab('execution')}
           maturityFloorKrw={mortgageFloorKrw}
+          carveOutTargetKrw={bufferPolicy.carve_out_enabled ? targetBufferKrw : 0}
+          finalMaturityDebtKrw={finalMaturityDebtKrw}
+          glideAlphaPct={maturityTracker.weightedGlideAlphaPct}
+          nearestMaturityMonths={nearestMaturityMonths}
+          nonPensionKrwBufferBeforeKrw={nonPensionDebtBufferKrw}
           unitMode={unitMode}
           activeParams={activeBundle}
         />

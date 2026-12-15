@@ -11,6 +11,7 @@ import {
   Weights9,
 } from '@/lib/engine/alm-tpa-types'
 import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
+import { isKrwBufferEligibleSubRow } from '@/lib/engine/location-solver'
 import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { formatKRW } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -52,6 +53,11 @@ interface AccountMatrixTabProps {
   executionCount: number
   onGoExecution: () => void
   maturityFloorKrw?: number
+  carveOutTargetKrw?: number
+  finalMaturityDebtKrw?: number
+  glideAlphaPct?: number
+  nearestMaturityMonths?: number | null
+  nonPensionKrwBufferBeforeKrw?: number
   unitMode: 'won' | 'man'
   activeParams: AllocationParameterBundle
 }
@@ -78,6 +84,11 @@ export function AccountMatrixTab({
   executionCount,
   onGoExecution,
   maturityFloorKrw = 0,
+  carveOutTargetKrw = 0,
+  finalMaturityDebtKrw = 0,
+  glideAlphaPct = 0,
+  nearestMaturityMonths = 24,
+  nonPensionKrwBufferBeforeKrw,
   unitMode,
   activeParams,
 }: AccountMatrixTabProps) {
@@ -109,16 +120,23 @@ export function AccountMatrixTab({
     return `${sign}${fmtMoney(val, withUnit)}`
   }
 
-  // Target trade amounts per 9 major assets
+  const invTargetTotal = Math.max(0, targetTotalEval - carveOutTargetKrw)
+  const useHtmCarveOut = (nearestMaturityMonths ?? 24) > 12
+  const carveOutHtm = carveOutTargetKrw > 0 && useHtmCarveOut ? carveOutTargetKrw : 0
+  const carveOutCash = carveOutTargetKrw > 0 && !useHtmCarveOut ? carveOutTargetKrw : 0
+
+  // Target trade amounts per 9 major assets (with LDI Carve-Out buffer addition)
   const targetTradeByMajor9 = useMemo(() => {
     const out = {} as Record<Major9Key, number>
     const activeWeights = matrixStrategy === 'TAA' ? taaWeights : saaWeights
     for (const m of MAJOR_9_ASSETS) {
-      const targetAmt = targetTotalEval * ((activeWeights[m.key] || 0) / 100)
+      let targetAmt = invTargetTotal * ((activeWeights[m.key] || 0) / 100)
+      if (m.key === '만기보유채권') targetAmt += carveOutHtm
+      if (m.key === '현금성자산') targetAmt += carveOutCash
       out[m.key] = targetAmt - (currentAmounts[m.key] || 0)
     }
     return out
-  }, [matrixStrategy, taaWeights, saaWeights, targetTotalEval, currentAmounts])
+  }, [matrixStrategy, taaWeights, saaWeights, invTargetTotal, carveOutHtm, carveOutCash, currentAmounts])
 
   // Allocated deltas per 9 major assets
   const majorAllocatedDeltas = useMemo(() => {
@@ -179,9 +197,12 @@ export function AccountMatrixTab({
     return { curMap, targetMap, deltaMap }
   }, [accountAllo, matrixOverrides])
 
-  // Live non-pension mortgage buffer after matrix edits
+  // Live non-pension KRW mortgage buffer after matrix edits: B_cur(원화) + Δ(원화 적격 세부행)
   const nonPensionBufferAfter = useMemo(() => {
-    let total = 0
+    let baseKrw = nonPensionKrwBufferBeforeKrw ?? 0
+    let deltaKrw = 0
+    const computeFromAllo = nonPensionKrwBufferBeforeKrw === undefined
+
     for (const major of MAJOR_9_ASSETS) {
       if (major.key !== '만기보유채권' && major.key !== '현금성자산') continue
       for (const sub of major.subRows) {
@@ -193,16 +214,24 @@ export function AccountMatrixTab({
             r.세부자산군2 === sub.세부자산군2
         )
         for (const acct of nonPensionMortgageAccounts) {
+          if (!isKrwBufferEligibleSubRow(sub, accountIpsRules[acct])) continue
           const curVal = Number(found?.[acct] ?? 0) || 0
+          if (computeFromAllo) baseKrw += curVal
           const cellKey = `${rowKey}_${acct}`
           const targetVal =
             matrixOverrides[cellKey] !== undefined ? matrixOverrides[cellKey] : curVal
-          total += targetVal
+          deltaKrw += targetVal - curVal
         }
       }
     }
-    return total
-  }, [accountAllo, matrixOverrides, nonPensionMortgageAccounts])
+    return Math.max(0, Math.round(baseKrw + deltaKrw))
+  }, [
+    accountAllo,
+    matrixOverrides,
+    nonPensionMortgageAccounts,
+    nonPensionKrwBufferBeforeKrw,
+    accountIpsRules,
+  ])
 
   const handleAutoBalanceAccountCash = (acct: string) => {
     const cashRowKey = '현금성_현금_원화'
@@ -369,7 +398,12 @@ export function AccountMatrixTab({
                 className="w-full bg-slate-950 border border-emerald-500/40 rounded-xl px-3 py-1.5 text-base font-bold font-mono text-emerald-400"
               />
               <div className="text-[11px] text-slate-400">
-                약 {Math.round(targetTotalEval / 10_000).toLocaleString()} 만원 · 계좌 배정 솔버 전용(DB 미저장)
+                {carveOutTargetKrw > 0
+                  ? `격리 버퍼(${fmtMoney(carveOutTargetKrw, true)}) + 순수 투자 배분액(${fmtMoney(
+                      invTargetTotal,
+                      true
+                    )}) = ${fmtMoney(targetTotalEval, true)}`
+                  : `약 ${Math.round(targetTotalEval / 10_000).toLocaleString()} 만원 · 계좌 배정 솔버 전용(DB 미저장)`}
               </div>
             </div>
           </div>
@@ -469,7 +503,7 @@ export function AccountMatrixTab({
       {/* 실시간 IPS 제약 검증 칩 */}
       <div className="p-3 bg-slate-900/70 border border-slate-800 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {maturityFloorKrw > 0 && (
+          {(maturityFloorKrw > 0 || finalMaturityDebtKrw > 0) && (
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono ${
                 nonPensionBufferAfter >= maturityFloorKrw
@@ -482,8 +516,9 @@ export function AccountMatrixTab({
               ) : (
                 <ShieldAlert className="w-3.5 h-3.5" />
               )}
-              만기부채 비연금 버퍼: {fmtMoney(nonPensionBufferAfter, true)} /{' '}
-              {fmtMoney(maturityFloorKrw, true)}
+              비연금 원화 버퍼: {fmtMoney(nonPensionBufferAfter, true)} / 목표{' '}
+              {fmtMoney(maturityFloorKrw, true)} (α {glideAlphaPct}% · 최종{' '}
+              {fmtMoney(finalMaturityDebtKrw, true)})
             </span>
           )}
           <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300">

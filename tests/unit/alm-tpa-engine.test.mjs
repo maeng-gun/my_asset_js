@@ -16,6 +16,7 @@ const types = require('../../.tmp-test/alm-tpa-types.js')
 const ptypes = require('../../.tmp-test/parameter-types.js')
 const opt = require('../../.tmp-test/saa-taa-optimizer.js')
 const solver = require('../../.tmp-test/location-solver.js')
+const almProj = require('../../.tmp-test/alm-projection.js')
 
 const BUNDLE = createFixtureBundle(ptypes.hydrateParameterBundle)
 
@@ -233,4 +234,117 @@ test('solveAccountLocation enforces no_sell and all locked Q5 11-account IPS rul
       assert.ok(full.accountDeltas9['엔투하영'][m] <= 0, `엔투하영 bought ${m}`)
     }
   }
+})
+
+test('hydrateParameterBundle applies nonPensionAccountsOverride dynamically (categories.ass_account SSOT)', () => {
+  const overridden = ptypes.hydrateParameterBundle(
+    BUNDLE.set,
+    BUNDLE.rawValues,
+    null,
+    ['한투', '금현물', '불리오']
+  )
+  assert.deepEqual(overridden.nonPensionMortgageAccounts, ['한투', '금현물', '불리오'])
+  assert.equal(overridden.accountIpsRules['금현물'].includeInMaturityDebtBuffer, true)
+  assert.equal(overridden.accountIpsRules['한투ISA'].includeInMaturityDebtBuffer, false)
+})
+
+test('LDI Carve-Out solver & repayment preview keep pure investment weights invariant (0.0%p drift) and exclude FX from KRW buffer', () => {
+  const dynamicBundle = ptypes.hydrateParameterBundle(
+    BUNDLE.set,
+    BUNDLE.rawValues,
+    null,
+    ['한투', '금현물', '불리오']
+  )
+  const accountAllocation = [
+    { 자산군: '주식', 세부자산군: '선진국', 세부자산군2: '인덱스', 미래DC: 90_000_000, 엔투ISA: 50_000_000 },
+    { 자산군: '주식', 세부자산군: '신흥국', 세부자산군2: '인덱스', 엔투ISA: 10_000_000 },
+    { 자산군: '주식', 세부자산군: '국내', 세부자산군2: '인덱스', 한투: 60_000_000 },
+    { 자산군: '대체자산', 세부자산군: '실물자산', 세부자산군2: '귀금속', 금현물: 40_000_000 },
+    { 자산군: '대체자산', 세부자산군: '실물자산', 세부자산군2: '원자재', 엔투ISA: 15_000_000 },
+    { 자산군: '대체자산', 세부자산군: '인컴자산', 세부자산군2: '국내', 엔투ISA: 20_000_000 },
+    { 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 한투: 50_000_000 },
+    { 자산군: '채권', 세부자산군: '시장형', 세부자산군2: '국내', 농협IRP: 30_000_000 },
+    { 자산군: '현금성', 세부자산군: '금융상품', 세부자산군2: '외화상품', 불리오: 20_000_000 },
+    { 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 한투: 15_000_000 },
+  ]
+  const holdings = [
+    { 계좌: '한투', 종목코드: 'B1', 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 통화: '원화', 평가금액: 50_000_000 },
+    { 계좌: '한투', 종목코드: 'C1', 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 통화: '원화', 평가금액: 15_000_000 },
+    { 계좌: '불리오', 종목코드: 'FXCASH', 자산군: '현금성', 세부자산군: '금융상품', 세부자산군2: '외화상품', 통화: '달러', 평가금액: 20_000_000 },
+  ]
+
+  const totalAssets = 400_000_000
+  const carveOutTarget = 70_000_000
+  const res = solver.solveAccountLocation({
+    accountAllocation,
+    holdings,
+    targetWeights9: FIXTURE_SAA_WEIGHTS_9,
+    expectedInflowKrw: 0,
+    mode: 'tax_min_full',
+    mortgageFloorKrw: carveOutTarget,
+    carveOutTargetKrw: carveOutTarget,
+    nearestMaturityMonths: 24,
+    params: dynamicBundle,
+  })
+
+  // Before buffer must exclude 불리오 20M USD cash -> 50M + 15M = 65M
+  assert.equal(res.nonPensionDebtBufferBeforeKrw, 65_000_000)
+  assert.equal(res.carveOutHtmKrw, carveOutTarget)
+  assert.equal(res.carveOutCashKrw, 0)
+
+  // Repayment preview with Carve-Out ON must show 0.00%p post-repayment drift
+  const preview = almProj.computeCarveOutRepaymentPreview({
+    targetWeights9: FIXTURE_SAA_WEIGHTS_9,
+    totalAssetsKrw: totalAssets,
+    targetBufferKrw: carveOutTarget,
+    finalMaturityDebtKrw: carveOutTarget,
+    carveOutEnabled: true,
+    nearestMaturityMonths: 24,
+  })
+  for (const row of preview.rows) {
+    assert.equal(row.deltaPostRepayPct, 0)
+  }
+})
+
+test('computeTaaFromScorecard spills minDebtFloor deficit from 만기보유채권 to 현금성자산 when capped by maxTilt', () => {
+  const res = opt.computeTaaFromScorecard(
+    FIXTURE_SAA_WEIGHTS_9,
+    { cycle: 2, inflationRates: -2, valuationFx: 2, policyEvent: 2 },
+    BUNDLE,
+    { minNonPensionDebtFloorPct: 24.0 }
+  )
+  const total = types.sumWeights9(res.weights9)
+  assert.ok(Math.abs(total - 100) < 0.05, `Expected sum 100%, got ${total}`)
+  assert.ok(
+    res.weights9.만기보유채권 + res.weights9.현금성자산 >= 23.95,
+    `Expected HTM+Cash >= 24%, got ${res.weights9.만기보유채권 + res.weights9.현금성자산}`
+  )
+})
+
+test('evaluateTpaRiskMetrics emits MATURITY_DEBT_FLOOR_BREACH according to enforcePolicy', () => {
+  const warnMetrics = opt.evaluateTpaRiskMetrics(FIXTURE_SAA_WEIGHTS_9, FIXTURE_REF_WEIGHTS_9, BUNDLE, {
+    nonPensionDebtFloorPct: 15.0,
+    nonPensionBufferPct: 10.0,
+    enforcePolicy: 'warn_allow_save',
+    carveOutEnabled: true,
+  })
+  const warnAlert = warnMetrics.alerts.find((a) => a.code === 'MATURITY_DEBT_FLOOR_BREACH')
+  assert.ok(warnAlert && warnAlert.level === 'warning')
+
+  const blockMetrics = opt.evaluateTpaRiskMetrics(FIXTURE_SAA_WEIGHTS_9, FIXTURE_REF_WEIGHTS_9, BUNDLE, {
+    nonPensionDebtFloorPct: 15.0,
+    nonPensionBufferPct: 10.0,
+    enforcePolicy: 'hard_block_save',
+    carveOutEnabled: true,
+  })
+  const blockAlert = blockMetrics.alerts.find((a) => a.code === 'MATURITY_DEBT_FLOOR_BREACH')
+  assert.ok(blockAlert && blockAlert.level === 'critical')
+
+  const offMetrics = opt.evaluateTpaRiskMetrics(FIXTURE_SAA_WEIGHTS_9, FIXTURE_REF_WEIGHTS_9, BUNDLE, {
+    nonPensionDebtFloorPct: 15.0,
+    nonPensionBufferPct: 10.0,
+    enforcePolicy: 'off',
+    carveOutEnabled: true,
+  })
+  assert.equal(offMetrics.alerts.some((a) => a.code === 'MATURITY_DEBT_FLOOR_BREACH'), false)
 })

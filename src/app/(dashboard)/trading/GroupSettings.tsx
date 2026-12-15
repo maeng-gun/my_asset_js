@@ -7,8 +7,12 @@ import { getCategories, addCategory, deleteCategory } from '@/lib/actions/db'
 import { toast } from 'sonner'
 import { PlusCircle, Trash2 } from 'lucide-react'
 
-const CAT_KEYS = [
-  { key: 'ass_account', label: '투자계좌' },
+const CAT_KEYS: Array<{ key: string; label: string; subtitle?: string }> = [
+  {
+    key: 'ass_account',
+    label: '비연금적격계좌',
+    subtitle: '만기부채 버퍼 및 원화 ICR 산출에 자동 연동되는 비연금 계좌',
+  },
   { key: 'pen_account', label: '연금계좌' },
   { key: 'ass_cur', label: '통화' },
   { key: 'ass_class', label: '자산군' },
@@ -31,6 +35,9 @@ export default function GroupSettingsPage() {
     onSuccess: () => {
       toast.success('항목이 추가되었습니다.')
       queryClient.invalidateQueries({ queryKey: ['categories-list'] })
+      queryClient.invalidateQueries({ queryKey: ['active-parameter-bundle'] })
+      queryClient.invalidateQueries({ queryKey: ['liquidity-analytics'] })
+      queryClient.invalidateQueries({ queryKey: ['ttm-dividend-icr'] })
     },
     onError: (err: any) => {
       toast.error(`추가 오류: ${err.message}`)
@@ -44,13 +51,24 @@ export default function GroupSettingsPage() {
     onSuccess: () => {
       toast.success('항목이 삭제되었습니다.')
       queryClient.invalidateQueries({ queryKey: ['categories-list'] })
+      queryClient.invalidateQueries({ queryKey: ['active-parameter-bundle'] })
+      queryClient.invalidateQueries({ queryKey: ['liquidity-analytics'] })
+      queryClient.invalidateQueries({ queryKey: ['ttm-dividend-icr'] })
     },
     onError: (err: any) => {
       toast.error(`삭제 오류: ${err.message}`)
     }
   })
 
-  const CategorySection = ({ cKey, label }: { cKey: string; label: string }) => {
+  const CategorySection = ({
+    cKey,
+    label,
+    subtitle,
+  }: {
+    cKey: string
+    label: string
+    subtitle?: string
+  }) => {
     const [newValue, setNewValue] = useState('')
     const items = (categories || []).filter((c: any) => c.key === cKey)
 
@@ -62,7 +80,7 @@ export default function GroupSettingsPage() {
 
     return (
       <Card>
-        <CardHeader title={label} />
+        <CardHeader title={label} subtitle={subtitle} />
         <CardBody>
           <div className="flex gap-2 mb-4">
             <input
@@ -106,7 +124,7 @@ export default function GroupSettingsPage() {
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
       {CAT_KEYS.map(cat => (
-        <CategorySection key={cat.key} cKey={cat.key} label={cat.label} />
+        <CategorySection key={cat.key} cKey={cat.key} label={cat.label} subtitle={cat.subtitle} />
       ))}
     </div>
   )

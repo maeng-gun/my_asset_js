@@ -13,6 +13,7 @@ import {
   AlmCashflowScheduleRow,
   AlmConfigRow,
   LiabilityWithSummary,
+  TtmDividendSummary,
 } from '@/lib/engine/alm-tpa-types'
 import { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
@@ -94,6 +95,9 @@ export default function LiquidityPage() {
     만기일: string
   }>
   const liquidityData = analyticsData?.liquidityAnalysis || analyticsData?.data?.liquidityAnalysis
+  const ttmDividendSummary = (analyticsData?.ttmDividendSummary ||
+    analyticsData?.data?.ttmDividendSummary ||
+    null) as TtmDividendSummary | null
 
   return (
     <div className="space-y-6">
@@ -107,6 +111,7 @@ export default function LiquidityPage() {
           schedules={schedules}
           evalTrend={evalTrend}
           nonPensionMortgageAccounts={activeBundle?.nonPensionMortgageAccounts ?? []}
+          ttmDividendSummary={ttmDividendSummary}
           onGoToScheduleTab={() => setActiveTab('schedule')}
         />
       )}
@@ -117,6 +122,7 @@ export default function LiquidityPage() {
           liabilities={liabilities}
           schedules={schedules}
           maturityList={maturityList}
+          nonPensionMortgageAccounts={activeBundle?.nonPensionMortgageAccounts ?? []}
         />
       )}
 

@@ -2,13 +2,24 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   buildAccountMonthlyProjection,
+  computeAfterTaxDividendCashInFromRow,
+  computeHouseholdBalanceSheet,
+  computeMaturityDebtTracker,
+  computeMaturityGlideRatio,
+  computeNonPensionKrwBufferFromHoldings,
   expandCashflowSchedules,
 } from './alm-projection'
 import {
   computeAnnualNetEquitySummary,
   computeLiabilityBalances,
 } from './liability-engine'
-import { AlmCashflowScheduleRow, LiabilityRow, LiabilityTransactionRow } from './alm-tpa-types'
+import {
+  AlmCashflowScheduleRow,
+  HoldingLike,
+  LiabilityRow,
+  LiabilityTransactionRow,
+  LiabilityWithSummary,
+} from './alm-tpa-types'
 
 test('1. 월간 주기 + 말일 클램핑 (윤년 포함)', () => {
   const schedules: AlmCashflowScheduleRow[] = [
@@ -282,4 +293,191 @@ test('7. 일평균 부채평잔, 총이자비용, 순자산수익률 (음수/0 �
 
   const r2025 = annual.find((r) => r.연도 === '2025')!
   assert.equal(r2025.순자산수익률, null)
+})
+
+test('8. NW 통일 & LDI 격리 레버리지(L = A_inv/NW) 상환 전후 연속성 검증', () => {
+  const liabilities: LiabilityWithSummary[] = [
+    {
+      id: 1,
+      title: '장기차입',
+      lender: '부모님',
+      maturity_date: null,
+      note: null,
+      annual_rate_pct: 3.25,
+      rate_type: 'floating_deposit',
+      interest_cadence: 'annual',
+      repay_at_maturity: false,
+      non_pension_only: false,
+      interest_account: '한투',
+      current_principal_krw: 120_000_000,
+      total_drawdown_krw: 120_000_000,
+      total_repayment_krw: 0,
+      total_interest_paid_krw: 0,
+      first_drawdown_date: '2024-01-01',
+      status: 'active',
+    },
+    {
+      id: 2,
+      title: '주담대',
+      lender: '회사',
+      maturity_date: '2030-01-31',
+      note: null,
+      annual_rate_pct: 0.6,
+      rate_type: 'fixed',
+      interest_cadence: 'annual',
+      repay_at_maturity: true,
+      non_pension_only: true,
+      interest_account: '한투',
+      current_principal_krw: 70_000_000,
+      total_drawdown_krw: 70_000_000,
+      total_repayment_krw: 0,
+      total_interest_paid_krw: 0,
+      first_drawdown_date: '2026-12-01',
+      status: 'active',
+    },
+  ]
+
+  const A = 600_000_000
+  const NW = 600_000_000 - (120_000_000 + 70_000_000) // 410,000,000
+
+  // (a) alpha = 0 -> B_target = 0, B_carved = 0 => L = A / NW
+  const bsAlpha0 = computeHouseholdBalanceSheet(A, null, liabilities, 4_110_000, 2026, {
+    carvedBufferKrw: 0,
+    targetBufferKrw: 0,
+  })
+  assert.equal(bsAlpha0.netFinancialWorthKrw, NW)
+  assert.equal(bsAlpha0.netInvestmentCapitalKrw, NW)
+  assert.equal(bsAlpha0.leverageRatio, Number((A / NW).toFixed(2)))
+
+  // (b) partial buffer B_cur(20M) < B_target(35M) => B_carved = 20M, L = (A - 20M) / NW
+  const bsPartial = computeHouseholdBalanceSheet(A, null, liabilities, 4_110_000, 2026, {
+    carvedBufferKrw: 20_000_000,
+    targetBufferKrw: 35_000_000,
+  })
+  assert.equal(bsPartial.pureInvestmentAssetsKrw, 580_000_000)
+  assert.equal(bsPartial.leverageRatio, Number((580_000_000 / NW).toFixed(2)))
+
+  // (c) full buffer alpha = 1 (70M) & post-repayment continuity: L_before === L_after
+  const bsBeforeRepay = computeHouseholdBalanceSheet(A, null, liabilities, 4_110_000, 2029, {
+    carvedBufferKrw: 70_000_000,
+    targetBufferKrw: 70_000_000,
+  })
+  const bsAfterRepay = computeHouseholdBalanceSheet(
+    A - 70_000_000,
+    null,
+    [liabilities[0]],
+    4_110_000,
+    2030,
+    { carvedBufferKrw: 0, targetBufferKrw: 0 }
+  )
+  assert.equal(bsBeforeRepay.pureInvestmentAssetsKrw, 530_000_000)
+  assert.equal(bsAfterRepay.pureInvestmentAssetsKrw, 530_000_000)
+  assert.equal(bsBeforeRepay.netFinancialWorthKrw, NW)
+  assert.equal(bsAfterRepay.netFinancialWorthKrw, NW)
+  assert.equal(bsBeforeRepay.leverageRatio, bsAfterRepay.leverageRatio)
+})
+
+test('9. 원화 한정 버퍼 집계 (불리오 USD 현금/외화상품 100% 제외, 소계행 제외)', () => {
+  const holdings: HoldingLike[] = [
+    { 계좌: '한투', 종목코드: '', 자산군: '', 세부자산군: '', 세부자산군2: '', 통화: '원화', 평가금액: 999_999_999 },
+    { 계좌: '한투', 종목코드: 'BOND1', 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 통화: '원화', 평가금액: 7_466_863 },
+    { 계좌: '한투', 종목코드: 'FX1', 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '외환', 통화: '달러', 평가금액: 1_107 },
+    { 계좌: '금현물', 종목코드: 'KRW_CASH', 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 통화: '원화', 평가금액: 1_500_000 },
+    { 계좌: '금현물', 종목코드: 'GOLD', 자산군: '대체자산', 세부자산군: '실물자산', 세부자산군2: '귀금속', 통화: '원화', 평가금액: 57_000_000 },
+    { 계좌: '불리오', 종목코드: 'BOOL_USD', 자산군: '현금성', 세부자산군: '금융상품', 세부자산군2: '외화상품', 통화: '달러', 평가금액: 9_194_472 },
+    { 계좌: '불리오', 종목코드: 'BOOL_KRW', 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 통화: '원화', 평가금액: 300_000 },
+    { 계좌: '한투ISA', 종목코드: 'ISA_BOND', 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 통화: '원화', 평가금액: 5_047_839 },
+  ]
+  const res = computeNonPensionKrwBufferFromHoldings(holdings, ['한투', '금현물', '불리오'])
+  assert.equal(res.totalHtmBondKrw, 7_466_863)
+  assert.equal(res.totalCashKrw, 1_800_000)
+  assert.equal(res.totalBufferKrw, 9_266_863)
+  assert.equal(res.accountBreakdown.find((b) => b.account === '불리오')?.totalBufferKrw, 300_000)
+})
+
+test('10. 만기부채 글라이드패스 α(t) linear/convex 경계값 및 복수 부채 합산 검증', () => {
+  const linearPol = { ramp_start_months: 36, full_lock_months: 6, curve_type: 'linear' as const }
+  const convexPol = { ramp_start_months: 36, full_lock_months: 6, curve_type: 'convex' as const }
+
+  assert.equal(computeMaturityGlideRatio(40, linearPol), 0)
+  assert.equal(computeMaturityGlideRatio(36, linearPol), 0)
+  assert.equal(computeMaturityGlideRatio(21, linearPol), 0.5)
+  assert.equal(computeMaturityGlideRatio(6, linearPol), 1)
+  assert.equal(computeMaturityGlideRatio(2, linearPol), 1)
+
+  assert.equal(computeMaturityGlideRatio(36, convexPol), 0)
+  assert.equal(computeMaturityGlideRatio(21, convexPol), 0.25)
+  assert.equal(computeMaturityGlideRatio(6, convexPol), 1)
+
+  const multiDebts: LiabilityWithSummary[] = [
+    {
+      id: 1,
+      title: '부채A',
+      lender: null,
+      maturity_date: '2028-09-01', // 21 months from 2026-12-15 -> alpha 0.5
+      note: null,
+      annual_rate_pct: 1,
+      rate_type: 'fixed',
+      interest_cadence: 'annual',
+      repay_at_maturity: true,
+      non_pension_only: true,
+      interest_account: '한투',
+      current_principal_krw: 60_000_000,
+      total_drawdown_krw: 60_000_000,
+      total_repayment_krw: 0,
+      total_interest_paid_krw: 0,
+      first_drawdown_date: null,
+      status: 'active',
+    },
+    {
+      id: 2,
+      title: '부채B',
+      lender: null,
+      maturity_date: '2027-06-01', // 6 months from 2026-12-15 -> alpha 1.0
+      note: null,
+      annual_rate_pct: 1,
+      rate_type: 'fixed',
+      interest_cadence: 'annual',
+      repay_at_maturity: true,
+      non_pension_only: true,
+      interest_account: '한투',
+      current_principal_krw: 40_000_000,
+      total_drawdown_krw: 40_000_000,
+      total_repayment_krw: 0,
+      total_interest_paid_krw: 0,
+      first_drawdown_date: null,
+      status: 'active',
+    },
+  ]
+
+  const tracker = computeMaturityDebtTracker(
+    [],
+    multiDebts,
+    [],
+    ['한투', '금현물', '불리오'],
+    '2026-12-15',
+    [],
+    linearPol
+  )
+  assert.equal(tracker.finalMaturityDebtKrw, 100_000_000)
+  assert.equal(tracker.targetFloorNowKrw, 70_000_000) // 60M * 0.5 + 40M * 1.0
+  assert.equal(tracker.weightedGlideAlphaPct, 70)
+})
+
+test('11. TTM 세후 원화 배당·이자 실수령액 행 단위 계산 검증', () => {
+  // 순수 배당 (매도액 = 0)
+  assert.equal(
+    computeAfterTaxDividendCashInFromRow({ 이자배당액: 50_000, 매도액: 0, 현금수입: 42_300 }),
+    42_300
+  )
+  // 매도·배당 혼재 행 (현금수입 - 매도액)
+  assert.equal(
+    computeAfterTaxDividendCashInFromRow({ 이자배당액: 311, 매도액: 1_030_539, 현금수입: 1_030_600 }),
+    61
+  )
+  // 비배당 행
+  assert.equal(
+    computeAfterTaxDividendCashInFromRow({ 이자배당액: 0, 매도액: 0, 현금수입: 1_000_000 }),
+    0
+  )
 })

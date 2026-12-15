@@ -2,6 +2,8 @@
 
 import React, { useState } from 'react'
 import { useRouter } from 'next/navigation'
+import katex from 'katex'
+import 'katex/dist/katex.min.css'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
@@ -76,18 +78,26 @@ function chartToEChartsOption(chart: EnvelopeChart): Record<string, unknown> {
   }
 }
 
+function renderKatex(expr: string, displayMode: boolean): string {
+  try {
+    return katex.renderToString(expr.trim(), {
+      displayMode,
+      throwOnError: false,
+      strict: false,
+    })
+  } catch {
+    return expr
+  }
+}
+
 function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|<br\s*\/?>)/gi)
+  const tokenRegex =
+    /(`[^`]+`|\*\*[^*]+\*\*|<br\s*\/?>|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\s)(?:[^$\n\\]|\\.)+?(?<!\s)(?<!\\)\$(?![0-9]))/gi
+  const parts = text.split(tokenRegex)
   return parts.map((part, idx) => {
+    if (!part) return null
     if (/^<br\s*\/?>$/i.test(part)) {
       return <br key={idx} />
-    }
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return (
-        <strong key={idx} className="font-semibold text-slate-100">
-          {part.slice(2, -2)}
-        </strong>
-      )
     }
     if (part.startsWith('`') && part.endsWith('`')) {
       return (
@@ -98,6 +108,46 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
         >
           {part.slice(1, -1)}
         </code>
+      )
+    }
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <strong key={idx} className="font-semibold text-slate-100">
+          {renderInlineMarkdown(part.slice(2, -2))}
+        </strong>
+      )
+    }
+    if (
+      (part.startsWith('$$') && part.endsWith('$$')) ||
+      (part.startsWith('\\[') && part.endsWith('\\]'))
+    ) {
+      const expr = part.slice(2, -2)
+      return (
+        <span
+          key={idx}
+          className="inline-block max-w-full overflow-x-auto align-middle my-1 text-slate-100"
+          dangerouslySetInnerHTML={{ __html: renderKatex(expr, true) }}
+        />
+      )
+    }
+    if (part.startsWith('\\(') && part.endsWith('\\)')) {
+      const expr = part.slice(2, -2)
+      return (
+        <span
+          key={idx}
+          className="inline-block align-baseline text-slate-100"
+          dangerouslySetInnerHTML={{ __html: renderKatex(expr, false) }}
+        />
+      )
+    }
+    if (part.startsWith('$') && part.endsWith('$') && part.length >= 2) {
+      const expr = part.slice(1, -1)
+      return (
+        <span
+          key={idx}
+          className="inline-block align-baseline text-slate-100"
+          dangerouslySetInnerHTML={{ __html: renderKatex(expr, false) }}
+        />
       )
     }
     return <React.Fragment key={idx}>{part}</React.Fragment>
@@ -111,6 +161,50 @@ function SimpleMarkdown({ content }: { content: string }) {
 
   while (i < lines.length) {
     const line = lines[i]
+    const trimmed = line.trim()
+
+    // Display math block ($$ ... $$ or \[ ... \])
+    if (trimmed.startsWith('$$') || trimmed.startsWith('\\[')) {
+      const isDollar = trimmed.startsWith('$$')
+      const closeToken = isDollar ? '$$' : '\\]'
+      const innerSingle = trimmed.length > 4 && trimmed.endsWith(closeToken) ? trimmed.slice(2, -2) : null
+      if (innerSingle !== null && !innerSingle.includes(closeToken)) {
+        blocks.push(
+          <div
+            key={`math-${i}`}
+            className="my-2 overflow-x-auto py-1 text-center text-slate-100"
+            dangerouslySetInnerHTML={{ __html: renderKatex(innerSingle, true) }}
+          />
+        )
+        i++
+        continue
+      }
+      if (trimmed === '$$' || trimmed === '\\[' || !trimmed.endsWith(closeToken)) {
+        const mathLines: string[] = []
+        const firstRest = trimmed.slice(2)
+        if (firstRest) mathLines.push(firstRest)
+        i++
+        while (i < lines.length) {
+          const curTrimmed = lines[i].trim()
+          if (curTrimmed.endsWith(closeToken)) {
+            const lastPart = curTrimmed.slice(0, -2)
+            if (lastPart) mathLines.push(lastPart)
+            i++
+            break
+          }
+          mathLines.push(lines[i])
+          i++
+        }
+        blocks.push(
+          <div
+            key={`math-${i}`}
+            className="my-2 overflow-x-auto py-1 text-center text-slate-100"
+            dangerouslySetInnerHTML={{ __html: renderKatex(mathLines.join('\n'), true) }}
+          />
+        )
+        continue
+      }
+    }
 
     // Code block
     if (line.trim().startsWith('```')) {

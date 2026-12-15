@@ -30,6 +30,7 @@ import {
 import { formatPercent } from '@/lib/utils'
 import { toast } from 'sonner'
 import {
+  AlertTriangle,
   Calculator,
   Calendar,
   Copy,
@@ -38,12 +39,14 @@ import {
   Save,
   Trash2,
 } from 'lucide-react'
-import type { PeriodFormState } from './SaaDesignerTab'
+import type { CarveOutSummaryInfo, PeriodFormState } from './SaaDesignerTab'
+import { LdiCarveOutVerificationPanel } from './LdiCarveOutVerificationPanel'
 
 interface TaaScorecardTabProps {
   currentTotalEval: number
   currentAmounts: Record<Major9Key, number>
   currentWeights: Weights9
+  carveOutSummary?: CarveOutSummaryInfo
   refWeights: Weights9
   saaWeights: Weights9
   matchedSaaLabel: string
@@ -83,6 +86,7 @@ export function TaaScorecardTab({
   currentTotalEval,
   currentAmounts,
   currentWeights,
+  carveOutSummary,
   refWeights,
   saaWeights,
   matchedSaaLabel,
@@ -142,8 +146,12 @@ export function TaaScorecardTab({
         ltcmaOverride: ltcmaInputs,
         targetBetaEqPct: activeParams.refPolicy.equityTotalPct,
         betaTolerancePct: activeParams.guardrails.taaBetaTolPct,
+        nonPensionDebtFloorPct: carveOutSummary?.nonPensionDebtFloorPct,
+        nonPensionBufferPct: carveOutSummary?.nonPensionBufferPct,
+        enforcePolicy: carveOutSummary?.enforcePolicy,
+        carveOutEnabled: carveOutSummary?.carveOutEnabled,
       }),
-    [taaWeights, refWeights, activeParams, ltcmaInputs]
+    [taaWeights, refWeights, activeParams, ltcmaInputs, carveOutSummary]
   )
 
   const corridors = useMemo(
@@ -785,6 +793,25 @@ export function TaaScorecardTab({
         </CardBody>
       </Card>
 
+      {/* 리스크 가드레일 경보 */}
+      {taaRisk.alerts.length > 0 && (
+        <div className="space-y-2">
+          {taaRisk.alerts.map((al) => (
+            <div
+              key={al.code}
+              className={`flex items-start gap-2 p-3 rounded-xl text-xs border ${
+                al.level === 'critical'
+                  ? 'bg-rose-950/40 border-rose-600/40 text-rose-200'
+                  : 'bg-amber-950/40 border-amber-600/40 text-amber-200'
+              }`}
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{al.message}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* 비교 차트 2종 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
@@ -807,6 +834,21 @@ export function TaaScorecardTab({
           </CardBody>
         </Card>
       </div>
+
+      {carveOutSummary && (
+        <LdiCarveOutVerificationPanel
+          title="TAA 기준"
+          targetWeights9={taaWeights}
+          totalAssetsKrw={carveOutSummary.grossTotalEval}
+          currentBufferKrw={carveOutSummary.currentBufferKrw}
+          targetBufferKrw={carveOutSummary.targetBufferKrw}
+          finalMaturityDebtKrw={carveOutSummary.finalMaturityDebtKrw}
+          glideAlphaPct={carveOutSummary.glideAlphaPct}
+          carveOutEnabled={carveOutSummary.carveOutEnabled}
+          nearestMaturityMonths={carveOutSummary.nearestMaturityMonths}
+          unitMode={unitMode}
+        />
+      )}
     </div>
   )
 }

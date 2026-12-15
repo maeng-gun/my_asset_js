@@ -32,6 +32,11 @@ interface AlmTpaBannerProps {
   saaWeights: Weights9
   taaWeights: Weights9
   nonPensionDebtBufferKrw: number
+  targetBufferKrw?: number
+  carvedBufferKrw?: number
+  finalMaturityDebtKrw?: number
+  glideAlphaPct?: number
+  carveOutEnabled?: boolean
   satelliteSummary: SatelliteSummary
   unitMode: 'won' | 'man'
   activeParams: AllocationParameterBundle
@@ -50,11 +55,17 @@ export function AlmTpaBanner({
   saaWeights,
   taaWeights,
   nonPensionDebtBufferKrw,
+  targetBufferKrw,
+  carvedBufferKrw,
+  finalMaturityDebtKrw,
+  glideAlphaPct = 0,
+  carveOutEnabled = true,
   satelliteSummary,
   unitMode,
   activeParams,
   activePeriodSummary,
 }: AlmTpaBannerProps) {
+  void almConfig
   const fmtMoney = (val: number) => {
     if (unitMode === 'man') {
       return `${Math.round(val / 10_000).toLocaleString('ko-KR')}만`
@@ -65,25 +76,32 @@ export function AlmTpaBanner({
   const longTermDebt = liabilities
     .filter((l) => !l.repay_at_maturity && (Number(l.current_principal_krw) || 0) > 0)
     .reduce((acc, l) => acc + (Number(l.current_principal_krw) || 0), 0)
+  const allMaturityDebt = liabilities
+    .filter((l) => l.repay_at_maturity && (Number(l.current_principal_krw) || 0) > 0)
+    .reduce((acc, l) => acc + (Number(l.current_principal_krw) || 0), 0)
   const maturityDebts = liabilities.filter(
     (l) =>
       l.repay_at_maturity &&
       l.non_pension_only &&
       (Number(l.current_principal_krw) || 0) > 0
   )
-  const maturityTarget = maturityDebts.reduce(
-    (acc, l) => acc + (Number(l.current_principal_krw) || 0),
-    0
-  )
-  const hasMaturityBuffer = maturityTarget > 0
+  const fDebt =
+    finalMaturityDebtKrw ??
+    maturityDebts.reduce((acc, l) => acc + (Number(l.current_principal_krw) || 0), 0)
+  const bTarget = targetBufferKrw ?? fDebt
+  const bCarved =
+    carvedBufferKrw ?? (carveOutEnabled ? Math.min(nonPensionDebtBufferKrw, bTarget) : 0)
+  const hasMaturityBuffer = fDebt > 0
 
-  const netEquity = Math.max(1, currentTotalEval - longTermDebt)
-  const leverageRatio = currentTotalEval / netEquity
+  const netWorth = currentTotalEval - (longTermDebt + allMaturityDebt)
+  const pureInvestmentAssets = Math.max(0, currentTotalEval - bCarved)
+  const leverageRatio = netWorth > 0 ? pureInvestmentAssets / netWorth : 0
 
-  const bufferRatioPct = hasMaturityBuffer
-    ? Math.min(100, (nonPensionDebtBufferKrw / maturityTarget) * 100)
-    : 100
-  const bufferGapKrw = nonPensionDebtBufferKrw - maturityTarget
+  const bufferRatioPct =
+    bTarget > 0 ? Math.min(100, (nonPensionDebtBufferKrw / bTarget) * 100) : 100
+  const bufferGapKrw = nonPensionDebtBufferKrw - bTarget
+  const fDebtRatioPct = currentTotalEval > 0 ? (fDebt / currentTotalEval) * 100 : 0
+  const bTargetRatioPct = currentTotalEval > 0 ? (bTarget / currentTotalEval) * 100 : 0
 
   const curBeta = computeEquityEqBeta(currentWeights, activeParams.betaEqMap)
   const saaBeta = computeEquityEqBeta(saaWeights, activeParams.betaEqMap)
@@ -119,41 +137,41 @@ export function AlmTpaBanner({
             0층 가계 ALM 대차대조표
           </span>
           <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-700/40">
-            레버리지 {leverageRatio.toFixed(2)}x
+            L = A_inv/NW {leverageRatio.toFixed(2)}x
           </span>
         </div>
-        <div className="flex items-baseline justify-between">
+        <div className="flex items-baseline justify-between gap-2">
           <div className="text-lg font-bold font-mono text-slate-100">
-            순자본 {fmtMoney(netEquity)}
+            순자본(NW) {fmtMoney(netWorth)}
           </div>
-          <div className="text-[11px] font-mono text-slate-400">
-            총자산 {fmtMoney(currentTotalEval)}
+          <div className="text-[11px] font-mono text-slate-400 text-right">
+            A {fmtMoney(currentTotalEval)} · A_inv {fmtMoney(pureInvestmentAssets)}
           </div>
         </div>
         <div className="text-[11px] text-slate-400 flex items-center justify-between">
           <span>장기차입 {fmtMoney(longTermDebt)}</span>
           <span>
-            {hasMaturityBuffer
-              ? `만기상환 ${fmtMoney(maturityTarget)}`
-              : `비연금 유동성 ${fmtMoney(nonPensionDebtBufferKrw)}`}
+            {allMaturityDebt > 0
+              ? `만기상환 ${fmtMoney(allMaturityDebt)}`
+              : `비연금 원화 버퍼 ${fmtMoney(nonPensionDebtBufferKrw)}`}
           </span>
         </div>
       </div>
 
-      {/* 2. 조건부: 만기상환 부채매칭 버퍼 (해당 부채가 존재할 때만 표시) */}
+      {/* 2. 조건부: 비연금 원화 만기부채 버퍼 (해당 부채가 존재할 때만 표시) */}
       {hasMaturityBuffer && (
-        <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-2">
+        <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-4 space-y-1.5">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-slate-300">
-              비연금 만기부채 매칭 버퍼 ({maturityDebts.length}건)
+              비연금 원화 만기부채 버퍼 ({maturityDebts.length}건)
             </span>
             {bufferGapKrw >= 0 ? (
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
-                <ShieldCheck className="w-3.5 h-3.5" /> 하한 충족
+                <ShieldCheck className="w-3.5 h-3.5" /> 목표 충족
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-400">
-                <ShieldAlert className="w-3.5 h-3.5" /> {fmtMoney(bufferGapKrw)} 부족
+                <ShieldAlert className="w-3.5 h-3.5" /> {fmtMoney(Math.abs(bufferGapKrw))} 부족
               </span>
             )}
           </div>
@@ -162,7 +180,7 @@ export function AlmTpaBanner({
               {fmtMoney(nonPensionDebtBufferKrw)}
             </span>
             <span className="text-[11px] text-slate-400">
-              목표 하한 {fmtMoney(maturityTarget)} ({bufferRatioPct.toFixed(1)}%)
+              목표 B_target {fmtMoney(bTarget)} (α {glideAlphaPct}%)
             </span>
           </div>
           <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
@@ -172,6 +190,9 @@ export function AlmTpaBanner({
               }`}
               style={{ width: `${Math.max(4, bufferRatioPct)}%` }}
             />
+          </div>
+          <div className="text-[10px] text-slate-500 font-mono truncate">
+            최종 F_debt {fmtMoney(fDebt)} (총자산 대비 {fDebtRatioPct.toFixed(1)}%) · 현재 목표 {bTargetRatioPct.toFixed(1)}%
           </div>
         </div>
       )}
