@@ -36,6 +36,7 @@ interface AlmOverviewTabProps {
   }>
   nonPensionMortgageAccounts: string[]
   ttmDividendSummary?: TtmDividendSummary | null
+  bondMaturityMap?: Record<string, string>
   onGoToScheduleTab: () => void
 }
 
@@ -47,6 +48,7 @@ export function AlmOverviewTab({
   evalTrend,
   nonPensionMortgageAccounts,
   ttmDividendSummary = null,
+  bondMaturityMap,
   onGoToScheduleTab,
 }: AlmOverviewTabProps) {
   const [projectionMode, setProjectionMode] = useState<'net' | 'gross'>('net')
@@ -80,13 +82,14 @@ export function AlmOverviewTab({
         nonPensionMortgageAccounts,
         asOfDate,
         holdings,
-        almConfig?.maturity_buffer_policy
+        almConfig?.maturity_buffer_policy,
+        bondMaturityMap
       ),
-    [accountAllo, liabilities, schedules, nonPensionMortgageAccounts, asOfDate, holdings, almConfig?.maturity_buffer_policy]
+    [accountAllo, liabilities, schedules, nonPensionMortgageAccounts, asOfDate, holdings, almConfig?.maturity_buffer_policy, bondMaturityMap]
   )
 
   const carvedBufferKrw = maturityTracker.policy.carve_out_enabled
-    ? Math.min(maturityTracker.currentBufferKrw, maturityTracker.targetFloorNowKrw)
+    ? maturityTracker.matchedTargetBufferKrw
     : 0
 
   const balanceSheet = useMemo(
@@ -489,6 +492,11 @@ export function AlmOverviewTab({
                           글라이드패스 α={d.glideAlphaPct}%
                         </span>
                       )}
+                      {d.nonPensionOnly && d.shortfallNowKrw > 0 && (
+                        <span className="px-1.5 py-0.5 text-[10px] rounded bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                          워터폴 부족 {Math.round(d.shortfallNowKrw / 10_000).toLocaleString()}만
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
                       만기일 {d.maturityDate} ({d.monthsRemaining}개월 남음)
@@ -574,19 +582,86 @@ export function AlmOverviewTab({
                     {maturityTracker.accountBreakdown.map((b) => (
                       <div
                         key={b.account}
-                        className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-950/50 border border-slate-800/80 font-mono"
+                        className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-950/50 border border-slate-800/80 font-mono gap-2"
                       >
-                        <span className="font-sans font-semibold text-slate-200">{b.account}</span>
-                        <span className="text-slate-400">
+                        <span className="font-sans font-semibold text-slate-200 flex items-center gap-1.5">
+                          {b.account}
+                          {(b.excludedHtmBondKrw ?? 0) > 0 && (
+                            <span className="px-1.5 py-0.5 text-[10px] rounded bg-slate-800 text-slate-400 border border-slate-700 font-normal">
+                              제외 {Math.round((b.excludedHtmBondKrw ?? 0) / 10_000).toLocaleString()}만
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-slate-400 text-right">
                           원화 만기채 {Math.round(b.htmBondKrw / 10_000).toLocaleString()}만 + 원화 현금{' '}
                           {Math.round(b.cashKrw / 10_000).toLocaleString()}만
                         </span>
-                        <span className="text-emerald-400 font-bold">
+                        <span className="text-emerald-400 font-bold shrink-0">
                           {Math.round(b.totalBufferKrw / 10_000).toLocaleString()}만
                         </span>
                       </div>
                     ))}
                   </div>
+
+                  {maturityTracker.excludedHtmBonds.length > 0 && (
+                    <div
+                      className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                        maturityTracker.excludedHtmBonds.some(
+                          (b) => b.reason === 'missing_maturity_date'
+                        )
+                          ? 'bg-amber-950/25 border-amber-500/30'
+                          : 'bg-slate-950/60 border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                          {maturityTracker.excludedHtmBonds.some(
+                            (b) => b.reason === 'missing_maturity_date'
+                          ) && <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                          버퍼 제외 비연금 원화 만기보유채권 ({maturityTracker.excludedHtmBonds.length}건 ·{' '}
+                          {Math.round(maturityTracker.totalExcludedHtmBondKrw / 10_000).toLocaleString()}만)
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          순수 투자자산(A_inv)에 유지
+                        </span>
+                      </div>
+                      {maturityTracker.excludedHtmBonds.some(
+                        (b) => b.reason === 'missing_maturity_date'
+                      ) && (
+                        <div className="text-[11px] text-amber-300">
+                          만기일 미등록 채권은 보수적으로 버퍼에서 제외됩니다. 운용기록 &gt; 종목 설정에서 만기일을 입력해 주세요.
+                        </div>
+                      )}
+                      <div className="space-y-1">
+                        {maturityTracker.excludedHtmBonds.map((eb, idx) => (
+                          <div
+                            key={`${eb.account}-${eb.tickerCode}-${idx}`}
+                            className="flex items-center justify-between text-[11px] font-mono text-slate-300 bg-slate-900/60 px-2.5 py-1 rounded border border-slate-800/70 gap-2"
+                          >
+                            <span className="font-sans truncate">
+                              {eb.account} · {eb.name}
+                            </span>
+                            <span className="flex items-center gap-2 shrink-0">
+                              <span className="text-slate-200 font-semibold">
+                                {Math.round(eb.amountKrw / 10_000).toLocaleString()}만
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-sans ${
+                                  eb.reason === 'missing_maturity_date'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                {eb.reason === 'missing_maturity_date'
+                                  ? '만기일 미등록'
+                                  : `만기 ${eb.maturityDate} (초과)`}
+                              </span>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="lg:col-span-7">

@@ -296,6 +296,7 @@ export function evaluateBalanceSheet(
       외화평가금액: isForeign ? foreignEvalAmt : undefined,
       외화평가손익: foreignEvalProfit,
       현재환율: isForeign ? currentFxRate : undefined,
+      만기일: master?.만기일 ? String(master.만기일).slice(0, 10) : r.만기일,
     })
   }
 

@@ -27,6 +27,8 @@ export function AgentWingDrawer() {
     startNewSession,
     removeSession,
     messages,
+    isLoadingMessages,
+    sessionError,
     isStreaming,
     selectedModel,
     setSelectedModel,
@@ -169,10 +171,17 @@ export function AgentWingDrawer() {
             <div className="flex items-center gap-1.5">
               <select
                 value={activeSessionId || ''}
-                onChange={(e) => e.target.value && selectSession(e.target.value)}
+                onChange={(e) => {
+                  if (e.target.value) void selectSession(e.target.value)
+                }}
                 className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-emerald-500"
               >
                 {sessions.length === 0 && <option value="">대화 기록 없음</option>}
+                {sessions.length > 0 && !activeSessionId && (
+                  <option value="" disabled>
+                    대화 선택...
+                  </option>
+                )}
                 {sessions.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.title} ({s.message_count})
@@ -279,13 +288,19 @@ export function AgentWingDrawer() {
             </div>
           )}
 
-          {/* Warnings / Auth Banner */}
-          {(authError || warnings.length > 0) && (
+          {/* Warnings / Auth / Session Error Banner */}
+          {(authError || sessionError || warnings.length > 0) && (
             <div className="px-3.5 py-2 bg-amber-500/10 border-b border-amber-500/30 text-[11px] text-amber-200 space-y-1">
               {authError && (
                 <div className="flex items-start gap-1.5 font-medium text-rose-300">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                   <span>{authError}</span>
+                </div>
+              )}
+              {sessionError && (
+                <div className="flex items-start gap-1.5 font-medium text-rose-300">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{sessionError}</span>
                 </div>
               )}
               {warnings.map((w, idx) => (
@@ -298,7 +313,11 @@ export function AgentWingDrawer() {
           )}
 
           {/* Messages */}
-          <AgentMessageList messages={messages} onRespondApproval={respondApproval} />
+          <AgentMessageList
+            messages={messages}
+            isLoading={isLoadingMessages}
+            onRespondApproval={respondApproval}
+          />
 
           {/* Composer */}
           <AgentComposer

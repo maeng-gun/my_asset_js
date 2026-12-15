@@ -110,6 +110,7 @@ export interface BalanceSheetRecord {
   외화매입단가?: number
   장부환율?: number
   현재환율?: number
+  만기일?: string
 }
 
 export interface CommodityHoldingSummary {

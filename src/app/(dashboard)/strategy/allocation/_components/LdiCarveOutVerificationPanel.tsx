@@ -3,7 +3,10 @@
 import { useMemo } from 'react'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { MAJOR_9_ASSETS, Weights9 } from '@/lib/engine/alm-tpa-types'
-import { computeCarveOutRepaymentPreview } from '@/lib/engine/alm-projection'
+import {
+  computeCarveOutRepaymentPreview,
+  ExcludedHtmBondItem,
+} from '@/lib/engine/alm-projection'
 import { ShieldAlert, ShieldCheck } from 'lucide-react'
 
 interface LdiCarveOutVerificationPanelProps {
@@ -16,6 +19,7 @@ interface LdiCarveOutVerificationPanelProps {
   glideAlphaPct: number
   carveOutEnabled: boolean
   nearestMaturityMonths?: number | null
+  excludedHtmBonds?: ExcludedHtmBondItem[]
   unitMode: 'won' | 'man'
 }
 
@@ -29,6 +33,7 @@ export function LdiCarveOutVerificationPanel({
   glideAlphaPct,
   carveOutEnabled,
   nearestMaturityMonths = 24,
+  excludedHtmBonds = [],
   unitMode,
 }: LdiCarveOutVerificationPanelProps) {
   const fmtMoney = (val: number) => {
@@ -63,6 +68,10 @@ export function LdiCarveOutVerificationPanel({
   const finalSharePct =
     totalAssetsKrw > 0 ? Number(((finalMaturityDebtKrw / totalAssetsKrw) * 100).toFixed(2)) : 0
   const bufferMet = currentBufferKrw >= targetBufferKrw
+  const afterExcluded = excludedHtmBonds.filter((b) => b.reason === 'after_debt_maturity')
+  const missingExcluded = excludedHtmBonds.filter((b) => b.reason === 'missing_maturity_date')
+  const afterExcludedAmt = afterExcluded.reduce((a, b) => a + b.amountKrw, 0)
+  const missingExcludedAmt = missingExcluded.reduce((a, b) => a + b.amountKrw, 0)
 
   return (
     <Card className="border-sky-500/20">
@@ -99,6 +108,20 @@ export function LdiCarveOutVerificationPanel({
           <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
             <div className="text-[11px] text-slate-400 font-sans">현재 비연금 원화 버퍼 (B_cur)</div>
             <div className="text-base font-bold text-slate-100 mt-0.5">{fmtMoney(currentBufferKrw)}</div>
+            {(afterExcluded.length > 0 || missingExcluded.length > 0) && (
+              <div className="text-[10px] font-sans mt-1 space-y-0.5">
+                {afterExcluded.length > 0 && (
+                  <div className="text-slate-400">
+                    만기초과 제외 {afterExcluded.length}건 · {fmtMoney(afterExcludedAmt)} (A_inv 유지)
+                  </div>
+                )}
+                {missingExcluded.length > 0 && (
+                  <div className="text-amber-400">
+                    만기미등록 제외 {missingExcluded.length}건 · {fmtMoney(missingExcludedAmt)}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
           <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
             <div className="text-[11px] text-slate-400 font-sans">

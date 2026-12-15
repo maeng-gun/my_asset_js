@@ -162,7 +162,7 @@ export function AgentComposer({
             }
           }}
           placeholder="포트폴리오 질의, 리밸런싱 시나리오, 볼트 저장 요청..."
-          className="flex-1 resize-none rounded-xl bg-slate-900 border border-slate-700 focus:border-emerald-500 focus:outline-none px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500"
+          className="flex-1 resize-none rounded-xl bg-slate-900 border border-slate-700 focus:border-emerald-500 focus:outline-none px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500"
         />
 
         {isStreaming ? (

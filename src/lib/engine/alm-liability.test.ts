@@ -3,9 +3,11 @@ import test from 'node:test'
 import {
   buildAccountMonthlyProjection,
   computeAfterTaxDividendCashInFromRow,
+  computeCarveOutInvestmentAmounts,
   computeHouseholdBalanceSheet,
   computeMaturityDebtTracker,
   computeMaturityGlideRatio,
+  computeNonPensionBufferDeltaKrw,
   computeNonPensionKrwBufferFromHoldings,
   expandCashflowSchedules,
 } from './alm-projection'
@@ -480,4 +482,198 @@ test('11. TTM 세후 원화 배당·이자 실수령액 행 단위 계산 검증
     computeAfterTaxDividendCashInFromRow({ 이자배당액: 0, 매도액: 0, 현금수입: 1_000_000 }),
     0
   )
+})
+
+test('12. 만기초과/만기일 당일/미등록 원화 만기보유채권 필터링 및 A_inv 잔류 검증', () => {
+  const liabilities: LiabilityWithSummary[] = [
+    {
+      id: 5,
+      title: '주택담보대출',
+      lender: '회사',
+      maturity_date: '2030-01-31',
+      note: null,
+      annual_rate_pct: 0.6,
+      rate_type: 'fixed',
+      interest_cadence: 'annual',
+      repay_at_maturity: true,
+      non_pension_only: true,
+      interest_account: '한투',
+      current_principal_krw: 66_300_000,
+      total_drawdown_krw: 66_300_000,
+      total_repayment_krw: 0,
+      total_interest_paid_krw: 0,
+      first_drawdown_date: '2026-12-01',
+      status: 'active',
+    },
+  ]
+
+  const holdings: HoldingLike[] = [
+    { 계좌: '한투', 종목코드: 'JRGLOBAL', 종목명: 'JR글로벌3-2', 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 통화: '원화', 평가금액: 7_466_863 },
+    { 계좌: '한투', 종목코드: 'SAME_DAY', 종목명: '당일만기채', 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '안전자산', 통화: '원화', 평가금액: 3_000_000 },
+    { 계좌: '한투', 종목코드: 'NEXT_DAY', 종목명: '익일만기채', 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '안전자산', 통화: '원화', 평가금액: 2_000_000 },
+    { 계좌: '한투', 종목코드: 'NO_DATE', 종목명: '미등록만기채', 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 통화: '원화', 평가금액: 1_500_000 },
+    { 계좌: '한투', 종목코드: 'KRW_CASH', 종목명: '원화현금', 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 통화: '원화', 평가금액: 5_000_000 },
+  ]
+  const bondMaturityMap: Record<string, string> = {
+    한투_JRGLOBAL: '2030-12-31',
+    한투_SAME_DAY: '2030-01-31', // 당일 포함 -> 적격
+    한투_NEXT_DAY: '2030-02-01', // 1일 초과 -> 제외
+  }
+
+  const tracker = computeMaturityDebtTracker(
+    [],
+    liabilities,
+    [],
+    ['한투', '금현물', '불리오'],
+    '2029-12-01', // 2 months remaining -> alpha = 1.0
+    holdings,
+    { ramp_start_months: 18, full_lock_months: 6, curve_type: 'linear', carve_out_enabled: true },
+    bondMaturityMap
+  )
+
+  // 적격 버퍼 = 당일만기채(300만) + 원화현금(500만) = 800만 (JR글로벌, 익일만기채, 미등록만기채 제외)
+  assert.equal(tracker.totalHtmBondKrw, 3_000_000)
+  assert.equal(tracker.totalCashKrw, 5_000_000)
+  assert.equal(tracker.currentBufferKrw, 8_000_000)
+  assert.equal(tracker.excludedHtmBonds.length, 3)
+  assert.equal(tracker.totalExcludedHtmBondKrw, 7_466_863 + 2_000_000 + 1_500_000)
+  assert.equal(
+    tracker.excludedHtmBonds.find((b) => b.tickerCode === 'JRGLOBAL')?.reason,
+    'after_debt_maturity'
+  )
+  assert.equal(
+    tracker.excludedHtmBonds.find((b) => b.tickerCode === 'NEXT_DAY')?.reason,
+    'after_debt_maturity'
+  )
+  assert.equal(
+    tracker.excludedHtmBonds.find((b) => b.tickerCode === 'NO_DATE')?.reason,
+    'missing_maturity_date'
+  )
+
+  // Carve-Out 차감 후 순수 투자자산(A_inv)에는 제외된 만기보유채권(747만+200만+150만)이 온전히 유지되어야 함
+  const currentAmounts = {
+    선진국주식: 0, 신흥국주식: 0, 국내주식: 0, 귀금속: 0, 원자재: 0, 인컴자산: 0, 시장형채권: 0,
+    만기보유채권: 7_466_863 + 3_000_000 + 2_000_000 + 1_500_000,
+    현금성자산: 5_000_000,
+  }
+  const carved = computeCarveOutInvestmentAmounts(
+    currentAmounts,
+    { totalHtmBondKrw: tracker.totalHtmBondKrw, totalCashKrw: tracker.totalCashKrw, totalBufferKrw: tracker.currentBufferKrw },
+    tracker.targetFloorNowKrw,
+    true,
+    {
+      totalMatchedKrw: tracker.matchedTargetBufferKrw,
+      htmMatchedKrw: tracker.matchedTargetHtmKrw,
+      cashMatchedKrw: tracker.matchedTargetCashKrw,
+    }
+  )
+  assert.equal(carved.carvedBufferKrw, 8_000_000)
+  assert.equal(carved.currentAmountsInv.만기보유채권, 7_466_863 + 2_000_000 + 1_500_000)
+  assert.equal(carved.currentAmountsInv.현금성자산, 0)
+})
+
+test('13. 복수 만기부채 만기순 워터폴(시계열 사다리) 매칭: 단기 미스매치 탐지 & 선만기 채권 이월', () => {
+  const fullLockPolicy = { ramp_start_months: 60, full_lock_months: 60, curve_type: 'linear' as const }
+  const makeDebt = (id: number, title: string, mat: string, principal: number): LiabilityWithSummary => ({
+    id,
+    title,
+    lender: null,
+    maturity_date: mat,
+    note: null,
+    annual_rate_pct: 1,
+    rate_type: 'fixed',
+    interest_cadence: 'annual',
+    repay_at_maturity: true,
+    non_pension_only: true,
+    interest_account: '한투',
+    current_principal_krw: principal,
+    total_drawdown_krw: principal,
+    total_repayment_krw: 0,
+    total_interest_paid_krw: 0,
+    first_drawdown_date: null,
+    status: 'active',
+  })
+
+  // Case A: 단기 미스매치 (부채A 2028-06-30 목표 3,000만 + 부채B 2030-01-31 목표 663만, 현금 1,000만 + 2029-06-30 채권 2,000만)
+  const debtsA = [
+    makeDebt(1, '부채A', '2028-06-30', 30_000_000),
+    makeDebt(2, '부채B', '2030-01-31', 6_630_000),
+  ]
+  const holdingsA: HoldingLike[] = [
+    { 계좌: '한투', 종목코드: 'B2029', 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 통화: '원화', 평가금액: 20_000_000, 만기일: '2029-06-30' },
+    { 계좌: '한투', 종목코드: 'CASH', 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 통화: '원화', 평가금액: 10_000_000 },
+  ]
+  const trackerA = computeMaturityDebtTracker([], debtsA, [], ['한투'], '2026-12-15', holdingsA, fullLockPolicy)
+  assert.equal(trackerA.currentBufferKrw, 30_000_000)
+  assert.equal(trackerA.matchedTargetBufferKrw, 16_630_000) // 부채A(현금1,000만) + 부채B(2029채권 663만)
+  assert.equal(trackerA.shortfallKrw, 20_000_000) // 단기 부채A 부족 2,000만을 2029년 채권이 가리지 않음
+  assert.equal(trackerA.debts[0].shortfallNowKrw, 20_000_000)
+  assert.equal(trackerA.debts[1].shortfallNowKrw, 0)
+
+  // Case B: 선만기 채권 이월(Carry-over) (부채A 2028-06-30 1,000만 + 부채B 2030-01-31 2,000만, 현금 500만 + 2028-01-01 채권 2,500만)
+  const debtsB = [
+    makeDebt(1, '부채A', '2028-06-30', 10_000_000),
+    makeDebt(2, '부채B', '2030-01-31', 20_000_000),
+  ]
+  const holdingsB: HoldingLike[] = [
+    { 계좌: '한투', 종목코드: 'B2028', 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '안전자산', 통화: '원화', 평가금액: 25_000_000, 만기일: '2028-01-01' },
+    { 계좌: '한투', 종목코드: 'CASH', 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 통화: '원화', 평가금액: 5_000_000 },
+  ]
+  const trackerB = computeMaturityDebtTracker([], debtsB, [], ['한투'], '2026-12-15', holdingsB, fullLockPolicy)
+  assert.equal(trackerB.matchedTargetBufferKrw, 30_000_000)
+  assert.equal(trackerB.shortfallKrw, 0)
+  assert.equal(trackerB.debts[0].shortfallNowKrw, 0)
+  assert.equal(trackerB.debts[1].shortfallNowKrw, 0)
+})
+
+test('14. 3. 계좌 배정 부적격 채권 우선 매도 시뮬레이션 검증', () => {
+  const accountAllocation = [
+    { 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 한투: 12_466_863 },
+    { 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 한투: 10_000_000 },
+  ]
+  const accountIpsRules = {
+    한투: {
+      account: '한투',
+      owner: '본인' as const,
+      taxWrapper: 'general' as const,
+      isHub: true,
+      withdrawalAllowed: true,
+      allowNewContribution: true,
+      fxOnly: false,
+      allowForeignCurrency: true,
+      allowIndividualStock: true,
+      riskyAssetLimit: null,
+      allowedMajor9: [],
+      sellTaxPenalty: 1,
+      priorityForHtm: 1,
+      role: '허브',
+    },
+  }
+
+  // Case 1: 부적격 746.7만 전량 매도 -> 원화 현금 전환 => 적격 버퍼 순증가 +746.7만
+  const deltaConvert = computeNonPensionBufferDeltaKrw({
+    accountAllocation,
+    matrixOverrides: {
+      채권_만기보유_크레딧_한투: 5_000_000, // -7,466,863 매도
+      현금성_현금_원화_한투: 17_466_863, // +7,466,863 현금화
+    },
+    nonPensionMortgageAccounts: ['한투'],
+    accountIpsRules,
+    eligibleHtmByAccountSub: { 채권_만기보유_크레딧_한투: 5_000_000 },
+    ineligibleHtmByAccountSub: { 채권_만기보유_크레딧_한투: 7_466_863 },
+  })
+  assert.equal(deltaConvert, 7_466_863)
+
+  // Case 2: 혼합 계좌(적격 500만 + 부적격 746.7만)에서 900만 매도 시 적격 버퍼 감소는 초과분 153.3만만 반영
+  const deltaMixedSell = computeNonPensionBufferDeltaKrw({
+    accountAllocation,
+    matrixOverrides: {
+      채권_만기보유_크레딧_한투: 12_466_863 - 9_000_000,
+    },
+    nonPensionMortgageAccounts: ['한투'],
+    accountIpsRules,
+    eligibleHtmByAccountSub: { 채권_만기보유_크레딧_한투: 5_000_000 },
+    ineligibleHtmByAccountSub: { 채권_만기보유_크레딧_한투: 7_466_863 },
+  })
+  assert.equal(deltaMixedSell, -(9_000_000 - 7_466_863))
 })

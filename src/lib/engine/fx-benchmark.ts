@@ -22,6 +22,27 @@ const FX_TICKER_BY_CURRENCY: Record<string, string> = {
   EUR: 'EURKRW=X',
 }
 
+/**
+ * Format a JS Date into KST (UTC+9) YYYY-MM-DD deterministically regardless of host timezone.
+ * Note: Yahoo Finance FX quotes (e.g. KRW=X) are timestamped at 00:00 UTC (winter) or
+ * 23:00 UTC prev day (BST summer), both corresponding to ~08:00-09:00 KST of the trading day.
+ */
+function toKstYmd(d: Date): string {
+  return new Date(d.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10)
+}
+
+/**
+ * Map a Western-market trading date T (closing ~20:00-21:00 UTC = T+1 05:00-06:00 KST)
+ * to the next weekday in KST when KRX reflects that close (Fri -> Mon, Sat -> Mon, Sun-Thu -> +1d).
+ */
+export function nextKstBusinessDay(ymd: string): string {
+  const dt = new Date(`${ymd.slice(0, 10)}T00:00:00Z`)
+  const dow = dt.getUTCDay()
+  const addDays = dow === 5 ? 3 : dow === 6 ? 2 : 1
+  dt.setUTCDate(dt.getUTCDate() + addDays)
+  return dt.toISOString().slice(0, 10)
+}
+
 export function resolveTickerCurrency(
   ticker: string,
   configured: BmCurrency = 'AUTO',
@@ -67,7 +88,7 @@ export async function fetchRawYahooSeries(
     const pts = (chart?.quotes || [])
       .filter((q) => q.date && Number.isFinite(Number(q.adjclose ?? q.close)) && Number(q.adjclose ?? q.close) > 0)
       .map((q) => ({
-        date: format(q.date!, 'yyyy-MM-dd'),
+        date: toKstYmd(q.date!),
         px: Number(q.adjclose ?? q.close),
       }))
       .sort((a, b) => a.date.localeCompare(b.date))
@@ -87,7 +108,7 @@ export async function fetchRawYahooSeries(
     const pts = (rows || [])
       .filter((r) => r.date && Number.isFinite(Number(r.adjClose ?? r.close)) && Number(r.adjClose ?? r.close) > 0)
       .map((r) => ({
-        date: format(r.date!, 'yyyy-MM-dd'),
+        date: toKstYmd(r.date!),
         px: Number(r.adjClose ?? r.close),
       }))
       .sort((a, b) => a.date.localeCompare(b.date))
@@ -98,7 +119,13 @@ export async function fetchRawYahooSeries(
 }
 
 /**
- * Convert a local-currency price series to KRW using nearest-prior forward-fill on the FX series.
+ * Convert a local-currency price series to KRW.
+ * - For Western exchanges (USD/EUR), US/EU close on trading day T occurs after KST midnight
+ *   (T+1 ~01:00-06:00 KST), whereas Yahoo FX quotes on date D reflect ~08:00-09:00 KST of day D.
+ *   We align each USD/EUR close T to nextKstBusinessDay(T) and match the FX rate at/immediately
+ *   after that KST date (~3h after US close instead of 21h before) so KRW-converted US series
+ *   match KRX-listed global ETFs without Dollar-Smile FX-split spikes or 1-day KST lag.
+ * - For JPY (same UTC+9 timezone as KST), we match on the same calendar date T.
  */
 export function convertSeriesToKrw(
   localPoints: DatePricePoint[],
@@ -110,18 +137,28 @@ export function convertSeriesToKrw(
     throw new Error(`환율(${currency}→KRW) 시계열을 조회할 수 없어 원화 환산에 실패했습니다.`)
   }
 
+  const sortedLocal = [...localPoints].sort((a, b) => a.date.localeCompare(b.date))
   const sortedFx = [...fxPoints].sort((a, b) => a.date.localeCompare(b.date))
+  const shiftToNextKstBizDay = currency === 'USD' || currency === 'EUR'
   const out: DatePricePoint[] = []
   let fxPtr = 0
   let lastFx = sortedFx[0].px
 
-  for (const pt of localPoints) {
-    while (fxPtr < sortedFx.length && sortedFx[fxPtr].date <= pt.date) {
+  for (const pt of sortedLocal) {
+    const targetDate = shiftToNextKstBizDay ? nextKstBusinessDay(pt.date) : pt.date
+    if (shiftToNextKstBizDay) {
+      while (fxPtr < sortedFx.length - 1 && sortedFx[fxPtr].date < targetDate) {
+        fxPtr++
+      }
       lastFx = sortedFx[fxPtr].px
-      fxPtr++
+    } else {
+      while (fxPtr < sortedFx.length && sortedFx[fxPtr].date <= targetDate) {
+        lastFx = sortedFx[fxPtr].px
+        fxPtr++
+      }
     }
     if (lastFx > 0 && pt.px > 0) {
-      out.push({ date: pt.date, px: pt.px * lastFx })
+      out.push({ date: targetDate, px: pt.px * lastFx })
     }
   }
   return out

@@ -846,6 +846,7 @@ export function TaaScorecardTab({
           glideAlphaPct={carveOutSummary.glideAlphaPct}
           carveOutEnabled={carveOutSummary.carveOutEnabled}
           nearestMaturityMonths={carveOutSummary.nearestMaturityMonths}
+          excludedHtmBonds={carveOutSummary.excludedHtmBonds}
           unitMode={unitMode}
         />
       )}

@@ -1,4 +1,9 @@
-import { computeNonPensionKrwBufferFromHoldings } from './alm-projection'
+import {
+  computeNonPensionBufferDeltaKrw,
+  computeNonPensionKrwBufferFromHoldings,
+  isKrwBufferEligibleSubRow,
+} from './alm-projection'
+export { isKrwBufferEligibleSubRow }
 import {
   AccountIpsRule,
   AccountLocationRequest,
@@ -17,22 +22,6 @@ import {
 import { ALLOCATION_ACCOUNTS } from './types'
 
 const KRW_CASH_SUBROW_TYPES = new Set(['원화상품', '단기ETF', '원화'])
-
-/**
- * 만기부채 원화 버퍼 적격 세부행 판별 (외화상품·현금 외환·fxOnly 계좌 만기채 제외)
- */
-export function isKrwBufferEligibleSubRow(
-  sub: { 자산군: string; 세부자산군: string; 세부자산군2: string },
-  accountRule?: AccountIpsRule
-): boolean {
-  if (sub.자산군 === '채권' && sub.세부자산군 === '만기보유') {
-    return !accountRule?.fxOnly
-  }
-  if (sub.자산군 === '현금성') {
-    return KRW_CASH_SUBROW_TYPES.has(sub.세부자산군2)
-  }
-  return false
-}
 
 const CANONICAL_SUBROW: Record<Major9Key, { 자산군: string; 세부자산군: string; 세부자산군2: string; label: string }> = {
   선진국주식: { 자산군: '주식', 세부자산군: '선진국', 세부자산군2: '인덱스', label: '선진국 인덱스' },
@@ -568,6 +557,15 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
               (Number(h.평가금액) || 0) > 0
           )
           const px = Number(matchingHolding?.현재가) || 0
+          let taxNote = getTaxNoteForAccount(acct, 'BUY', accountIpsRules)
+          if (
+            m === '만기보유채권' &&
+            carveOutHtmKrw > 0 &&
+            req.nearestMaturityDate &&
+            nonPensionMortgageAccounts.includes(acct)
+          ) {
+            taxNote = `${taxNote} · 부채 만기(${req.nearestMaturityDate}) 이전 만기 원화 채권 매수 필요`
+          }
           orderHints.push({
             account: acct,
             major9: m,
@@ -579,7 +577,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
             suggestedName: matchingHolding?.상품명 || matchingHolding?.종목명,
             currentPriceKrw: px > 0 ? px : undefined,
             estimatedShares: px > 0 ? Math.max(1, Math.round(remDelta / px)) : undefined,
-            taxNote: getTaxNoteForAccount(acct, 'BUY', accountIpsRules),
+            taxNote,
           })
         }
       }
@@ -649,13 +647,23 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
   // Evaluate ALM & IPS constraints (KRW-only buffer basis)
   const violations: ConstraintViolation[] = []
   let nonPensionDebtBufferBeforeKrw: number
-  if (req.nonPensionKrwBufferBeforeKrw !== undefined) {
+  let eligibleHtmByAccountSub = req.eligibleHtmByAccountSub
+  let ineligibleHtmByAccountSub = req.ineligibleHtmByAccountSub
+
+  if (holdings.length > 0 && (req.nonPensionKrwBufferBeforeKrw === undefined || !eligibleHtmByAccountSub || !ineligibleHtmByAccountSub)) {
+    const bufRes = computeNonPensionKrwBufferFromHoldings(holdings, nonPensionMortgageAccounts, {
+      bondMaturityMap: req.bondMaturityMap,
+      maxDebtMaturityDate: req.maxDebtMaturityDate,
+      enforceMaturityFilter: Boolean(req.maxDebtMaturityDate),
+    })
+    nonPensionDebtBufferBeforeKrw =
+      req.nonPensionKrwBufferBeforeKrw !== undefined
+        ? roundKrw(req.nonPensionKrwBufferBeforeKrw)
+        : bufRes.totalBufferKrw
+    eligibleHtmByAccountSub = eligibleHtmByAccountSub ?? bufRes.eligibleHtmByAccountSub
+    ineligibleHtmByAccountSub = ineligibleHtmByAccountSub ?? bufRes.ineligibleHtmByAccountSub
+  } else if (req.nonPensionKrwBufferBeforeKrw !== undefined) {
     nonPensionDebtBufferBeforeKrw = roundKrw(req.nonPensionKrwBufferBeforeKrw)
-  } else if (holdings.length > 0) {
-    nonPensionDebtBufferBeforeKrw = computeNonPensionKrwBufferFromHoldings(
-      holdings,
-      nonPensionMortgageAccounts
-    ).totalBufferKrw
   } else {
     let beforeSum = 0
     for (const major of MAJOR_9_ASSETS) {
@@ -671,20 +679,14 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     nonPensionDebtBufferBeforeKrw = roundKrw(beforeSum)
   }
 
-  let krwBufferDelta = 0
-  for (const major of MAJOR_9_ASSETS) {
-    if (major.key !== '만기보유채권' && major.key !== '현금성자산') continue
-    for (const sub of major.subRows) {
-      const rowKey = `${sub.자산군}_${sub.세부자산군}_${sub.세부자산군2}`
-      for (const acct of nonPensionMortgageAccounts) {
-        if (!isKrwBufferEligibleSubRow(sub, accountIpsRules[acct])) continue
-        const curSub = leafLookup[acct]?.[major.key]?.[rowKey] ?? 0
-        const cellKey = `${rowKey}_${acct}`
-        const nextSub = matrixOverrides[cellKey] !== undefined ? matrixOverrides[cellKey] : curSub
-        krwBufferDelta += nextSub - curSub
-      }
-    }
-  }
+  const krwBufferDelta = computeNonPensionBufferDeltaKrw({
+    accountAllocation: req.accountAllocation,
+    matrixOverrides,
+    nonPensionMortgageAccounts,
+    accountIpsRules,
+    eligibleHtmByAccountSub,
+    ineligibleHtmByAccountSub,
+  })
   const nonPensionDebtBufferAfterKrw = Math.max(
     0,
     roundKrw(nonPensionDebtBufferBeforeKrw + krwBufferDelta)

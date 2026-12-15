@@ -98,6 +98,9 @@ export default function LiquidityPage() {
   const ttmDividendSummary = (analyticsData?.ttmDividendSummary ||
     analyticsData?.data?.ttmDividendSummary ||
     null) as TtmDividendSummary | null
+  const bondMaturityMap = (analyticsData?.bondMaturityMap ||
+    analyticsData?.data?.bondMaturityMap ||
+    {}) as Record<string, string>
 
   return (
     <div className="space-y-6">
@@ -112,6 +115,7 @@ export default function LiquidityPage() {
           evalTrend={evalTrend}
           nonPensionMortgageAccounts={activeBundle?.nonPensionMortgageAccounts ?? []}
           ttmDividendSummary={ttmDividendSummary}
+          bondMaturityMap={bondMaturityMap}
           onGoToScheduleTab={() => setActiveTab('schedule')}
         />
       )}

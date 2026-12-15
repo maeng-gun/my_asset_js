@@ -348,3 +348,44 @@ test('evaluateTpaRiskMetrics emits MATURITY_DEBT_FLOOR_BREACH according to enfor
   })
   assert.equal(offMetrics.alerts.some((a) => a.code === 'MATURITY_DEBT_FLOOR_BREACH'), false)
 })
+
+test('solveAccountLocation filters out post-debt-maturity HTM bond from buffer and adds maturity guidance on BUY hint', () => {
+  const dynamicBundle = ptypes.hydrateParameterBundle(
+    BUNDLE.set,
+    BUNDLE.rawValues,
+    null,
+    ['한투', '금현물', '불리오']
+  )
+  const accountAllocation = [
+    { 자산군: '주식', 세부자산군: '선진국', 세부자산군2: '인덱스', 미래DC: 90_000_000, 엔투ISA: 50_000_000 },
+    { 자산군: '주식', 세부자산군: '국내', 세부자산군2: '인덱스', 한투: 60_000_000 },
+    { 자산군: '대체자산', 세부자산군: '실물자산', 세부자산군2: '귀금속', 금현물: 40_000_000 },
+    { 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 한투: 7_500_000 },
+    { 자산군: '채권', 세부자산군: '시장형', 세부자산군2: '국내', 농협IRP: 30_000_000 },
+    { 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 한투: 15_000_000 },
+  ]
+  const holdings = [
+    { 계좌: '한투', 종목코드: 'JRGLOBAL', 종목명: 'JR글로벌3-2', 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '크레딧', 통화: '원화', 평가금액: 7_500_000 },
+    { 계좌: '한투', 종목코드: 'C1', 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 통화: '원화', 평가금액: 15_000_000 },
+  ]
+
+  const res = solver.solveAccountLocation({
+    accountAllocation,
+    holdings,
+    targetWeights9: FIXTURE_SAA_WEIGHTS_9,
+    expectedInflowKrw: 0,
+    mode: 'tax_min_full',
+    mortgageFloorKrw: 60_000_000,
+    carveOutTargetKrw: 60_000_000,
+    nearestMaturityMonths: 24,
+    nearestMaturityDate: '2030-01-31',
+    maxDebtMaturityDate: '2030-01-31',
+    bondMaturityMap: { 한투_JRGLOBAL: '2030-12-31' },
+    params: dynamicBundle,
+  })
+
+  // JRGLOBAL(7.5M, 2030-12-31 > 2030-01-31) is excluded -> Before buffer is cash 15M only
+  assert.equal(res.nonPensionDebtBufferBeforeKrw, 15_000_000)
+  const htmBuyHint = res.orderHints.find((h) => h.account === '한투' && h.major9 === '만기보유채권' && h.direction === 'BUY')
+  assert.ok(htmBuyHint && htmBuyHint.taxNote.includes('2030-01-31'))
+})

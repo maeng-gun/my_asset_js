@@ -218,7 +218,7 @@ function SimpleMarkdown({ content }: { content: string }) {
       blocks.push(
         <pre
           key={`code-${i}`}
-          className="my-2 p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 overflow-x-auto text-[11px] font-mono text-slate-200"
+          className="my-2 p-2.5 rounded-lg bg-slate-950/90 border border-slate-800 overflow-x-auto text-xs font-mono text-slate-200"
         >
           {codeLines.join('\n')}
         </pre>
@@ -356,9 +356,11 @@ function SimpleMarkdown({ content }: { content: string }) {
 
 export function AgentMessageList({
   messages,
+  isLoading = false,
   onRespondApproval,
 }: {
   messages: AgentMessage[]
+  isLoading?: boolean
   onRespondApproval: (approvalId: string, decision: 'approve' | 'reject') => Promise<void>
 }) {
   const router = useRouter()
@@ -389,6 +391,14 @@ export function AgentMessageList({
   }
 
   if (messages.length === 0) {
+    if (isLoading) {
+      return (
+        <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-10 text-slate-400 gap-2">
+          <Loader2 className="w-5 h-5 animate-spin text-emerald-400" />
+          <p className="text-xs text-slate-400">대화 내역을 불러오는 중...</p>
+        </div>
+      )
+    }
     return (
       <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-10 text-slate-400">
         <div className="w-11 h-11 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center mb-3">

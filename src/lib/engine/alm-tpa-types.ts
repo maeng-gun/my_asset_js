@@ -726,6 +726,7 @@ export interface HoldingLike {
   현재가?: number
   평가금액?: number
   평가수익률?: number
+  만기일?: string | null
 }
 
 export interface TransferInstruction {
@@ -775,7 +776,12 @@ export interface AccountLocationRequest {
   mortgageFloorKrw?: number
   carveOutTargetKrw?: number
   nearestMaturityMonths?: number | null
+  nearestMaturityDate?: string | null
+  maxDebtMaturityDate?: string | null
   nonPensionKrwBufferBeforeKrw?: number
+  bondMaturityMap?: Record<string, string>
+  eligibleHtmByAccountSub?: Record<string, number>
+  ineligibleHtmByAccountSub?: Record<string, number>
   strategyTags?: AssetStrategyTagRow[]
   params: AllocationParameterBundle
 }

@@ -11,6 +11,7 @@ import {
   Weights9,
 } from '@/lib/engine/alm-tpa-types'
 import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
+import { computeNonPensionBufferDeltaKrw } from '@/lib/engine/alm-projection'
 import { isKrwBufferEligibleSubRow } from '@/lib/engine/location-solver'
 import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { formatKRW } from '@/lib/utils'
@@ -58,6 +59,8 @@ interface AccountMatrixTabProps {
   glideAlphaPct?: number
   nearestMaturityMonths?: number | null
   nonPensionKrwBufferBeforeKrw?: number
+  eligibleHtmByAccountSub?: Record<string, number>
+  ineligibleHtmByAccountSub?: Record<string, number>
   unitMode: 'won' | 'man'
   activeParams: AllocationParameterBundle
 }
@@ -89,6 +92,8 @@ export function AccountMatrixTab({
   glideAlphaPct = 0,
   nearestMaturityMonths = 24,
   nonPensionKrwBufferBeforeKrw,
+  eligibleHtmByAccountSub,
+  ineligibleHtmByAccountSub,
   unitMode,
   activeParams,
 }: AccountMatrixTabProps) {
@@ -197,33 +202,35 @@ export function AccountMatrixTab({
     return { curMap, targetMap, deltaMap }
   }, [accountAllo, matrixOverrides])
 
-  // Live non-pension KRW mortgage buffer after matrix edits: B_cur(원화) + Δ(원화 적격 세부행)
+  // Live non-pension KRW mortgage buffer after matrix edits: B_cur(원화) + Δ(원화 적격 세부행, 부적격 채권 우선 매도)
   const nonPensionBufferAfter = useMemo(() => {
     let baseKrw = nonPensionKrwBufferBeforeKrw ?? 0
-    let deltaKrw = 0
-    const computeFromAllo = nonPensionKrwBufferBeforeKrw === undefined
-
-    for (const major of MAJOR_9_ASSETS) {
-      if (major.key !== '만기보유채권' && major.key !== '현금성자산') continue
-      for (const sub of major.subRows) {
-        const rowKey = `${sub.자산군}_${sub.세부자산군}_${sub.세부자산군2}`
-        const found = accountAllo.find(
-          (r) =>
-            r.자산군 === sub.자산군 &&
-            r.세부자산군 === sub.세부자산군 &&
-            r.세부자산군2 === sub.세부자산군2
-        )
-        for (const acct of nonPensionMortgageAccounts) {
-          if (!isKrwBufferEligibleSubRow(sub, accountIpsRules[acct])) continue
-          const curVal = Number(found?.[acct] ?? 0) || 0
-          if (computeFromAllo) baseKrw += curVal
-          const cellKey = `${rowKey}_${acct}`
-          const targetVal =
-            matrixOverrides[cellKey] !== undefined ? matrixOverrides[cellKey] : curVal
-          deltaKrw += targetVal - curVal
+    if (nonPensionKrwBufferBeforeKrw === undefined) {
+      for (const major of MAJOR_9_ASSETS) {
+        if (major.key !== '만기보유채권' && major.key !== '현금성자산') continue
+        for (const sub of major.subRows) {
+          const found = accountAllo.find(
+            (r) =>
+              r.자산군 === sub.자산군 &&
+              r.세부자산군 === sub.세부자산군 &&
+              r.세부자산군2 === sub.세부자산군2
+          )
+          for (const acct of nonPensionMortgageAccounts) {
+            if (!isKrwBufferEligibleSubRow(sub, accountIpsRules[acct])) continue
+            baseKrw += Number(found?.[acct] ?? 0) || 0
+          }
         }
       }
     }
+
+    const deltaKrw = computeNonPensionBufferDeltaKrw({
+      accountAllocation: accountAllo,
+      matrixOverrides,
+      nonPensionMortgageAccounts,
+      accountIpsRules,
+      eligibleHtmByAccountSub,
+      ineligibleHtmByAccountSub,
+    })
     return Math.max(0, Math.round(baseKrw + deltaKrw))
   }, [
     accountAllo,
@@ -231,6 +238,8 @@ export function AccountMatrixTab({
     nonPensionMortgageAccounts,
     nonPensionKrwBufferBeforeKrw,
     accountIpsRules,
+    eligibleHtmByAccountSub,
+    ineligibleHtmByAccountSub,
   ])
 
   const handleAutoBalanceAccountCash = (acct: string) => {

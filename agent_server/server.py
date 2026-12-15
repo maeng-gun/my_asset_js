@@ -104,7 +104,7 @@ def create_app(
         }
 
     @app.get("/alerts/summary")
-    async def alerts_summary() -> dict[str, Any]:
+    def alerts_summary() -> dict[str, Any]:
         cio_engine = _ensure_cio_engine_on_path(runtime_cfg.project_root)
         if cio_engine is None or not hasattr(cio_engine, "run_alerts"):
             return {"count": 0, "alerts": [], "available": False}

@@ -46,6 +46,8 @@ interface AgentContextValue {
   startNewSession: (title?: string, model?: string) => Promise<AgentSession | null>
   removeSession: (sessionId: string) => Promise<void>
   messages: AgentMessage[]
+  isLoadingMessages: boolean
+  sessionError: string | null
   streamState: AgentStreamState
   isStreaming: boolean
   selectedModel: string
@@ -92,6 +94,8 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
   const [sessions, setSessions] = useState<AgentSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<AgentMessage[]>([])
+  const [isLoadingMessages, setIsLoadingMessages] = useState<boolean>(false)
+  const [sessionError, setSessionError] = useState<string | null>(null)
   const [streamState, setStreamState] = useState<AgentStreamState>('idle')
   const [selectedModel, setSelectedModel] = useState<string>('gemini-3.1-pro')
   const [contextEnabled, setContextEnabled] = useState<boolean>(true)
@@ -99,15 +103,46 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
 
   const pageContextMapRef = useRef<Map<string, ScreenContextSnapshot>>(new Map())
   const abortControllerRef = useRef<AbortController | null>(null)
+  const activeSessionIdRef = useRef<string | null>(null)
+  const sessionFetchSeqRef = useRef<number>(0)
 
   const isStreaming = streamState !== 'idle'
   const isDesktopAvailable = Boolean(desktopCfg && health?.status === 'ok')
+
+  const loadSessionMessages = useCallback(
+    async (cfg: DesktopAgentConfig, sessionId: string, isCancelled?: () => boolean) => {
+      const seq = ++sessionFetchSeqRef.current
+      activeSessionIdRef.current = sessionId
+      setActiveSessionId(sessionId)
+      setSessionError(null)
+      setIsLoadingMessages(true)
+      setMessages([])
+      try {
+        const msgs = await getSessionMessages(cfg, sessionId)
+        if (isCancelled?.() || seq !== sessionFetchSeqRef.current) return
+        setMessages(msgs)
+      } catch (err) {
+        if (isCancelled?.() || seq !== sessionFetchSeqRef.current) return
+        const msg = err instanceof Error ? err.message : '대화 내역을 불러오지 못했습니다.'
+        setSessionError(`대화 내역 조회 실패: ${msg}`)
+        setMessages([])
+      } finally {
+        if (!isCancelled?.() && seq === sessionFetchSeqRef.current) {
+          setIsLoadingMessages(false)
+        }
+      }
+    },
+    []
+  )
 
   // Detect window.__DESKTOP_AGENT_CONFIG__ injected by pywebview
   useEffect(() => {
     const check = () => {
       const cfg = getDesktopAgentConfig()
-      if (cfg) setDesktopCfg(cfg)
+      if (!cfg) return
+      setDesktopCfg((prev) =>
+        prev && prev.baseUrl === cfg.baseUrl && prev.token === cfg.token ? prev : cfg
+      )
     }
     check()
     const onReady = () => check()
@@ -131,26 +166,33 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         if (h.config?.default_model) {
           setSelectedModel(h.config.default_model)
         }
-        const [sessList, alerts] = await Promise.all([
-          listAgentSessions(desktopCfg).catch(() => []),
-          fetchAlertsSummary(desktopCfg).catch(() => null),
-        ])
+
+        // Fetch alerts independently so slow engine runs never block session history
+        void fetchAlertsSummary(desktopCfg)
+          .then((alerts) => {
+            if (!cancelled && alerts) setAlertsSummary(alerts)
+          })
+          .catch(() => {})
+
+        const sessList = await listAgentSessions(desktopCfg)
         if (cancelled) return
         setSessions(sessList)
-        if (alerts) setAlertsSummary(alerts)
-        if (sessList.length > 0 && !activeSessionId) {
-          setActiveSessionId(sessList[0].id)
-          const msgs = await getSessionMessages(desktopCfg, sessList[0].id).catch(() => [])
-          if (!cancelled) setMessages(msgs)
+        setSessionError(null)
+        if (sessList.length > 0 && !activeSessionIdRef.current) {
+          if (sessList[0].model) setSelectedModel(sessList[0].model)
+          await loadSessionMessages(desktopCfg, sessList[0].id, () => cancelled)
         }
-      } catch {
-        // Sidecar not ready yet
+      } catch (err) {
+        if (cancelled) return
+        if (err instanceof Error && !err.message.startsWith('Health check failed')) {
+          setSessionError(`대화 목록 조회 실패: ${err.message}`)
+        }
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [desktopCfg]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [desktopCfg, loadSessionMessages])
 
   const registerPageContext = useCallback((ctx: ScreenContextSnapshot) => {
     pageContextMapRef.current.set(ctx.route, ctx)
@@ -162,14 +204,12 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
 
   const selectSession = useCallback(
     async (sessionId: string) => {
-      if (!desktopCfg) return
-      setActiveSessionId(sessionId)
+      if (!desktopCfg || !sessionId) return
       const found = sessions.find((s) => s.id === sessionId)
       if (found?.model) setSelectedModel(found.model)
-      const msgs = await getSessionMessages(desktopCfg, sessionId).catch(() => [])
-      setMessages(msgs)
+      await loadSessionMessages(desktopCfg, sessionId)
     },
-    [desktopCfg, sessions]
+    [desktopCfg, sessions, loadSessionMessages]
   )
 
   const startNewSession = useCallback(
@@ -179,8 +219,12 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         title: title || '새 대화',
         model: model || selectedModel,
       })
+      sessionFetchSeqRef.current += 1
+      activeSessionIdRef.current = created.id
       setSessions((prev) => [created, ...prev])
       setActiveSessionId(created.id)
+      setSessionError(null)
+      setIsLoadingMessages(false)
       setMessages([])
       return created
     },
@@ -191,13 +235,23 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
     async (sessionId: string) => {
       if (!desktopCfg) return
       await deleteAgentSession(desktopCfg, sessionId)
-      setSessions((prev) => prev.filter((s) => s.id !== sessionId))
-      if (activeSessionId === sessionId) {
-        setActiveSessionId(null)
-        setMessages([])
+      const remaining = sessions.filter((s) => s.id !== sessionId)
+      setSessions(remaining)
+      if (activeSessionIdRef.current === sessionId) {
+        if (remaining.length > 0) {
+          if (remaining[0].model) setSelectedModel(remaining[0].model)
+          await loadSessionMessages(desktopCfg, remaining[0].id)
+        } else {
+          sessionFetchSeqRef.current += 1
+          activeSessionIdRef.current = null
+          setActiveSessionId(null)
+          setSessionError(null)
+          setIsLoadingMessages(false)
+          setMessages([])
+        }
       }
     },
-    [desktopCfg, activeSessionId]
+    [desktopCfg, sessions, loadSessionMessages]
   )
 
   const abortActiveStream = useCallback(async () => {
@@ -449,6 +503,8 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         startNewSession,
         removeSession,
         messages,
+        isLoadingMessages,
+        sessionError,
         streamState,
         isStreaming,
         selectedModel,

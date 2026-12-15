@@ -110,6 +110,102 @@ export function buildWeeklyReturnsFromSeries(
 }
 
 /**
+ * Resample daily KRW price series onto a synchronized calendar-month grid ending at endDate
+ * using nearest-prior forward-fill, then return simple monthly returns.
+ * Used for cross-timezone beta_eq and 9x9 correlation/Ledoit-Wolf estimation to avoid
+ * KST-vs-EST non-synchronous trading attenuation bias present in weekly returns.
+ */
+export function buildMonthlyReturnsFromSeries(
+  seriesByKey: Record<string, DatePricePoint[]>,
+  startDate: string,
+  endDate: string
+): { dates: string[]; returnsByKey: Record<string, number[]> } {
+  const [ey, em, ed] = endDate.slice(0, 10).split('-').map(Number)
+  const rawGridDates: string[] = []
+  for (let k = 0; k < 240; k++) {
+    const targetMonthIdx = em - 1 - k
+    const y = ey + Math.floor(targetMonthIdx / 12)
+    const m = ((targetMonthIdx % 12) + 12) % 12
+    const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+    const d = Math.min(ed, lastDay)
+    const iso = `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+    if (iso < startDate) break
+    rawGridDates.push(iso)
+  }
+  rawGridDates.reverse()
+
+  const keys = Object.keys(seriesByKey)
+  const activeKeys = keys.filter((k) => (seriesByKey[k] || []).length > 0)
+
+  // Snap monthly targets to the nearest prior common trading day across all active series
+  // so regional public holidays (e.g. Aug 15 KRX holiday, Chuseok, Good Friday) do not mix
+  // stale forward-filled KRX closes with fresh US closes.
+  let gridDates = rawGridDates
+  if (activeKeys.length >= 2) {
+    const dateSets = activeKeys.map((k) => new Set((seriesByKey[k] || []).map((p) => p.date)))
+    const commonDates = Array.from(dateSets[0])
+      .filter((d) => dateSets.every((st) => st.has(d)))
+      .sort()
+    if (commonDates.length >= 24) {
+      const snapped: string[] = []
+      let cPtr = 0
+      let lastCommon = ''
+      for (const target of rawGridDates) {
+        while (cPtr < commonDates.length && commonDates[cPtr] <= target) {
+          lastCommon = commonDates[cPtr]
+          cPtr++
+        }
+        if (lastCommon && snapped[snapped.length - 1] !== lastCommon) {
+          snapped.push(lastCommon)
+        }
+      }
+      if (snapped.length >= 13) {
+        gridDates = snapped
+      }
+    }
+  }
+
+  const priceGrid: Record<string, number[]> = {}
+  for (const k of keys) {
+    const pts = [...(seriesByKey[k] || [])].sort((a, b) => a.date.localeCompare(b.date))
+    const pxArr: number[] = []
+    let ptr = 0
+    let lastPx = 0
+    for (const d of gridDates) {
+      while (ptr < pts.length && pts[ptr].date <= d) {
+        lastPx = pts[ptr].px
+        ptr++
+      }
+      pxArr.push(lastPx)
+    }
+    priceGrid[k] = pxArr
+  }
+
+  let firstValidIdx = 0
+  for (let i = 0; i < gridDates.length; i++) {
+    if (activeKeys.every((k) => priceGrid[k][i] > 0)) {
+      firstValidIdx = i
+      break
+    }
+  }
+
+  const alignedDates = gridDates.slice(firstValidIdx)
+  const returnsByKey: Record<string, number[]> = {}
+  for (const k of keys) {
+    const pxArr = priceGrid[k].slice(firstValidIdx)
+    const rets: number[] = []
+    for (let i = 1; i < pxArr.length; i++) {
+      const p0 = pxArr[i - 1]
+      const p1 = pxArr[i]
+      rets.push(p0 > 0 && p1 > 0 ? (p1 - p0) / p0 : 0)
+    }
+    returnsByKey[k] = rets
+  }
+
+  return { dates: alignedDates.slice(1), returnsByKey }
+}
+
+/**
  * Blend 5Y sample annualized volatility (70%) and 1Y EWMA volatility (30%, lambda=0.94).
  */
 export function computeBlendedWeeklyVolatility(
@@ -481,7 +577,7 @@ export async function runMarketParameterRefresh(
   const sources: RefreshSourceStatus[] = []
 
   // -------------------------------------------------------------------------
-  // 1. Yahoo Finance: 5Y KRW Weekly Vol, Correlation, Ledoit-Wolf, Beta_eq
+  // 1. Yahoo Finance: 5Y KRW Weekly Vol (+1Y EWMA), Monthly Corr/LW/Beta_eq
   // -------------------------------------------------------------------------
   let yahooUpdatedCount = 0
   try {
@@ -532,111 +628,129 @@ export async function runMarketParameterRefresh(
     }
     seriesByKey.__BETA_BM = betaBench.points
 
-    const { dates, returnsByKey } = buildWeeklyReturnsFromSeries(seriesByKey, marketStart, todayStr)
-    const betaBmRets = returnsByKey.__BETA_BM || []
+    const { dates: weeklyDates, returnsByKey: weeklyReturnsByKey } = buildWeeklyReturnsFromSeries(
+      seriesByKey,
+      marketStart,
+      todayStr
+    )
+    const { dates: monthlyDates, returnsByKey: monthlyReturnsByKey } =
+      buildMonthlyReturnsFromSeries(seriesByKey, marketStart, todayStr)
+    const monthlyBetaBmRets = monthlyReturnsByKey.__BETA_BM || []
     const ewmaWindowWeeks = Math.round(estCfg.ewmaWindowYears * 52)
-    const windowLabel = `${dates[0] || marketStart} ~ ${dates[dates.length - 1] || todayStr} (${dates.length}주)`
+    const weeklyWindowLabel = `${weeklyDates[0] || marketStart} ~ ${weeklyDates[weeklyDates.length - 1] || todayStr} (${weeklyDates.length}주)`
+    const monthlyWindowLabel = `${monthlyDates[0] || marketStart} ~ ${monthlyDates[monthlyDates.length - 1] || todayStr} (${monthlyDates.length}개월)`
 
-    if (dates.length >= 26) {
-      // Volatility & Beta per market asset
+    if (weeklyDates.length >= 26) {
+      // Volatility (5Y weekly sample + 1Y EWMA) per market asset
       for (const k of marketAssets) {
         const bm = activeBundle.benchmarks[k]
-        const rets = returnsByKey[k] || []
-        if (rets.length < 26) continue
+        const weeklyRets = weeklyReturnsByKey[k] || []
+        if (weeklyRets.length >= 26) {
+          let volPct = computeBlendedWeeklyVolatility(weeklyRets, {
+            volSampleWeight: estCfg.volSampleWeight,
+            volEwmaWeight: estCfg.volEwmaWeight,
+            ewmaLambda: estCfg.ewmaLambda,
+            ewmaWindowWeeks,
+          })
 
-        let volPct = computeBlendedWeeklyVolatility(rets, {
-          volSampleWeight: estCfg.volSampleWeight,
-          volEwmaWeight: estCfg.volEwmaWeight,
-          ewmaLambda: estCfg.ewmaLambda,
-          ewmaWindowWeeks,
-        })
-        let beta = computeOlsBeta(rets, betaBmRets)
+          if (bm.volMode === 'htm_bond') {
+            const scale = bm.htmVolScale ?? 0.55
+            volPct = Number(Math.min(estCfg.htmVolCapPct, volPct * scale).toFixed(2))
+          }
 
-        if (bm.volMode === 'htm_bond') {
-          const scale = bm.htmVolScale ?? 0.55
-          volPct = Number(Math.min(estCfg.htmVolCapPct, volPct * scale).toFixed(2))
-          const betaCap = bm.htmBetaCap ?? 0.2
-          beta = Number(Math.max(0, Math.min(betaCap, beta * scale)).toFixed(2))
+          patches.push({
+            param_group: 'ltcma',
+            param_key: 'volatility_pct',
+            asset_scope: k,
+            value_json: volPct,
+            auto_proposed_json: volPct,
+            source_type: 'auto',
+            calc_rule:
+              bm.volMode === 'htm_bond'
+                ? `만기보유 축소 변동성: min(${estCfg.htmVolCapPct}%, (5Y주간표본×${estCfg.volSampleWeight}+1Y EWMA×${estCfg.volEwmaWeight})×${bm.htmVolScale ?? 0.55})`
+                : `5Y 주간표본(${estCfg.volSampleWeight * 100}%) + 1Y EWMA(λ=${estCfg.ewmaLambda}, ${estCfg.volEwmaWeight * 100}%)`,
+            data_window: weeklyWindowLabel,
+            source_ref: `Yahoo Finance: ${assetMetaNotes[k]}`,
+          })
+          yahooUpdatedCount++
         }
+
+        // Cross-timezone OLS beta_eq (5Y monthly KRW returns to eliminate KST-EST lag bias)
+        const monthlyRets = monthlyReturnsByKey[k] || []
+        if (monthlyDates.length >= 12 && monthlyRets.length >= 12) {
+          let beta = computeOlsBeta(monthlyRets, monthlyBetaBmRets)
+          if (bm.volMode === 'htm_bond') {
+            const scale = bm.htmVolScale ?? 0.55
+            const betaCap = bm.htmBetaCap ?? 0.2
+            beta = Number(Math.max(0, Math.min(betaCap, beta * scale)).toFixed(2))
+          }
+
+          patches.push({
+            param_group: 'beta_eq',
+            param_key: 'beta_eq',
+            asset_scope: k,
+            value_json: beta,
+            auto_proposed_json: beta,
+            source_type: 'auto',
+            calc_rule: `${estCfg.betaBenchmarkTicker}(KRW) 대비 ${estCfg.windowYears}Y 월간 OLS 회귀베타 (KST-EST 시차 보정)`,
+            data_window: monthlyWindowLabel,
+            source_ref: `Yahoo Finance: ${assetMetaNotes[k]} vs ${estCfg.betaBenchmarkTicker}(KRW)`,
+          })
+          yahooUpdatedCount++
+        }
+      }
+
+      // Ledoit-Wolf shrinkage & 9x9 correlation matrix (5Y monthly KRW on 8 market assets, preserve cash row/col)
+      if (monthlyDates.length >= 12) {
+        const cols = marketAssets.map((k) => monthlyReturnsByKey[k] || [])
+        const { shrinkageLambda, corrMatrix: marketCorr } = computeLedoitWolfDiagonalShrinkage(cols)
+
+        const fullCorr: number[][] = activeBundle.corrMatrix.map((row) => [...row])
+        marketAssets.forEach((ki, ii) => {
+          const idxI = MAJOR_9_KEYS.indexOf(ki)
+          marketAssets.forEach((kj, jj) => {
+            const idxJ = MAJOR_9_KEYS.indexOf(kj)
+            fullCorr[idxI][idxJ] = marketCorr[ii][jj]
+          })
+        })
 
         patches.push({
           param_group: 'ltcma',
-          param_key: 'volatility_pct',
-          asset_scope: k,
-          value_json: volPct,
-          auto_proposed_json: volPct,
+          param_key: 'shrinkage_lambda',
+          asset_scope: '_GLOBAL',
+          value_json: shrinkageLambda,
+          auto_proposed_json: shrinkageLambda,
+          source_type: 'auto',
+          calc_rule: 'Ledoit-Wolf(2004) 대각 타깃 최적 공분산 축소 계수 (5Y 월간 KRW 수익률)',
+          data_window: monthlyWindowLabel,
+          source_ref: 'Yahoo Finance 5Y 월간 KRW 수익률 행렬',
+        })
+        patches.push({
+          param_group: 'covariance',
+          param_key: 'corr_matrix',
+          asset_scope: '_GLOBAL',
+          value_json: fullCorr,
+          auto_proposed_json: fullCorr,
           source_type: 'auto',
           calc_rule:
-            bm.volMode === 'htm_bond'
-              ? `만기보유 축소 변동성: min(${estCfg.htmVolCapPct}%, (5Y표본×${estCfg.volSampleWeight}+1Y EWMA×${estCfg.volEwmaWeight})×${bm.htmVolScale ?? 0.55})`
-              : `5Y 표본(${estCfg.volSampleWeight * 100}%) + 1Y EWMA(λ=${estCfg.ewmaLambda}, ${estCfg.volEwmaWeight * 100}%)`,
-          data_window: windowLabel,
-          source_ref: `Yahoo Finance: ${assetMetaNotes[k]}`,
+            '8개 시장자산 5Y 월간 KRW 표본 상관계수 (KST-EST 시차 보정 · 현금성 행/열 기존 정책 유지)',
+          data_window: monthlyWindowLabel,
+          source_ref: 'Yahoo Finance 9대 BM/프록시 (월간 정렬)',
         })
-        yahooUpdatedCount++
-
-        patches.push({
-          param_group: 'beta_eq',
-          param_key: 'beta_eq',
-          asset_scope: k,
-          value_json: beta,
-          auto_proposed_json: beta,
-          source_type: 'auto',
-          calc_rule: `${estCfg.betaBenchmarkTicker}(KRW) 대비 ${estCfg.windowYears}Y 주간 OLS 회귀베타`,
-          data_window: windowLabel,
-          source_ref: `Yahoo Finance: ${assetMetaNotes[k]} vs ${estCfg.betaBenchmarkTicker}(KRW)`,
-        })
-        yahooUpdatedCount++
+        yahooUpdatedCount += 2
       }
-
-      // Ledoit-Wolf shrinkage & 9x9 correlation matrix (compute on 8 market assets, preserve cash row/col)
-      const cols = marketAssets.map((k) => returnsByKey[k] || [])
-      const { shrinkageLambda, corrMatrix: marketCorr } = computeLedoitWolfDiagonalShrinkage(cols)
-
-      const fullCorr: number[][] = activeBundle.corrMatrix.map((row) => [...row])
-      marketAssets.forEach((ki, ii) => {
-        const idxI = MAJOR_9_KEYS.indexOf(ki)
-        marketAssets.forEach((kj, jj) => {
-          const idxJ = MAJOR_9_KEYS.indexOf(kj)
-          fullCorr[idxI][idxJ] = marketCorr[ii][jj]
-        })
-      })
-
-      patches.push({
-        param_group: 'ltcma',
-        param_key: 'shrinkage_lambda',
-        asset_scope: '_GLOBAL',
-        value_json: shrinkageLambda,
-        auto_proposed_json: shrinkageLambda,
-        source_type: 'auto',
-        calc_rule: 'Ledoit-Wolf(2004) 대각 타깃 최적 공분산 축소 계수',
-        data_window: windowLabel,
-        source_ref: 'Yahoo Finance 5Y 주간 KRW 수익률 행렬',
-      })
-      patches.push({
-        param_group: 'covariance',
-        param_key: 'corr_matrix',
-        asset_scope: '_GLOBAL',
-        value_json: fullCorr,
-        auto_proposed_json: fullCorr,
-        source_type: 'auto',
-        calc_rule: '8개 시장자산 5Y 주간 KRW 표본 상관계수 (현금성 행/열 기존 정책 유지)',
-        data_window: windowLabel,
-        source_ref: 'Yahoo Finance 9대 BM/프록시',
-      })
-      yahooUpdatedCount += 2
 
       sources.push({
         source: 'yahoo',
         status: 'OK',
-        message: `${dates.length}주 KRW 주간 시계열 정렬 · 변동성/상관/β_eq/Ledoit-Wolf 산출 완료`,
+        message: `${weeklyDates.length}주 변동성(EWMA) · ${monthlyDates.length}개월 상관/β_eq/Ledoit-Wolf 산출 완료`,
         updatedKeys: yahooUpdatedCount,
       })
     } else {
       sources.push({
         source: 'yahoo',
         status: 'ERROR',
-        message: `공통 주간 관측치 부족(${dates.length}주)으로 시장변수 갱신 건너뜀`,
+        message: `공통 주간 관측치 부족(${weeklyDates.length}주)으로 시장변수 갱신 건너뜀`,
       })
     }
   } catch (err: unknown) {
@@ -697,7 +811,18 @@ export async function runMarketParameterRefresh(
           data_window: `${recentCd[0].date} ~ ${recentCd[recentCd.length - 1].date}`,
           source_ref: 'ECOS 817Y002/010502000',
         })
-        ecosUpdatedCount += 2
+        patches.push({
+          param_group: 'ltcma',
+          param_key: 'bl_view_return_pct',
+          asset_scope: '현금성자산',
+          value_json: afterTaxRf,
+          auto_proposed_json: afterTaxRf,
+          source_type: 'auto',
+          calc_rule: `BL 무위험 현금 뷰 자동 동기화: CD91(${avgCd.toFixed(2)}%) × (1 - ${estCfg.taxRateInterest}) (초과수익 0%)`,
+          data_window: `${recentCd[0].date} ~ ${recentCd[recentCd.length - 1].date}`,
+          source_ref: 'ECOS 817Y002/010502000',
+        })
+        ecosUpdatedCount += 3
 
         // Cash volatility from 5Y CD91 annual rate dispersion (floored at cashVolFloorPct)
         if (cdSeries.length > 20) {

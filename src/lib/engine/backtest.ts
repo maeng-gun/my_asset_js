@@ -218,7 +218,7 @@ export async function runAllocationBacktest(
     const pfCumReturns = calculateCumulativeReturns(pfReturns)
     const cagr = calculateCAGR(pfCumReturns[pfCumReturns.length - 1], alignedDates.length) * 100
     const vol = calculateAnnualizedVolatility(pfReturns) * 100
-    const sharpe = calculateSharpeRatio(pfReturns)
+    const sharpe = calculateSharpeRatio(pfReturns, params.rates.riskFreeRatePct / 100)
     const mdd = calculateMDD(pfCumReturns, false) * 100
 
     return {

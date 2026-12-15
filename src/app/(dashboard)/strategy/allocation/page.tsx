@@ -18,6 +18,7 @@ import {
   getParameterBundleForModels,
   getParameterSets,
   getParameterSetDetail,
+  getBondMaturityMap,
 } from '@/lib/actions/db'
 import { toast } from 'sonner'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
@@ -47,7 +48,6 @@ import {
 import {
   computeCarveOutInvestmentAmounts,
   computeMaturityDebtTracker,
-  computeNonPensionKrwBufferFromHoldings,
 } from '@/lib/engine/alm-projection'
 import {
   AllocationParameterBundle,
@@ -217,6 +217,11 @@ export default function AllocationStrategyPage() {
     queryFn: async () => (await getParameterSets()) as ParameterSetRow[],
   })
 
+  const { data: bondMaturityMap = {} } = useQuery({
+    queryKey: ['bond-maturity-map'],
+    queryFn: async () => await getBondMaturityMap(),
+  })
+
   const effectiveSelectedSetId = useMemo(() => {
     const manual = selectedSetIdsByDomain[activeParamDomain]
     if (manual) return manual
@@ -307,12 +312,6 @@ export default function AllocationStrategyPage() {
     () => activeBundle?.nonPensionMortgageAccounts ?? [],
     [activeBundle]
   )
-
-  const krwBufferBreakdown = useMemo(
-    () => computeNonPensionKrwBufferFromHoldings(holdings, nonPensionAccounts),
-    [holdings, nonPensionAccounts]
-  )
-  const nonPensionDebtBufferKrw = krwBufferBreakdown.totalBufferKrw
 
   const satelliteSummary = useMemo(() => {
     const tagMap = new Map<string, AssetStrategyTagRow>()
@@ -649,10 +648,21 @@ export default function AllocationStrategyPage() {
         nonPensionAccounts,
         todayStr,
         holdings,
-        bufferPolicy
+        bufferPolicy,
+        bondMaturityMap
       ),
-    [accountAllo, liabilities, cashflowSchedules, nonPensionAccounts, todayStr, holdings, bufferPolicy]
+    [accountAllo, liabilities, cashflowSchedules, nonPensionAccounts, todayStr, holdings, bufferPolicy, bondMaturityMap]
   )
+
+  const krwBufferBreakdown = useMemo(
+    () => ({
+      totalBufferKrw: maturityTracker.currentBufferKrw,
+      totalHtmBondKrw: maturityTracker.totalHtmBondKrw,
+      totalCashKrw: maturityTracker.totalCashKrw,
+    }),
+    [maturityTracker]
+  )
+  const nonPensionDebtBufferKrw = maturityTracker.currentBufferKrw
 
   const targetBufferKrw = maturityTracker.targetFloorNowKrw
   const finalMaturityDebtKrw = maturityTracker.finalMaturityDebtKrw
@@ -667,9 +677,25 @@ export default function AllocationStrategyPage() {
         currentAmounts,
         krwBufferBreakdown,
         targetBufferKrw,
-        bufferPolicy.carve_out_enabled
+        bufferPolicy.carve_out_enabled,
+        maturityTracker.hasMaturityDebt
+          ? {
+              totalMatchedKrw: maturityTracker.matchedTargetBufferKrw,
+              htmMatchedKrw: maturityTracker.matchedTargetHtmKrw,
+              cashMatchedKrw: maturityTracker.matchedTargetCashKrw,
+            }
+          : undefined
       ),
-    [currentAmounts, krwBufferBreakdown, targetBufferKrw, bufferPolicy.carve_out_enabled]
+    [
+      currentAmounts,
+      krwBufferBreakdown,
+      targetBufferKrw,
+      bufferPolicy.carve_out_enabled,
+      maturityTracker.hasMaturityDebt,
+      maturityTracker.matchedTargetBufferKrw,
+      maturityTracker.matchedTargetHtmKrw,
+      maturityTracker.matchedTargetCashKrw,
+    ]
   )
 
   const effectiveTotalEvalForStrategy = bufferPolicy.carve_out_enabled
@@ -705,6 +731,8 @@ export default function AllocationStrategyPage() {
       enforcePolicy: bufferPolicy.enforce_policy,
       nonPensionDebtFloorPct,
       nonPensionBufferPct,
+      excludedHtmBonds: maturityTracker.excludedHtmBonds,
+      totalExcludedHtmBondKrw: maturityTracker.totalExcludedHtmBondKrw,
     }),
     [
       currentTotalEval,
@@ -718,6 +746,8 @@ export default function AllocationStrategyPage() {
       bufferPolicy.enforce_policy,
       nonPensionDebtFloorPct,
       nonPensionBufferPct,
+      maturityTracker.excludedHtmBonds,
+      maturityTracker.totalExcludedHtmBondKrw,
     ]
   )
 
@@ -810,11 +840,13 @@ export default function AllocationStrategyPage() {
       return
     }
     if (bufferPolicy.enforce_policy === 'hard_block_save' && nonPensionDebtFloorPct > 0) {
-      if (bufferPolicy.carve_out_enabled && nonPensionBufferPct + 0.01 < nonPensionDebtFloorPct) {
+      if (bufferPolicy.carve_out_enabled && maturityTracker.shortfallKrw > 0) {
         toast.error(
           `[저장 차단] 비연금 원화 만기부채 버퍼(${nonPensionBufferPct.toFixed(
             2
-          )}%)가 목표 하한(${nonPensionDebtFloorPct.toFixed(2)}%)에 미달하여 저장할 수 없습니다.`
+          )}%)가 워터폴 목표 하한(${nonPensionDebtFloorPct.toFixed(2)}%)에 ${Math.round(
+            maturityTracker.shortfallKrw / 10_000
+          ).toLocaleString()}만 원 미달하여 저장할 수 없습니다.`
         )
         return
       }
@@ -880,11 +912,13 @@ export default function AllocationStrategyPage() {
       return
     }
     if (bufferPolicy.enforce_policy === 'hard_block_save' && nonPensionDebtFloorPct > 0) {
-      if (bufferPolicy.carve_out_enabled && nonPensionBufferPct + 0.01 < nonPensionDebtFloorPct) {
+      if (bufferPolicy.carve_out_enabled && maturityTracker.shortfallKrw > 0) {
         toast.error(
           `[저장 차단] 비연금 원화 만기부채 버퍼(${nonPensionBufferPct.toFixed(
             2
-          )}%)가 목표 하한(${nonPensionDebtFloorPct.toFixed(2)}%)에 미달하여 저장할 수 없습니다.`
+          )}%)가 워터폴 목표 하한(${nonPensionDebtFloorPct.toFixed(2)}%)에 ${Math.round(
+            maturityTracker.shortfallKrw / 10_000
+          ).toLocaleString()}만 원 미달하여 저장할 수 없습니다.`
         )
         return
       }
@@ -1030,7 +1064,12 @@ export default function AllocationStrategyPage() {
       mortgageFloorKrw,
       carveOutTargetKrw: bufferPolicy.carve_out_enabled ? targetBufferKrw : 0,
       nearestMaturityMonths,
+      nearestMaturityDate: maturityTracker.nearestMaturityDate,
+      maxDebtMaturityDate: maturityTracker.farthestMaturityDate,
       nonPensionKrwBufferBeforeKrw: nonPensionDebtBufferKrw,
+      bondMaturityMap,
+      eligibleHtmByAccountSub: maturityTracker.eligibleHtmByAccountSub,
+      ineligibleHtmByAccountSub: maturityTracker.ineligibleHtmByAccountSub,
       strategyTags,
       params: activeBundle,
     })
@@ -1073,6 +1112,8 @@ export default function AllocationStrategyPage() {
           finalMaturityDebtKrw={finalMaturityDebtKrw}
           glideAlphaPct={maturityTracker.weightedGlideAlphaPct}
           carveOutEnabled={bufferPolicy.carve_out_enabled}
+          excludedHtmBonds={maturityTracker.excludedHtmBonds}
+          totalExcludedHtmBondKrw={maturityTracker.totalExcludedHtmBondKrw}
           satelliteSummary={satelliteSummary}
           unitMode={unitMode}
           activeParams={activeBundle}
@@ -1316,6 +1357,8 @@ export default function AllocationStrategyPage() {
           glideAlphaPct={maturityTracker.weightedGlideAlphaPct}
           nearestMaturityMonths={nearestMaturityMonths}
           nonPensionKrwBufferBeforeKrw={nonPensionDebtBufferKrw}
+          eligibleHtmByAccountSub={maturityTracker.eligibleHtmByAccountSub}
+          ineligibleHtmByAccountSub={maturityTracker.ineligibleHtmByAccountSub}
           unitMode={unitMode}
           activeParams={activeBundle}
         />

@@ -231,6 +231,8 @@ export default function AssetSettingsPage() {
       queryClient.invalidateQueries({ queryKey: ['asset-settings'] })
       queryClient.invalidateQueries({ queryKey: ['latest-portfolio-summary'] })
       queryClient.invalidateQueries({ queryKey: ['trade-history'] })
+      queryClient.invalidateQueries({ queryKey: ['bond-maturity-map'] })
+      queryClient.invalidateQueries({ queryKey: ['liquidity-analytics'] })
       resetForm()
     },
     onError: (err: Error) => {
@@ -248,6 +250,8 @@ export default function AssetSettingsPage() {
       queryClient.invalidateQueries({ queryKey: ['asset-settings'] })
       queryClient.invalidateQueries({ queryKey: ['latest-portfolio-summary'] })
       queryClient.invalidateQueries({ queryKey: ['trade-history'] })
+      queryClient.invalidateQueries({ queryKey: ['bond-maturity-map'] })
+      queryClient.invalidateQueries({ queryKey: ['liquidity-analytics'] })
       resetForm()
     },
     onError: (err: Error) => {

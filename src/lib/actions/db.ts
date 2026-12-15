@@ -1039,6 +1039,38 @@ export async function getTtmNonPensionKrwDividendCashIn(
   }
 }
 
+/**
+ * 종목 마스터(assets)에서 계좌·종목코드별 유효 만기일(YYYY-MM-DD) 맵을 조회한다.
+ */
+export async function getBondMaturityMap(): Promise<Record<string, string>> {
+  const supabase = createAdminClient()
+  const { data, error } = await supabase
+    .from(TABLES.assets)
+    .select('계좌, 종목코드, 만기일')
+    .not('만기일', 'is', null)
+
+  if (error) throw new Error(`[getBondMaturityMap] ${error.message}`)
+
+  const map: Record<string, string> = {}
+  for (const r of ((data || []) as unknown) as Array<{
+    계좌?: string | null
+    종목코드?: string | null
+    만기일?: string | null
+  }>) {
+    const code = String(r.종목코드 || '').trim()
+    const acct = String(r.계좌 || '').trim()
+    const ymd = typeof r.만기일 === 'string' ? r.만기일.trim().slice(0, 10) : ''
+    if (!code || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) continue
+    if (acct) {
+      map[`${acct}_${code}`] = ymd
+    }
+    if (!map[code]) {
+      map[code] = ymd
+    }
+  }
+  return map
+}
+
 export async function createManualProposedSet(
   baseSetId: number,
   versionLabel: string,

@@ -1,5 +1,6 @@
 import {
   AccountAllocationLike,
+  AccountIpsRule,
   AlmCashflowScheduleRow,
   AlmConfigRow,
   ExpandedCashflowEvent,
@@ -34,17 +35,44 @@ export interface HouseholdBalanceSheet {
   currentAge: number
 }
 
+export type ExcludedHtmBondReason = 'after_debt_maturity' | 'missing_maturity_date'
+
+export interface ExcludedHtmBondItem {
+  account: string
+  tickerCode: string
+  name: string
+  subClass2: string
+  amountKrw: number
+  maturityDate: string | null
+  reason: ExcludedHtmBondReason
+}
+
+export interface EligibleHtmBondLot {
+  account: string
+  tickerCode: string
+  name: string
+  subClass2: string
+  amountKrw: number
+  maturityDate: string
+}
+
 export interface MortgageAccountBreakdown {
   account: string
   htmBondKrw: number
   cashKrw: number
   totalBufferKrw: number
+  excludedHtmBondKrw?: number
 }
 
 export interface NonPensionKrwBufferResult {
   totalBufferKrw: number
   totalHtmBondKrw: number
   totalCashKrw: number
+  totalExcludedHtmBondKrw: number
+  excludedHtmBonds: ExcludedHtmBondItem[]
+  eligibleHtmLots: EligibleHtmBondLot[]
+  eligibleHtmByAccountSub: Record<string, number>
+  ineligibleHtmByAccountSub: Record<string, number>
   accountBreakdown: MortgageAccountBreakdown[]
 }
 
@@ -79,6 +107,10 @@ export interface MaturityDebtItem {
   monthsRemaining: number
   glideAlphaPct: number
   targetBufferNowKrw: number
+  matchedNowKrw: number
+  shortfallNowKrw: number
+  matchedFinalKrw: number
+  shortfallFinalKrw: number
 }
 
 export interface MaturityDebtTrajectoryPoint {
@@ -101,6 +133,13 @@ export interface MaturityDebtTracker {
   currentBufferKrw: number
   totalHtmBondKrw: number
   totalCashKrw: number
+  matchedTargetBufferKrw: number
+  matchedTargetHtmKrw: number
+  matchedTargetCashKrw: number
+  totalExcludedHtmBondKrw: number
+  excludedHtmBonds: ExcludedHtmBondItem[]
+  eligibleHtmByAccountSub: Record<string, number>
+  ineligibleHtmByAccountSub: Record<string, number>
   shortfallKrw: number
   coveragePct: number
   finalShortfallKrw: number
@@ -465,74 +504,327 @@ export function computeMaturityGlideRatio(
   return Math.max(0, Math.min(1, Number(alpha.toFixed(6))))
 }
 
+const KRW_ALLOC_CASH_SUBS = new Set(['원화상품', '단기ETF', '원화'])
+
+/**
+ * 만기부채 원화 버퍼 적격 세부행 판별 (외화상품·현금 외환·fxOnly 계좌 만기채 제외)
+ */
+export function isKrwBufferEligibleSubRow(
+  sub: { 자산군: string; 세부자산군: string; 세부자산군2: string },
+  accountRule?: AccountIpsRule
+): boolean {
+  if (sub.자산군 === '채권' && sub.세부자산군 === '만기보유') {
+    return !accountRule?.fxOnly
+  }
+  if (sub.자산군 === '현금성') {
+    return KRW_ALLOC_CASH_SUBS.has(sub.세부자산군2)
+  }
+  return false
+}
+
+function normalizeYmdOrNull(raw: string | null | undefined): string | null {
+  const s = typeof raw === 'string' ? raw.trim().slice(0, 10) : ''
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null
+}
+
+export function resolveHoldingMaturityDate(
+  h: HoldingLike,
+  bondMaturityMap?: Record<string, string>
+): string | null {
+  const composite = h.계좌 && h.종목코드 ? bondMaturityMap?.[`${h.계좌}_${h.종목코드}`] : undefined
+  const byCode = h.종목코드 ? bondMaturityMap?.[h.종목코드] : undefined
+  return normalizeYmdOrNull(composite ?? byCode ?? h.만기일)
+}
+
 /**
  * t_comm2 종목 원장에서 비연금적격계좌의 '원화' 한정 만기보유채권 + 현금성 버퍼 집계
- * (계좌 소계 행 자산군==='' 및 외화 자산은 100% 제외)
+ * - 계좌 소계 행(자산군==='') 및 외화 자산은 100% 제외
+ * - enforceMaturityFilter 또는 maxDebtMaturityDate 지정 시:
+ *   만기일 미등록(null) 및 부채 만기 초과(matDate > maxDebtMaturityDate) 원화 만기보유채권도 보수적으로 제외
  */
 export function computeNonPensionKrwBufferFromHoldings(
   holdings: HoldingLike[],
-  nonPensionEligibleAccounts: string[]
+  nonPensionEligibleAccounts: string[],
+  options?: {
+    bondMaturityMap?: Record<string, string>
+    maxDebtMaturityDate?: string | null
+    enforceMaturityFilter?: boolean
+  }
 ): NonPensionKrwBufferResult {
   const eligibleSet = new Set(nonPensionEligibleAccounts)
   const htmByAcct = new Map<string, number>()
   const cashByAcct = new Map<string, number>()
+  const excludedByAcct = new Map<string, number>()
+  const excludedHtmBonds: ExcludedHtmBondItem[] = []
+  const eligibleHtmLots: EligibleHtmBondLot[] = []
+  const eligibleHtmByAccountSub: Record<string, number> = {}
+  const ineligibleHtmByAccountSub: Record<string, number> = {}
+
+  const maxDebtMat = normalizeYmdOrNull(options?.maxDebtMaturityDate)
+  const filterByMaturity = Boolean(options?.enforceMaturityFilter || maxDebtMat)
 
   for (const h of holdings) {
     if (!h.자산군 || !eligibleSet.has(h.계좌)) continue
-    if (h.통화 !== '원화') continue
     const evalAmt = Number(h.평가금액) || 0
     if (evalAmt <= 0) continue
 
     if (h.자산군 === '채권' && h.세부자산군 === '만기보유') {
+      const subKey = `채권_만기보유_${h.세부자산군2}_${h.계좌}`
+      if (h.통화 !== '원화') {
+        ineligibleHtmByAccountSub[subKey] =
+          (ineligibleHtmByAccountSub[subKey] || 0) + evalAmt
+        continue
+      }
+
+      const matDate = resolveHoldingMaturityDate(h, options?.bondMaturityMap)
+      if (filterByMaturity) {
+        if (!matDate) {
+          excludedByAcct.set(h.계좌, (excludedByAcct.get(h.계좌) || 0) + evalAmt)
+          ineligibleHtmByAccountSub[subKey] =
+            (ineligibleHtmByAccountSub[subKey] || 0) + evalAmt
+          excludedHtmBonds.push({
+            account: h.계좌,
+            tickerCode: h.종목코드,
+            name: h.상품명 || h.종목명 || h.종목코드,
+            subClass2: h.세부자산군2,
+            amountKrw: Math.round(evalAmt),
+            maturityDate: null,
+            reason: 'missing_maturity_date',
+          })
+          continue
+        }
+        if (maxDebtMat && matDate > maxDebtMat) {
+          excludedByAcct.set(h.계좌, (excludedByAcct.get(h.계좌) || 0) + evalAmt)
+          ineligibleHtmByAccountSub[subKey] =
+            (ineligibleHtmByAccountSub[subKey] || 0) + evalAmt
+          excludedHtmBonds.push({
+            account: h.계좌,
+            tickerCode: h.종목코드,
+            name: h.상품명 || h.종목명 || h.종목코드,
+            subClass2: h.세부자산군2,
+            amountKrw: Math.round(evalAmt),
+            maturityDate: matDate,
+            reason: 'after_debt_maturity',
+          })
+          continue
+        }
+      }
+
       htmByAcct.set(h.계좌, (htmByAcct.get(h.계좌) || 0) + evalAmt)
-    } else if (h.자산군 === '현금성') {
+      eligibleHtmByAccountSub[subKey] = (eligibleHtmByAccountSub[subKey] || 0) + evalAmt
+      eligibleHtmLots.push({
+        account: h.계좌,
+        tickerCode: h.종목코드,
+        name: h.상품명 || h.종목명 || h.종목코드,
+        subClass2: h.세부자산군2,
+        amountKrw: Math.round(evalAmt),
+        maturityDate: matDate ?? '0000-01-01',
+      })
+    } else if (h.자산군 === '현금성' && h.통화 === '원화') {
       cashByAcct.set(h.계좌, (cashByAcct.get(h.계좌) || 0) + evalAmt)
     }
+  }
+
+  eligibleHtmLots.sort((a, b) => a.maturityDate.localeCompare(b.maturityDate))
+  excludedHtmBonds.sort((a, b) => b.amountKrw - a.amountKrw)
+
+  for (const k of Object.keys(eligibleHtmByAccountSub)) {
+    eligibleHtmByAccountSub[k] = Math.round(eligibleHtmByAccountSub[k])
+  }
+  for (const k of Object.keys(ineligibleHtmByAccountSub)) {
+    ineligibleHtmByAccountSub[k] = Math.round(ineligibleHtmByAccountSub[k])
   }
 
   const accountBreakdown: MortgageAccountBreakdown[] = nonPensionEligibleAccounts.map((acct) => {
     const htmBondKrw = Math.round(htmByAcct.get(acct) || 0)
     const cashKrw = Math.round(cashByAcct.get(acct) || 0)
+    const excludedHtmBondKrw = Math.round(excludedByAcct.get(acct) || 0)
     return {
       account: acct,
       htmBondKrw,
       cashKrw,
       totalBufferKrw: htmBondKrw + cashKrw,
+      excludedHtmBondKrw,
     }
   })
 
   const totalHtmBondKrw = accountBreakdown.reduce((acc, b) => acc + b.htmBondKrw, 0)
   const totalCashKrw = accountBreakdown.reduce((acc, b) => acc + b.cashKrw, 0)
+  const totalExcludedHtmBondKrw = accountBreakdown.reduce(
+    (acc, b) => acc + (b.excludedHtmBondKrw || 0),
+    0
+  )
 
   return {
     totalBufferKrw: totalHtmBondKrw + totalCashKrw,
     totalHtmBondKrw,
     totalCashKrw,
+    totalExcludedHtmBondKrw,
+    excludedHtmBonds,
+    eligibleHtmLots,
+    eligibleHtmByAccountSub,
+    ineligibleHtmByAccountSub,
     accountBreakdown,
   }
 }
 
 /**
- * LDI Carve-Out: 총자산 보유액에서 실제 격리 완료된 버퍼 B_carved = min(B_cur, B_target)를
+ * 3. 계좌 배정 시뮬레이션용 비연금 원화 버퍼 순증감(Δ) 계산 (SSOT)
+ * - 매수(+Δ): 적격 원화 자산 증가로 전액 버퍼 가산
+ * - 만기보유채권 매도(-Δ): 계좌·세부자산군 내 부적격(만기초과·미등록) 채권을 먼저 소진하고 초과분만 적격 버퍼에서 차감
+ */
+export function computeNonPensionBufferDeltaKrw(params: {
+  accountAllocation: AccountAllocationLike[]
+  matrixOverrides: Record<string, number>
+  nonPensionMortgageAccounts: string[]
+  accountIpsRules: Record<string, AccountIpsRule>
+  eligibleHtmByAccountSub?: Record<string, number>
+  ineligibleHtmByAccountSub?: Record<string, number>
+}): number {
+  const {
+    accountAllocation,
+    matrixOverrides,
+    nonPensionMortgageAccounts,
+    accountIpsRules,
+    eligibleHtmByAccountSub,
+    ineligibleHtmByAccountSub,
+  } = params
+
+  let deltaKrw = 0
+  for (const major of MAJOR_9_ASSETS) {
+    if (major.key !== '만기보유채권' && major.key !== '현금성자산') continue
+    for (const sub of major.subRows) {
+      const rowKey = `${sub.자산군}_${sub.세부자산군}_${sub.세부자산군2}`
+      const found = accountAllocation.find(
+        (r) =>
+          r.자산군 === sub.자산군 &&
+          r.세부자산군 === sub.세부자산군 &&
+          r.세부자산군2 === sub.세부자산군2
+      )
+      for (const acct of nonPensionMortgageAccounts) {
+        if (!isKrwBufferEligibleSubRow(sub, accountIpsRules[acct])) continue
+        const curVal = Number(found?.[acct] ?? 0) || 0
+        const cellKey = `${rowKey}_${acct}`
+        const targetVal = matrixOverrides[cellKey] !== undefined ? matrixOverrides[cellKey] : curVal
+        const diff = targetVal - curVal
+        if (diff === 0) continue
+
+        if (major.key === '현금성자산' || diff > 0) {
+          deltaKrw += diff
+        } else {
+          const sellAmt = -diff
+          const inelig = ineligibleHtmByAccountSub?.[cellKey] ?? 0
+          const elig =
+            eligibleHtmByAccountSub !== undefined
+              ? eligibleHtmByAccountSub[cellKey] ?? 0
+              : Number.POSITIVE_INFINITY
+          const excessSell = Math.max(0, sellAmt - inelig)
+          deltaKrw -= Math.min(elig, excessSell)
+        }
+      }
+    }
+  }
+  return Math.round(deltaKrw)
+}
+
+interface WaterfallDebtNeed {
+  id: string
+  maturityDate: string
+  needKrw: number
+}
+
+interface WaterfallMatchResult {
+  totalMatchedKrw: number
+  totalUsedHtmKrw: number
+  totalUsedCashKrw: number
+  totalShortfallKrw: number
+  perDebt: Map<string, { matchedKrw: number; shortfallKrw: number }>
+}
+
+/**
+ * 만기순 워터폴(시계열 사다리) 매칭:
+ * 가까운 부채부터 만기 이내 원화 만기보유채권 우선 배정 → 부족분 현금 배정 → 잔여 풀 이월
+ */
+function runMaturityWaterfallMatching(
+  debts: WaterfallDebtNeed[],
+  eligibleHtmLots: EligibleHtmBondLot[],
+  totalCashKrw: number
+): WaterfallMatchResult {
+  const sortedDebts = [...debts].sort((a, b) => a.maturityDate.localeCompare(b.maturityDate))
+  const sortedLots = [...eligibleHtmLots].sort((a, b) => a.maturityDate.localeCompare(b.maturityDate))
+
+  let availHtm = 0
+  let availCash = Math.max(0, Math.round(totalCashKrw))
+  let lotIdx = 0
+
+  let totalMatchedKrw = 0
+  let totalUsedHtmKrw = 0
+  let totalUsedCashKrw = 0
+  let totalShortfallKrw = 0
+  const perDebt = new Map<string, { matchedKrw: number; shortfallKrw: number }>()
+
+  for (const d of sortedDebts) {
+    const need = Math.max(0, Math.round(d.needKrw))
+    while (lotIdx < sortedLots.length && sortedLots[lotIdx].maturityDate <= d.maturityDate) {
+      availHtm += Math.max(0, Math.round(sortedLots[lotIdx].amountKrw))
+      lotIdx += 1
+    }
+
+    const usedHtm = Math.min(need, availHtm)
+    availHtm -= usedHtm
+    const remNeed = need - usedHtm
+    const usedCash = Math.min(remNeed, availCash)
+    availCash -= usedCash
+
+    const matchedKrw = usedHtm + usedCash
+    const shortfallKrw = need - matchedKrw
+
+    totalMatchedKrw += matchedKrw
+    totalUsedHtmKrw += usedHtm
+    totalUsedCashKrw += usedCash
+    totalShortfallKrw += shortfallKrw
+    perDebt.set(d.id, { matchedKrw, shortfallKrw })
+  }
+
+  return {
+    totalMatchedKrw,
+    totalUsedHtmKrw,
+    totalUsedCashKrw,
+    totalShortfallKrw,
+    perDebt,
+  }
+}
+
+/**
+ * LDI Carve-Out: 총자산 보유액에서 실제 격리 완료된 버퍼 B_carved를
  * 원화 만기보유채권 → 원화 현금성자산 순으로 차감해 순수 투자자산 기준 금액·비중 산출
  */
 export function computeCarveOutInvestmentAmounts(
   currentAmounts: Weights9,
   krwBufferBreakdown: { totalHtmBondKrw: number; totalCashKrw: number; totalBufferKrw: number },
   targetBufferKrw: number,
-  carveOutEnabled: boolean
+  carveOutEnabled: boolean,
+  waterfallMatch?: { totalMatchedKrw: number; htmMatchedKrw: number; cashMatchedKrw: number }
 ): CarveOutInvestmentResult {
   const carvedBufferKrw = carveOutEnabled
-    ? Math.min(Math.max(0, Math.round(krwBufferBreakdown.totalBufferKrw)), Math.max(0, Math.round(targetBufferKrw)))
+    ? waterfallMatch
+      ? Math.min(
+          Math.max(0, Math.round(krwBufferBreakdown.totalBufferKrw)),
+          Math.max(0, Math.round(waterfallMatch.totalMatchedKrw))
+        )
+      : Math.min(
+          Math.max(0, Math.round(krwBufferBreakdown.totalBufferKrw)),
+          Math.max(0, Math.round(targetBufferKrw))
+        )
     : 0
 
   const currentAmountsInv: Weights9 = { ...currentAmounts }
 
   if (carvedBufferKrw > 0) {
-    const maxDeductHtm = Math.min(
-      Math.max(0, currentAmountsInv.만기보유채권),
-      Math.max(0, krwBufferBreakdown.totalHtmBondKrw)
-    )
+    const htmCap = waterfallMatch
+      ? Math.max(0, Math.round(waterfallMatch.htmMatchedKrw))
+      : Math.max(0, krwBufferBreakdown.totalHtmBondKrw)
+    const maxDeductHtm = Math.min(Math.max(0, currentAmountsInv.만기보유채권), htmCap)
     const deductHtm = Math.min(carvedBufferKrw, maxDeductHtm)
     currentAmountsInv.만기보유채권 = Math.max(0, currentAmountsInv.만기보유채권 - deductHtm)
 
@@ -715,10 +1007,8 @@ export function computeHouseholdBalanceSheet(
   }
 }
 
-const KRW_ALLOC_CASH_SUBS = new Set(['원화상품', '단기ETF', '원화'])
-
 /**
- * Generalized maturity-debt matching tracker with KRW-only buffer & glide-path ramp-up.
+ * Generalized maturity-debt matching tracker with KRW-only buffer, maturity waterfall matching & glide-path ramp-up.
  * Returns hasMaturityDebt=false and targetFloorNowKrw=0 when no liability has repay_at_maturity=true.
  */
 export function computeMaturityDebtTracker(
@@ -728,91 +1018,17 @@ export function computeMaturityDebtTracker(
   nonPensionMortgageAccounts: string[],
   asOfDateStr = new Date().toISOString().slice(0, 10),
   holdings?: HoldingLike[],
-  policyRaw?: Partial<MaturityBufferPolicy> | null
+  policyRaw?: Partial<MaturityBufferPolicy> | null,
+  bondMaturityMap?: Record<string, string>
 ): MaturityDebtTracker {
   const policy = normalizeMaturityBufferPolicy(policyRaw)
   const maturityLiabilities = liabilities.filter(
     (l) => l.repay_at_maturity && (Number(l.current_principal_krw) || 0) > 0
   )
 
-  let accountBreakdown: MortgageAccountBreakdown[]
-  let currentBufferKrw: number
-  let totalHtmBondKrw: number
-  let totalCashKrw: number
-
-  if (holdings !== undefined) {
-    const krwRes = computeNonPensionKrwBufferFromHoldings(holdings, nonPensionMortgageAccounts)
-    accountBreakdown = krwRes.accountBreakdown
-    currentBufferKrw = krwRes.totalBufferKrw
-    totalHtmBondKrw = krwRes.totalHtmBondKrw
-    totalCashKrw = krwRes.totalCashKrw
-  } else {
-    const htmMajor = MAJOR_9_ASSETS.find((m) => m.key === '만기보유채권')!
-    const cashMajor = MAJOR_9_ASSETS.find((m) => m.key === '현금성자산')!
-
-    accountBreakdown = nonPensionMortgageAccounts.map((acct) => {
-      let htmBondKrw = 0
-      let cashKrw = 0
-      for (const sub of htmMajor.subRows) {
-        const found = accountAllocation.find(
-          (r) =>
-            r.자산군 === sub.자산군 &&
-            r.세부자산군 === sub.세부자산군 &&
-            r.세부자산군2 === sub.세부자산군2
-        )
-        htmBondKrw += Number(found?.[acct] ?? 0) || 0
-      }
-      for (const sub of cashMajor.subRows) {
-        if (!KRW_ALLOC_CASH_SUBS.has(sub.세부자산군2)) continue
-        const found = accountAllocation.find(
-          (r) =>
-            r.자산군 === sub.자산군 &&
-            r.세부자산군 === sub.세부자산군 &&
-            r.세부자산군2 === sub.세부자산군2
-        )
-        cashKrw += Number(found?.[acct] ?? 0) || 0
-      }
-      return {
-        account: acct,
-        htmBondKrw: Math.round(htmBondKrw),
-        cashKrw: Math.round(cashKrw),
-        totalBufferKrw: Math.round(htmBondKrw + cashKrw),
-      }
-    })
-    totalHtmBondKrw = accountBreakdown.reduce((acc, b) => acc + b.htmBondKrw, 0)
-    totalCashKrw = accountBreakdown.reduce((acc, b) => acc + b.cashKrw, 0)
-    currentBufferKrw = totalHtmBondKrw + totalCashKrw
-  }
-
-  if (maturityLiabilities.length === 0) {
-    return {
-      hasMaturityDebt: false,
-      debts: [],
-      targetFloorKrw: 0,
-      targetFloorNowKrw: 0,
-      finalMaturityDebtKrw: 0,
-      totalMaturityDebtKrw: 0,
-      nearestMaturityDate: null,
-      farthestMaturityDate: null,
-      currentBufferKrw,
-      totalHtmBondKrw,
-      totalCashKrw,
-      shortfallKrw: 0,
-      coveragePct: 100,
-      finalShortfallKrw: 0,
-      finalCoveragePct: 100,
-      weightedGlideAlphaPct: 0,
-      monthsRemaining: 0,
-      requiredMonthlyPaceKrw: 0,
-      policy,
-      accountBreakdown,
-      trajectory: [],
-    }
-  }
-
   const [curY, curM] = asOfDateStr.split('-').map((n) => parseInt(n, 10) || 0)
 
-  const debts: MaturityDebtItem[] = maturityLiabilities
+  const baseDebts: MaturityDebtItem[] = maturityLiabilities
     .map((l) => {
       const matDate = (l.maturity_date || `${curY + 3}-12-31`).slice(0, 10)
       const [matY, matM] = matDate.split('-').map((n) => parseInt(n, 10) || 0)
@@ -829,9 +1045,162 @@ export function computeMaturityDebtTracker(
         monthsRemaining: monthsRem,
         glideAlphaPct: Number((alpha * 100).toFixed(1)),
         targetBufferNowKrw: Math.round(principalKrw * alpha),
+        matchedNowKrw: 0,
+        shortfallNowKrw: 0,
+        matchedFinalKrw: 0,
+        shortfallFinalKrw: 0,
       }
     })
     .sort((a, b) => a.maturityDate.localeCompare(b.maturityDate))
+
+  const nonPensionBaseDebts = baseDebts.filter((d) => d.nonPensionOnly)
+  const farthestNonPensionDebtDate =
+    nonPensionBaseDebts[nonPensionBaseDebts.length - 1]?.maturityDate ?? null
+
+  let accountBreakdown: MortgageAccountBreakdown[]
+  let currentBufferKrw: number
+  let totalHtmBondKrw: number
+  let totalCashKrw: number
+  let totalExcludedHtmBondKrw = 0
+  let excludedHtmBonds: ExcludedHtmBondItem[] = []
+  let eligibleHtmLots: EligibleHtmBondLot[] = []
+  let eligibleHtmByAccountSub: Record<string, number> = {}
+  let ineligibleHtmByAccountSub: Record<string, number> = {}
+
+  if (holdings !== undefined) {
+    const krwRes = computeNonPensionKrwBufferFromHoldings(holdings, nonPensionMortgageAccounts, {
+      bondMaturityMap,
+      maxDebtMaturityDate: farthestNonPensionDebtDate,
+      enforceMaturityFilter: nonPensionBaseDebts.length > 0,
+    })
+    accountBreakdown = krwRes.accountBreakdown
+    currentBufferKrw = krwRes.totalBufferKrw
+    totalHtmBondKrw = krwRes.totalHtmBondKrw
+    totalCashKrw = krwRes.totalCashKrw
+    totalExcludedHtmBondKrw = krwRes.totalExcludedHtmBondKrw
+    excludedHtmBonds = krwRes.excludedHtmBonds
+    eligibleHtmLots = krwRes.eligibleHtmLots
+    eligibleHtmByAccountSub = krwRes.eligibleHtmByAccountSub
+    ineligibleHtmByAccountSub = krwRes.ineligibleHtmByAccountSub
+  } else {
+    const htmMajor = MAJOR_9_ASSETS.find((m) => m.key === '만기보유채권')!
+    const cashMajor = MAJOR_9_ASSETS.find((m) => m.key === '현금성자산')!
+
+    accountBreakdown = nonPensionMortgageAccounts.map((acct) => {
+      let htmBondKrw = 0
+      let cashKrw = 0
+      for (const sub of htmMajor.subRows) {
+        const found = accountAllocation.find(
+          (r) =>
+            r.자산군 === sub.자산군 &&
+            r.세부자산군 === sub.세부자산군 &&
+            r.세부자산군2 === sub.세부자산군2
+        )
+        const v = Math.round(Number(found?.[acct] ?? 0) || 0)
+        htmBondKrw += v
+        if (v > 0) {
+          eligibleHtmByAccountSub[`${sub.자산군}_${sub.세부자산군}_${sub.세부자산군2}_${acct}`] = v
+        }
+      }
+      for (const sub of cashMajor.subRows) {
+        if (!KRW_ALLOC_CASH_SUBS.has(sub.세부자산군2)) continue
+        const found = accountAllocation.find(
+          (r) =>
+            r.자산군 === sub.자산군 &&
+            r.세부자산군 === sub.세부자산군 &&
+            r.세부자산군2 === sub.세부자산군2
+        )
+        cashKrw += Number(found?.[acct] ?? 0) || 0
+      }
+      return {
+        account: acct,
+        htmBondKrw: Math.round(htmBondKrw),
+        cashKrw: Math.round(cashKrw),
+        totalBufferKrw: Math.round(htmBondKrw + cashKrw),
+        excludedHtmBondKrw: 0,
+      }
+    })
+    totalHtmBondKrw = accountBreakdown.reduce((acc, b) => acc + b.htmBondKrw, 0)
+    totalCashKrw = accountBreakdown.reduce((acc, b) => acc + b.cashKrw, 0)
+    currentBufferKrw = totalHtmBondKrw + totalCashKrw
+    if (totalHtmBondKrw > 0) {
+      eligibleHtmLots = [
+        {
+          account: nonPensionMortgageAccounts[0] ?? '한투',
+          tickerCode: 'AGG_HTM',
+          name: '원화 만기보유채권',
+          subClass2: '안전자산',
+          amountKrw: totalHtmBondKrw,
+          maturityDate: '0000-01-01',
+        },
+      ]
+    }
+  }
+
+  if (maturityLiabilities.length === 0) {
+    return {
+      hasMaturityDebt: false,
+      debts: [],
+      targetFloorKrw: 0,
+      targetFloorNowKrw: 0,
+      finalMaturityDebtKrw: 0,
+      totalMaturityDebtKrw: 0,
+      nearestMaturityDate: null,
+      farthestMaturityDate: null,
+      currentBufferKrw,
+      totalHtmBondKrw,
+      totalCashKrw,
+      matchedTargetBufferKrw: 0,
+      matchedTargetHtmKrw: 0,
+      matchedTargetCashKrw: 0,
+      totalExcludedHtmBondKrw,
+      excludedHtmBonds,
+      eligibleHtmByAccountSub,
+      ineligibleHtmByAccountSub,
+      shortfallKrw: 0,
+      coveragePct: 100,
+      finalShortfallKrw: 0,
+      finalCoveragePct: 100,
+      weightedGlideAlphaPct: 0,
+      monthsRemaining: 0,
+      requiredMonthlyPaceKrw: 0,
+      policy,
+      accountBreakdown,
+      trajectory: [],
+    }
+  }
+
+  const wfNow = runMaturityWaterfallMatching(
+    nonPensionBaseDebts.map((d) => ({
+      id: d.id,
+      maturityDate: d.maturityDate,
+      needKrw: d.targetBufferNowKrw,
+    })),
+    eligibleHtmLots,
+    totalCashKrw
+  )
+  const wfFinal = runMaturityWaterfallMatching(
+    nonPensionBaseDebts.map((d) => ({
+      id: d.id,
+      maturityDate: d.maturityDate,
+      needKrw: d.principalKrw,
+    })),
+    eligibleHtmLots,
+    totalCashKrw
+  )
+
+  const debts: MaturityDebtItem[] = baseDebts.map((d) => {
+    if (!d.nonPensionOnly) return d
+    const nowRes = wfNow.perDebt.get(d.id)
+    const finRes = wfFinal.perDebt.get(d.id)
+    return {
+      ...d,
+      matchedNowKrw: nowRes?.matchedKrw ?? 0,
+      shortfallNowKrw: nowRes?.shortfallKrw ?? 0,
+      matchedFinalKrw: finRes?.matchedKrw ?? 0,
+      shortfallFinalKrw: finRes?.shortfallKrw ?? 0,
+    }
+  })
 
   const totalMaturityDebtKrw = debts.reduce((acc, d) => acc + d.principalKrw, 0)
   const nonPensionDebts = debts.filter((d) => d.nonPensionOnly)
@@ -842,15 +1211,23 @@ export function computeMaturityDebtTracker(
       ? Number(((targetFloorNowKrw / finalMaturityDebtKrw) * 100).toFixed(1))
       : 0
 
-  const shortfallKrw = Math.max(0, targetFloorNowKrw - currentBufferKrw)
+  const shortfallKrw = wfNow.totalShortfallKrw
+  const matchedTargetBufferKrw = wfNow.totalMatchedKrw
+  const matchedTargetHtmKrw = wfNow.totalUsedHtmKrw
+  const matchedTargetCashKrw = wfNow.totalUsedCashKrw
   const coveragePct =
     targetFloorNowKrw > 0
-      ? Number(((currentBufferKrw / targetFloorNowKrw) * 100).toFixed(1))
+      ? shortfallKrw === 0
+        ? Number(((currentBufferKrw / targetFloorNowKrw) * 100).toFixed(1))
+        : Number(((matchedTargetBufferKrw / targetFloorNowKrw) * 100).toFixed(1))
       : 100
-  const finalShortfallKrw = Math.max(0, finalMaturityDebtKrw - currentBufferKrw)
+
+  const finalShortfallKrw = wfFinal.totalShortfallKrw
   const finalCoveragePct =
     finalMaturityDebtKrw > 0
-      ? Number(((currentBufferKrw / finalMaturityDebtKrw) * 100).toFixed(1))
+      ? finalShortfallKrw === 0
+        ? Number(((currentBufferKrw / finalMaturityDebtKrw) * 100).toFixed(1))
+        : Number(((wfFinal.totalMatchedKrw / finalMaturityDebtKrw) * 100).toFixed(1))
       : 100
 
   const nearestMaturityDate = debts[0]?.maturityDate ?? null
@@ -861,7 +1238,9 @@ export function computeMaturityDebtTracker(
     60,
     Math.max(...debts.map((d) => d.monthsRemaining), 12)
   )
-  const requiredMonthlyPaceKrw = Math.ceil(shortfallKrw / Math.max(1, primaryMonthsRemaining))
+  const firstShortfallDebt = nonPensionDebts.find((d) => d.shortfallNowKrw > 0)
+  const paceMonths = Math.max(1, firstShortfallDebt?.monthsRemaining ?? primaryMonthsRemaining)
+  const requiredMonthlyPaceKrw = Math.ceil(shortfallKrw / paceMonths)
 
   const nonPensionAccountSet = new Set<string>(nonPensionMortgageAccounts)
   const monthlyNonPensionSaving = schedules
@@ -908,6 +1287,13 @@ export function computeMaturityDebtTracker(
     currentBufferKrw,
     totalHtmBondKrw,
     totalCashKrw,
+    matchedTargetBufferKrw,
+    matchedTargetHtmKrw,
+    matchedTargetCashKrw,
+    totalExcludedHtmBondKrw,
+    excludedHtmBonds,
+    eligibleHtmByAccountSub,
+    ineligibleHtmByAccountSub,
     shortfallKrw,
     coveragePct,
     finalShortfallKrw,

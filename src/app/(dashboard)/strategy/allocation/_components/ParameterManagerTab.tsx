@@ -929,7 +929,7 @@ export function ParameterManagerTab({
               <Card>
                 <CardHeader
                   title="9대 자산군 LTCMA 기대수익 · 변동성 · 제약범위"
-                  subtitle="시장변수 자동갱신 시 변동성(5Y+EWMA) 및 만기채/시장채/현금 기대수익이 자동 제안됩니다. (주식등가 β_eq는 4. 공통·실행 탭 참조)"
+                  subtitle="시장변수 자동갱신 시 변동성(5Y주간+EWMA) 및 만기채/현금 기대수익·현금 BL뷰가 자동 제안됩니다. (주식등가 β_eq는 4. 공통·실행 탭 참조)"
                 />
                 <CardBody className="p-0 overflow-auto">
                   <table className="w-full text-xs text-left border-collapse">
@@ -1022,7 +1022,7 @@ export function ParameterManagerTab({
               <Card>
                 <CardHeader
                   title="9×9 상관계수 행렬 (covariance.corr_matrix)"
-                  subtitle="5년 주간 수익률 기반 Ledoit-Wolf 수축 상관계수 (대칭 자동 유지)"
+                  subtitle="5년 월간 수익률 기반 Ledoit-Wolf 수축 상관계수 (KST-EST 시차 보정 · 대칭 자동 유지)"
                   action={<ProvenancePill row={getRow('covariance', 'corr_matrix')} />}
                 />
                 <CardBody className="p-0 overflow-auto">
@@ -1583,7 +1583,7 @@ export function ParameterManagerTab({
                   <Card>
                     <CardHeader
                       title="9대 자산군 벤치마크(BM) 티커 & 자동 원화(KRW) 환산 설정"
-                      subtitle="USD/JPY/EUR ETF(예: EEM, VNQ)로 변경해도 주간 변동성·상관계수·β_eq·백테스트·성과귀속이 자동으로 KRW 환율(KRW=X)로 변환 계산됩니다."
+                      subtitle="USD/JPY/EUR ETF(예: EEM, VNQ)로 변경해도 주간 변동성·월간 상관계수/β_eq·백테스트·성과귀속이 자동으로 KRW 환율(KRW=X)로 변환 계산됩니다."
                     />
                     <CardBody className="p-0 overflow-auto">
                       <table className="w-full text-xs text-left border-collapse">

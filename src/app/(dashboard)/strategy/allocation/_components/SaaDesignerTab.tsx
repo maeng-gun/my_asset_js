@@ -29,6 +29,7 @@ import {
   evaluateTpaRiskMetrics,
 } from '@/lib/engine/saa-taa-optimizer'
 import { formatPercent } from '@/lib/utils'
+import type { ExcludedHtmBondItem } from '@/lib/engine/alm-projection'
 import { toast } from 'sonner'
 import { LdiCarveOutVerificationPanel } from './LdiCarveOutVerificationPanel'
 import {
@@ -66,6 +67,8 @@ export interface CarveOutSummaryInfo {
   enforcePolicy: MaturityBufferEnforcePolicy
   nonPensionDebtFloorPct: number
   nonPensionBufferPct: number
+  excludedHtmBonds?: ExcludedHtmBondItem[]
+  totalExcludedHtmBondKrw?: number
 }
 
 interface SaaDesignerTabProps {
@@ -577,8 +580,18 @@ export function SaaDesignerTab({
                     <th className="py-2 px-2 text-right">뷰 신뢰도</th>
                     <th className="py-2 px-2 text-right">하한(%)</th>
                     <th className="py-2 px-2 text-right">상한(%)</th>
-                    <th className="py-2 px-2 text-right text-sky-400">균형 Π(%)</th>
-                    <th className="py-2 px-2 text-right text-emerald-400">사후 μ_BL(%)</th>
+                    <th
+                      className="py-2 px-2 text-right text-sky-400"
+                      title={`세후 총기대수익 = 무위험 r_f(${blResult.riskFreeRatePct.toFixed(2)}%) + 균형 초과수익(Π_e = λΣw_ref)`}
+                    >
+                      균형 Π(총%)
+                    </th>
+                    <th
+                      className="py-2 px-2 text-right text-emerald-400"
+                      title={`세후 총기대수익 = 무위험 r_f(${blResult.riskFreeRatePct.toFixed(2)}%) + 베이즈 사후 초과수익(μ_BL_e)`}
+                    >
+                      사후 μ_BL(총%)
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60 font-mono">
@@ -664,11 +677,25 @@ export function SaaDesignerTab({
                             className="w-14 bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5 text-right"
                           />
                         </td>
-                        <td className="py-1.5 px-2 text-right text-sky-400">
-                          {blResult.impliedReturnsPct[k]?.toFixed(2)}%
+                        <td
+                          className="py-1.5 px-2 text-right text-sky-400"
+                          title={`균형 총수익 ${blResult.impliedReturnsPct[k]?.toFixed(2)}% = r_f(${blResult.riskFreeRatePct.toFixed(2)}%) + 초과수익 ${blResult.impliedExcessReturnsPct[k]?.toFixed(2)}%`}
+                        >
+                          <div>{blResult.impliedReturnsPct[k]?.toFixed(2)}%</div>
+                          <div className="text-[10px] text-slate-500">
+                            초과 {(blResult.impliedExcessReturnsPct[k] ?? 0) >= 0 ? '+' : ''}
+                            {blResult.impliedExcessReturnsPct[k]?.toFixed(2)}%
+                          </div>
                         </td>
-                        <td className="py-1.5 px-2 text-right text-emerald-400 font-bold">
-                          {blResult.posteriorReturnsPct[k]?.toFixed(2)}%
+                        <td
+                          className="py-1.5 px-2 text-right text-emerald-400 font-bold"
+                          title={`사후 총수익 ${blResult.posteriorReturnsPct[k]?.toFixed(2)}% = r_f(${blResult.riskFreeRatePct.toFixed(2)}%) + 초과수익 ${blResult.posteriorExcessReturnsPct[k]?.toFixed(2)}%`}
+                        >
+                          <div>{blResult.posteriorReturnsPct[k]?.toFixed(2)}%</div>
+                          <div className="text-[10px] font-normal text-slate-400">
+                            초과 {(blResult.posteriorExcessReturnsPct[k] ?? 0) >= 0 ? '+' : ''}
+                            {blResult.posteriorExcessReturnsPct[k]?.toFixed(2)}%
+                          </div>
                         </td>
                       </tr>
                     )
@@ -1094,6 +1121,7 @@ export function SaaDesignerTab({
           glideAlphaPct={carveOutSummary.glideAlphaPct}
           carveOutEnabled={carveOutSummary.carveOutEnabled}
           nearestMaturityMonths={carveOutSummary.nearestMaturityMonths}
+          excludedHtmBonds={carveOutSummary.excludedHtmBonds}
           unitMode={unitMode}
         />
       )}

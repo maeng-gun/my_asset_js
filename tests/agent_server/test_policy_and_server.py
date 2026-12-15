@@ -159,6 +159,50 @@ def test_sidecar_auth_and_sessions_api(sample_cfg: AgentRuntimeConfig):
     assert deleted.status_code == 200
 
 
+def test_sidecar_reloads_external_sessions_index_updates(sample_cfg: AgentRuntimeConfig):
+    import json
+    import time
+
+    app = create_app(cfg=sample_cfg, token="secret-token-123")
+    client = TestClient(app)
+    headers = {"X-Agent-Token": "secret-token-123"}
+
+    assert client.get("/sessions", headers=headers).json() == []
+
+    # Simulate external update (e.g. Google Drive sync) to sessions_index.json
+    time.sleep(0.02)
+    index_path = sample_cfg.sessions_save_dir / "sessions_index.json"
+    ext_sid = "ext-session-1"
+    index_path.write_text(
+        json.dumps(
+            {
+                ext_sid: {
+                    "id": ext_sid,
+                    "title": "동기화된 과거 대화",
+                    "model": "gemini-4-hydrogen-medium",
+                    "created_at": "2026-12-15T00:00:00+00:00",
+                    "updated_at": "2026-12-15T00:01:00+00:00",
+                    "messages": [
+                        {"id": "m1", "role": "user", "content": "안녕", "timestamp": "2026-12-15T00:00:00+00:00"},
+                        {"id": "m2", "role": "assistant", "content": "안녕하세요", "timestamp": "2026-12-15T00:01:00+00:00"},
+                    ],
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    listed = client.get("/sessions", headers=headers)
+    assert listed.status_code == 200
+    assert any(s["id"] == ext_sid and s["message_count"] == 2 for s in listed.json())
+
+    msgs = client.get(f"/sessions/{ext_sid}/messages", headers=headers)
+    assert msgs.status_code == 200
+    assert len(msgs.json()) == 2
+    assert msgs.json()[1]["content"] == "안녕하세요"
+
+
 def test_load_agent_config_sessions_save_dir(tmp_path: Path):
     import json
     from agent_server.config_loader import load_agent_config

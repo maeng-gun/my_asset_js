@@ -9,6 +9,7 @@ import {
   computeEquityEqBeta,
 } from '@/lib/engine/alm-tpa-types'
 import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
+import type { ExcludedHtmBondItem } from '@/lib/engine/alm-projection'
 import { ShieldAlert, ShieldCheck, Landmark, Activity, Layers } from 'lucide-react'
 
 interface SatelliteSummary {
@@ -37,6 +38,8 @@ interface AlmTpaBannerProps {
   finalMaturityDebtKrw?: number
   glideAlphaPct?: number
   carveOutEnabled?: boolean
+  excludedHtmBonds?: ExcludedHtmBondItem[]
+  totalExcludedHtmBondKrw?: number
   satelliteSummary: SatelliteSummary
   unitMode: 'won' | 'man'
   activeParams: AllocationParameterBundle
@@ -60,6 +63,8 @@ export function AlmTpaBanner({
   finalMaturityDebtKrw,
   glideAlphaPct = 0,
   carveOutEnabled = true,
+  excludedHtmBonds = [],
+  totalExcludedHtmBondKrw = 0,
   satelliteSummary,
   unitMode,
   activeParams,
@@ -102,6 +107,14 @@ export function AlmTpaBanner({
   const bufferGapKrw = nonPensionDebtBufferKrw - bTarget
   const fDebtRatioPct = currentTotalEval > 0 ? (fDebt / currentTotalEval) * 100 : 0
   const bTargetRatioPct = currentTotalEval > 0 ? (bTarget / currentTotalEval) * 100 : 0
+
+  const afterMaturityExcluded = excludedHtmBonds.filter((b) => b.reason === 'after_debt_maturity')
+  const missingMaturityExcluded = excludedHtmBonds.filter(
+    (b) => b.reason === 'missing_maturity_date'
+  )
+  const afterExcludedAmt = afterMaturityExcluded.reduce((a, b) => a + b.amountKrw, 0)
+  const missingExcludedAmt = missingMaturityExcluded.reduce((a, b) => a + b.amountKrw, 0)
+  void totalExcludedHtmBondKrw
 
   const curBeta = computeEquityEqBeta(currentWeights, activeParams.betaEqMap)
   const saaBeta = computeEquityEqBeta(saaWeights, activeParams.betaEqMap)
@@ -193,6 +206,13 @@ export function AlmTpaBanner({
           </div>
           <div className="text-[10px] text-slate-500 font-mono truncate">
             최종 F_debt {fmtMoney(fDebt)} (총자산 대비 {fDebtRatioPct.toFixed(1)}%) · 현재 목표 {bTargetRatioPct.toFixed(1)}%
+            {afterMaturityExcluded.length > 0 &&
+              ` · 만기초과 제외 ${afterMaturityExcluded.length}건(${fmtMoney(afterExcludedAmt)})`}
+            {missingMaturityExcluded.length > 0 && (
+              <span className="text-amber-400">
+                {` · 만기미등록 ${missingMaturityExcluded.length}건(${fmtMoney(missingExcludedAmt)})`}
+              </span>
+            )}
           </div>
         </div>
       )}

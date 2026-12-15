@@ -33,24 +33,45 @@ class AgentSessionManager:
         )
         self._active_tasks: dict[str, asyncio.Task[Any]] = {}
         self._active_acp_sessions: dict[str, str] = {}
+        self._index_mtime_ns: int | None = None
         self._sessions: dict[str, dict[str, Any]] = self._load_index()
 
     def _load_index(self) -> dict[str, dict[str, Any]]:
         if not self.index_path.exists():
+            self._index_mtime_ns = None
             return {}
         try:
+            mtime_ns = self.index_path.stat().st_mtime_ns
             data = json.loads(self.index_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                self._index_mtime_ns = mtime_ns
                 return data
         except Exception:
             pass
         return {}
+
+    def _reload_if_stale(self) -> None:
+        """Reload sessions_index.json if modified externally (e.g. Drive sync) while idle."""
+        if self._active_tasks or not self.index_path.exists():
+            return
+        try:
+            mtime_ns = self.index_path.stat().st_mtime_ns
+        except OSError:
+            return
+        if self._index_mtime_ns != mtime_ns:
+            loaded = self._load_index()
+            if loaded:
+                self._sessions = loaded
 
     def _save_index(self) -> None:
         self.index_path.write_text(
             json.dumps(self._sessions, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        try:
+            self._index_mtime_ns = self.index_path.stat().st_mtime_ns
+        except OSError:
+            pass
 
     def _load_system_instructions(self) -> str:
         parts: list[str] = []
@@ -81,6 +102,7 @@ class AgentSessionManager:
         return "\n".join(parts)
 
     def list_sessions(self) -> list[dict[str, Any]]:
+        self._reload_if_stale()
         items = [
             {
                 "id": s["id"],
@@ -116,6 +138,7 @@ class AgentSessionManager:
         }
 
     def get_messages(self, session_id: str) -> list[dict[str, Any]]:
+        self._reload_if_stale()
         session = self._sessions.get(session_id)
         if not session:
             raise KeyError(session_id)

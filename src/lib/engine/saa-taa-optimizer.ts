@@ -394,8 +394,15 @@ export interface BlackLittermanOptions {
 export interface BlackLittermanResult {
   rawOptimalWeights9: Weights9
   roundedWeights9: Weights9
+  /** Total after-tax implied equilibrium return: (r_f + Pi_excess) in % */
   impliedReturnsPct: Record<Major9Key, number>
+  /** Total after-tax posterior return: (r_f + mu_BL_excess) in % */
   posteriorReturnsPct: Record<Major9Key, number>
+  /** Excess implied equilibrium return: Pi_excess = lambda * Sigma * w_ref in % */
+  impliedExcessReturnsPct: Record<Major9Key, number>
+  /** Excess posterior return: mu_BL_excess in % */
+  posteriorExcessReturnsPct: Record<Major9Key, number>
+  riskFreeRatePct: number
   riskMetrics: TpaRiskMetrics
   converged: boolean
 }
@@ -569,39 +576,43 @@ export function computeBlackLittermanSAA(
   const wRef = weightsToArray(refWeights)
   const lambda = ltcma.riskAversion
   const tau = ltcma.tau
+  const rfPct = params.rates.riskFreeRatePct
+  const rf = rfPct / 100
 
-  // 1. Implied equilibrium returns: Pi = lambda * Sigma * w_ref
-  const pi = matVecMul(cov, wRef).map((v) => lambda * v)
+  // 1. Implied equilibrium EXCESS returns: Pi_e = lambda * Sigma * w_ref
+  const piExcess = matVecMul(cov, wRef).map((v) => lambda * v)
 
-  // Blend prior Pi with LTCMA view vector Q using diagonal Omega proportional to view uncertainty
+  // Blend prior excess Pi_e with LTCMA excess view vector Q_e = Q_total - r_f
+  // using diagonal Omega proportional to view uncertainty (Idzorek-style confidence)
   const tauSigma = cov.map((row) => row.map((v) => tau * v))
   const tauSigmaInv = matInvert(tauSigma)
 
-  // P = Identity (9 absolute asset views)
+  // P = Identity (9 absolute asset excess views)
   const omegaInv: number[][] = Array.from({ length: n }, () => Array(n).fill(0))
-  const qVec: number[] = MAJOR_9_KEYS.map((k, idx) => {
+  const qExcessVec: number[] = MAJOR_9_KEYS.map((k, idx) => {
     const asset = ltcma.assets[k]
-    const viewRet = (asset?.blViewReturnPct ?? asset?.expectedReturnPct ?? 0) / 100
+    const viewTotalRet = (asset?.blViewReturnPct ?? asset?.expectedReturnPct ?? 0) / 100
     const conf = Math.max(0.1, Math.min(0.95, asset?.viewConfidence ?? 0.6))
     // Higher confidence -> smaller Omega -> larger Omega^-1
     const baseVar = Math.max(1e-5, tau * cov[idx][idx])
     const omegaVar = baseVar * ((1 - conf) / conf)
     omegaInv[idx][idx] = 1 / omegaVar
-    return viewRet
+    return viewTotalRet - rf
   })
 
-  // Posterior covariance & mean:
-  // mu_BL = (tauSigma^-1 + Omega^-1)^-1 * (tauSigma^-1 * Pi + Omega^-1 * Q)
+  // Posterior excess mean:
+  // mu_BL_e = (tauSigma^-1 + Omega^-1)^-1 * (tauSigma^-1 * Pi_e + Omega^-1 * Q_e)
   const precisionSum = tauSigmaInv.map((row, i) =>
     row.map((val, j) => val + omegaInv[i][j])
   )
   const posteriorCovPart = matInvert(precisionSum)
-  const rhsPrior = matVecMul(tauSigmaInv, pi)
-  const rhsView = matVecMul(omegaInv, qVec)
+  const rhsPrior = matVecMul(tauSigmaInv, piExcess)
+  const rhsView = matVecMul(omegaInv, qExcessVec)
   const rhsTotal = rhsPrior.map((v, i) => v + rhsView[i])
-  const muBL = matVecMul(posteriorCovPart, rhsTotal)
+  const muBLExcess = matVecMul(posteriorCovPart, rhsTotal)
 
-  // 2. Constrained utility maximization: max_w (muBL^T w - 0.5 * lambda * w^T Sigma w)
+  // 2. Constrained excess-return utility maximization:
+  // max_w (mu_BL_e^T w - 0.5 * lambda * w^T Sigma w)
   const lowerPct = MAJOR_9_KEYS.map((k) => ltcma.assets[k]?.minWeightPct ?? 0)
   const upperPct = MAJOR_9_KEYS.map((k) => ltcma.assets[k]?.maxWeightPct ?? 100)
   const lower = lowerPct.map((v) => v / 100)
@@ -622,7 +633,7 @@ export function computeBlackLittermanSAA(
   const stepSize = 0.08
   for (let iter = 0; iter < maxIter; iter++) {
     const gradSigma = matVecMul(cov, w)
-    const grad = muBL.map((mu, i) => mu - lambda * gradSigma[i])
+    const grad = muBLExcess.map((mu, i) => mu - lambda * gradSigma[i])
     const candidate = w.map((wi, i) => wi + stepSize * grad[i])
     const next = projectToFeasibleSet(
       candidate,
@@ -657,9 +668,13 @@ export function computeBlackLittermanSAA(
 
   const impliedReturnsPct = {} as Record<Major9Key, number>
   const posteriorReturnsPct = {} as Record<Major9Key, number>
+  const impliedExcessReturnsPct = {} as Record<Major9Key, number>
+  const posteriorExcessReturnsPct = {} as Record<Major9Key, number>
   MAJOR_9_KEYS.forEach((k, idx) => {
-    impliedReturnsPct[k] = Number((pi[idx] * 100).toFixed(2))
-    posteriorReturnsPct[k] = Number((muBL[idx] * 100).toFixed(2))
+    impliedExcessReturnsPct[k] = Number((piExcess[idx] * 100).toFixed(2))
+    posteriorExcessReturnsPct[k] = Number((muBLExcess[idx] * 100).toFixed(2))
+    impliedReturnsPct[k] = Number(((piExcess[idx] + rf) * 100).toFixed(2))
+    posteriorReturnsPct[k] = Number(((muBLExcess[idx] + rf) * 100).toFixed(2))
   })
 
   return {
@@ -667,6 +682,9 @@ export function computeBlackLittermanSAA(
     roundedWeights9,
     impliedReturnsPct,
     posteriorReturnsPct,
+    impliedExcessReturnsPct,
+    posteriorExcessReturnsPct,
+    riskFreeRatePct: rfPct,
     riskMetrics,
     converged,
   }

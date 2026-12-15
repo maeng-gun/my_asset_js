@@ -68,8 +68,21 @@ export async function GET(req: NextRequest) {
       assAccounts.length > 0 ? assAccounts : ['한투', '금현물', '불리오']
     )
 
-    // 2. 만기도래 분석 데이터 계산
+    // 2. 만기도래 분석 데이터 계산 & 종목 마스터 만기일 맵 생성
     const maturity = calcMaturityAnalysis(tComm2, [], assetsMaster || [], [], asOfDateStr)
+    const bondMaturityMap: Record<string, string> = {}
+    for (const a of ((assetsMaster || []) as unknown) as Array<{
+      계좌?: string | null
+      종목코드?: string | null
+      만기일?: string | null
+    }>) {
+      const code = String(a.종목코드 || '').trim()
+      const acct = String(a.계좌 || '').trim()
+      const ymd = typeof a.만기일 === 'string' ? a.만기일.trim().slice(0, 10) : ''
+      if (!code || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) continue
+      if (acct) bondMaturityMap[`${acct}_${code}`] = ymd
+      if (!bondMaturityMap[code]) bondMaturityMap[code] = ymd
+    }
 
     const returnList = ((returnRows || []) as unknown) as Array<{
       기준일: string
@@ -122,6 +135,7 @@ export async function GET(req: NextRequest) {
       liquidityAnalysis,
       upcomingCashflows,
       ttmDividendSummary,
+      bondMaturityMap,
       data: {
         horizonMonths,
         evalTrend,
@@ -129,6 +143,7 @@ export async function GET(req: NextRequest) {
         liquidityAnalysis,
         upcomingCashflows,
         ttmDividendSummary,
+        bondMaturityMap,
       },
     })
   } catch (err: unknown) {
