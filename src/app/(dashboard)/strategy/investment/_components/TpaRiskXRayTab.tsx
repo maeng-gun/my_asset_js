@@ -267,14 +267,13 @@ export function TpaRiskXRayTab() {
     return (
       <Card className="border-rose-500/40 bg-rose-950/20">
         <CardBody className="p-6 text-xs text-rose-200">
-          활성(active) 모델 파라미터 세트가 없습니다. [배분전략 &gt; 0. 모델 파라미터 관리]에서 세트를 승인해 주세요.
+          활성(active) 모델 파라미터 세트가 없습니다. [배분전략 &gt; 1. Ref·공통] 또는 각 탭의 파라미터 하위탭에서 세트를 승인해 주세요.
         </CardBody>
       </Card>
     )
   }
 
   const g = activeBundle.guardrails
-  const refEqPct = activeBundle.refPolicy.equityTotalPct
 
   return (
     <div className="space-y-6">
@@ -548,61 +547,13 @@ export function TpaRiskXRayTab() {
         </Card>
       </div>
 
-      {/* 현재 vs Ref vs SAA vs TAA 리스크 분해 & 실질 경제 통화 */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <Card className="lg:col-span-7">
-          <CardHeader title="계층별 TPA 리스크 프로필 비교" subtitle="현재 포트폴리오 vs Ref vs SAA vs TAA" />
-          <CardBody className="p-0 overflow-auto">
-            <table className="w-full text-xs text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-900 text-slate-400 border-b border-slate-800">
-                  <th className="py-3 px-4">포트폴리오 계층</th>
-                  <th className="py-3 px-3 text-right">기대수익</th>
-                  <th className="py-3 px-3 text-right">변동성</th>
-                  <th className="py-3 px-3 text-right">주식등가 β_eq</th>
-                  <th className="py-3 px-3 text-right">추적오차 TE</th>
-                  <th className="py-3 px-3 text-right">Sharpe 추정</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60 font-mono">
-                {[
-                  { name: '현재 포트폴리오 (실측)', m: xray.riskComparison.current },
-                  {
-                    name: `1층 Ref (${refEqPct}:${(100 - refEqPct).toFixed(0)} 기준선)`,
-                    m: xray.riskComparison.ref,
-                  },
-                  { name: '2층-A 장기 SAA', m: xray.riskComparison.saa },
-                  { name: '2층-B 현행 TAA', m: xray.riskComparison.taa },
-                ].map((row) => (
-                  <tr key={row.name} className="hover:bg-slate-800/40">
-                    <td className="py-2.5 px-4 font-sans font-semibold text-slate-200">{row.name}</td>
-                    <td className="py-2.5 px-3 text-right text-emerald-400">
-                      {row.m.expectedReturnPct.toFixed(2)}%
-                    </td>
-                    <td className="py-2.5 px-3 text-right text-slate-300">
-                      {row.m.volatilityPct.toFixed(2)}%
-                    </td>
-                    <td className="py-2.5 px-3 text-right text-sky-400 font-bold">
-                      {row.m.equityEqBetaPct.toFixed(2)}%
-                    </td>
-                    <td className="py-2.5 px-3 text-right text-amber-300">
-                      {row.m.trackingErrorPct.toFixed(2)}%
-                    </td>
-                    <td className="py-2.5 px-3 text-right text-slate-200">
-                      {row.m.sharpeEstimate.toFixed(3)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </CardBody>
-        </Card>
-
-        <Card className="lg:col-span-5">
-          <CardHeader title="실질 경제 통화 노출 (Economic Currency)" subtitle="기초자산 실질 통화 기준" />
-          <CardBody className="space-y-2">
+      {/* 실질 경제 통화 노출 (계층별 리스크 프로필 비교는 배분전략 상단 고정 영역으로 이동) */}
+      <Card>
+        <CardHeader title="실질 경제 통화 노출 (Economic Currency)" subtitle="기초자산 실질 통화 기준" />
+        <CardBody>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {xray.currencies.map((c) => (
-              <div key={c.currency} className="space-y-1 text-xs">
+              <div key={c.currency} className="space-y-1.5 text-xs p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
                 <div className="flex items-center justify-between font-mono">
                   <span className="font-sans font-semibold text-slate-200">{c.currency}</span>
                   <span className="text-slate-300">
@@ -614,9 +565,9 @@ export function TpaRiskXRayTab() {
                 </div>
               </div>
             ))}
-          </CardBody>
-        </Card>
-      </div>
+          </div>
+        </CardBody>
+      </Card>
 
       {/* 종목별 Core/Satellite X-Ray 테이블 */}
       <Card>

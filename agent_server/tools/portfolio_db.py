@@ -20,17 +20,26 @@ DEPRECATED_TABLES = {
 DEPRECATED_PREFIXES = ("macro_",)
 
 ALLOWED_READ_TABLES = {
-    "asset_transactions",
     "assets",
-    "accounts",
+    "assets_daily",
+    "latest_portfolio_summary",
+    "return",
+    "eval_profit",
+    "groups",
+    "inflow",
+    "categories",
     "allo_table",
-    "daily_portfolio_snapshots",
-    "asset_groups",
-    "asset_group_items",
-    "liquidity_snapshots",
-    "rebalance_logs",
-    "target_allocations",
-    "valuation_history",
+    "tickers",
+    "alm_config",
+    "alm_cashflow_schedules",
+    "allocation_policies",
+    "asset_strategy_tags",
+    "risk_factors",
+    "asset_factor_weights",
+    "parameter_sets",
+    "parameter_values",
+    "liabilities",
+    "liability_transactions",
 }
 
 # Per-turn collector for Level 3 output_envelopes emitted by engine tools
@@ -123,7 +132,7 @@ def query_portfolio_db(
     """Read-only Supabase PostgREST query tool for portfolio tables.
 
     Args:
-        table_name: Target table name (e.g. 'asset_transactions', 'allo_table', 'daily_portfolio_snapshots').
+        table_name: Target table name (e.g. 'assets_daily', 'latest_portfolio_summary', 'allocation_policies', 'liabilities', 'risk_factors').
         columns: Comma-separated column projection (default '*').
         filters: Optional equality filters {column: value}.
         order_by: Optional column name to sort by.
@@ -232,19 +241,19 @@ def build_cio_engine_tools(project_root: Path) -> list[Any]:
         return _tool
 
     engine_specs = [
-        ("cio_overview", "포트폴리오 전체 자산 현황·비중·수익률 요약(Level 3 Envelope 반환).", "run_overview"),
-        ("cio_performance", "포트폴리오 기간별 성과·벤치마크 비교·5단 귀인 분석.", "run_performance"),
-        ("cio_fx", "통화별 환노출·환율 민감도 분석.", "run_fx"),
-        ("cio_trades", "매매 이력 및 교체매매 사후평가 분석.", "run_trades"),
-        ("cio_tax", "가족 명의별 금융소득·해외주식 양도세·절세 시뮬레이션.", "run_tax"),
-        ("cio_liquidity", "현금성·유동성 버퍼·만기 일정 점검.", "run_liquidity"),
-        ("cio_risk_xray", "리스크 X-ray·집중도·Q5 IPS 위반 여부 점검.", "run_risk_xray"),
-        ("cio_product", "보유 상품·ETF 보수 및 괴리/중복 점검.", "run_product"),
-        ("cio_rebalance", "목표 배분 대비 괴리 및 리밸런싱·무매도 이체 시나리오 산출.", "run_rebalance"),
-        ("cio_alerts", "포트폴리오 이상 징후·IPS 경보(Critical/Warning) 점검.", "run_alerts"),
-        ("cio_pretrade", "매매 실행 전 사전 영향도 및 세금/한도 체크.", "run_pretrade"),
-        ("cio_alm_tpa", "0층 ALM 만기상환 매칭률 및 1층 TPA 베타 분석.", "run_alm_tpa"),
-        ("cio_ltcma_research", "장기자본시장가정(LTCMA) 리서치 및 자산군 기대수익 점검.", "run_ltcma_research"),
+        ("cio_overview", "포트폴리오 전체 자산 현황·9대/7대 비중·Q5 IPS 감사 요약(Level 3 Envelope 반환).", "run_overview"),
+        ("cio_performance", "포트폴리오 기간별 TWR/XIRR 성과·벤치마크 비교·5단 성과귀속(Ref→MyPF) 분석.", "run_performance"),
+        ("cio_fx", "불리오 외화 주가/환율 수익 분해 및 Look-Through 실질 환노출·민감도 분석.", "run_fx"),
+        ("cio_trades", "과거 매매 사후평가·매도 후회도·교체매매 승률·처분효과 분석.", "run_trades"),
+        ("cio_tax", "가족 명의별 금융소득·해외주식 양도세(TLH)·연금/ISA/DC·IRP 70% 한도 점검.", "run_tax"),
+        ("cio_liquidity", "배당/이자 인컴·만기사다리·LDI Carve-out 부채매칭·부채원장·순자산 투사 점검.", "run_liquidity"),
+        ("cio_risk_xray", "2-Tier 15개 직교 리스크 팩터·TPA 가드레일(Satellite/개별주/β_eq)·스트레스·중복 ETF 점검.", "run_risk_xray"),
+        ("cio_product", "개별/신규 상품 3단 풀스택 정밀분석·What-if 편입·Peer 비교.", "run_product"),
+        ("cio_rebalance", "9대 비례밴드 괴리·예정 유출입 반영 3대 리밸런싱·한투 허브 이체 시나리오 산출.", "run_rebalance"),
+        ("cio_alerts", "9대 비례밴드·LDI Carve-out·15개 리스크 팩터·세무·IPS 선제 경보 스캔.", "run_alerts"),
+        ("cio_pretrade", "매매 직전 Q5 IPS·DC/IRP 70%·Ref β_eq·15개 팩터 상한·세금 사전 게이트키핑.", "run_pretrade"),
+        ("cio_alm_tpa", "TPA 6계층(0층 ALM/LDI Carve-out → 1층 Ref → SAA → TAA → 계좌배정 → 5단 성과귀속) 통합 진단.", "run_alm_tpa"),
+        ("cio_ltcma_research", "4도메인(SAA/REF) LTCMA·ACWI DM/EM 리서치 검증 및 proposed 파라미터 세트 등록.", "run_ltcma_research"),
     ]
 
     for tool_name, doc, attr_name in engine_specs:

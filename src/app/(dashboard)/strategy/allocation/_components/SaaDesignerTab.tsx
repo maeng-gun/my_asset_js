@@ -34,7 +34,6 @@ import type { ExcludedHtmBondItem } from '@/lib/engine/alm-projection'
 import { toast } from 'sonner'
 import { LdiCarveOutVerificationPanel } from './LdiCarveOutVerificationPanel'
 import {
-  AlertTriangle,
   Calendar,
   ChevronDown,
   ChevronUp,
@@ -42,7 +41,6 @@ import {
   Plus,
   RotateCcw,
   Save,
-  ShieldCheck,
   Sparkles,
   Trash2,
 } from 'lucide-react'
@@ -78,7 +76,6 @@ interface SaaDesignerTabProps {
   currentWeights: Weights9
   carveOutSummary?: CarveOutSummaryInfo
   refWeights: Weights9
-  refSourceLabel: string
   saaWeights: Weights9
   setSaaWeights: (next: Weights9 | ((prev: Weights9) => Weights9)) => void
   ltcmaInputs: LtcmaModelInputs
@@ -100,7 +97,6 @@ interface SaaDesignerTabProps {
   onSelectPolicyForEdit: (pol: AllocationPolicyRow) => void
   onNewSaaPeriod: (presetYear?: number) => void
   onSaveSaaPolicy: () => Promise<void>
-  onSaveRefOverride: (form: PeriodFormState) => Promise<void>
   onDeletePolicy: (id: number) => Promise<void>
   alloRows: Array<Record<string, unknown>>
   unitMode: 'won' | 'man'
@@ -115,7 +111,6 @@ export function SaaDesignerTab({
   currentWeights,
   carveOutSummary,
   refWeights,
-  refSourceLabel,
   saaWeights,
   setSaaWeights,
   ltcmaInputs,
@@ -130,7 +125,6 @@ export function SaaDesignerTab({
   onSelectPolicyForEdit,
   onNewSaaPeriod,
   onSaveSaaPolicy,
-  onSaveRefOverride,
   onDeletePolicy,
   alloRows,
   unitMode,
@@ -139,14 +133,6 @@ export function SaaDesignerTab({
   onGoToParameters,
 }: SaaDesignerTabProps) {
   const [showLtcmaEditor, setShowLtcmaEditor] = useState(false)
-  const [showRefSnapshotForm, setShowRefSnapshotForm] = useState(false)
-  const [refSnapStart, setRefSnapStart] = useState(`${new Date().getFullYear()}-01-01`)
-  const [refSnapEnd, setRefSnapEnd] = useState(`${new Date().getFullYear()}-12-31`)
-  const [refSnapLabel, setRefSnapLabel] = useState(`${new Date().getFullYear()} Ref`)
-  const [refSnapSetId, setRefSnapSetId] = useState<number | null>(
-    activeParams.domainSets?.REF?.id ?? null
-  )
-  const [refSnapRationale, setRefSnapRationale] = useState('')
   const [blResult, setBlResult] = useState(() =>
     computeBlackLittermanSAA(activeParams, {
       ltcmaOverride: ltcmaInputs,
@@ -164,10 +150,6 @@ export function SaaDesignerTab({
   )
   const saaModelSets = useMemo(
     () => parameterSets.filter((s) => (s.domain || 'COMMON') === 'SAA'),
-    [parameterSets]
-  )
-  const refModelSets = useMemo(
-    () => parameterSets.filter((s) => (s.domain || 'COMMON') === 'REF'),
     [parameterSets]
   )
   const modelMap = useMemo(() => {
@@ -192,14 +174,6 @@ export function SaaDesignerTab({
   const refBetaEqPct = useMemo(
     () => computeEquityEqBeta(refWeights, activeParams.betaEqMap),
     [refWeights, activeParams.betaEqMap]
-  )
-
-  const refRisk = useMemo(
-    () =>
-      evaluateTpaRiskMetrics(refWeights, refWeights, activeParams, {
-        ltcmaOverride: ltcmaInputs,
-      }),
-    [refWeights, activeParams, ltcmaInputs]
   )
 
   const saaRisk = useMemo(
@@ -285,185 +259,10 @@ export function SaaDesignerTab({
 
   return (
     <div className="space-y-6">
-      {/* 1층 Ref 기준 포트폴리오 & 리스크 가드레일 경보판 */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Card className="border-sky-500/20">
-          <CardHeader
-            title={`1층 Ref 기준 포트폴리오 (${refSourceLabel})`}
-            subtitle={`글라이드패스 자동 파생 + 선진/신흥(${activeParams.refPolicy.dmEmSplitRatio.dm}:${activeParams.refPolicy.dmEmSplitRatio.em}) · ${activeParams.refPolicy.bondAssetKey}`}
-            action={
-              <button
-                type="button"
-                onClick={() => setShowRefSnapshotForm((v) => !v)}
-                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-sky-300 border border-slate-700 cursor-pointer"
-              >
-                {showRefSnapshotForm ? '스냅샷 닫기' : '기간 Ref 스냅샷 저장'}
-              </button>
-            }
-          />
-          <CardBody className="space-y-3">
-            {showRefSnapshotForm && (
-              <div className="p-3 rounded-xl bg-slate-950/80 border border-sky-700/40 space-y-2.5 text-xs">
-                <div className="text-[11px] text-sky-300 font-semibold">
-                  특정 기간 Ref 비중 고정 스냅샷 (글라이드패스 자동 산출 대신 DM:EM 분할·채권키 변경 고정 시 사용)
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <input
-                    type="date"
-                    value={refSnapStart}
-                    onChange={(e) => {
-                      const s = e.target.value
-                      setRefSnapStart(s)
-                      setRefSnapLabel(`${formatPolicyPeriodLabel(s, refSnapEnd)} Ref`)
-                    }}
-                    className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 [color-scheme:dark]"
-                  />
-                  <input
-                    type="date"
-                    value={refSnapEnd}
-                    onChange={(e) => {
-                      const end = e.target.value
-                      setRefSnapEnd(end)
-                      setRefSnapLabel(`${formatPolicyPeriodLabel(refSnapStart, end)} Ref`)
-                    }}
-                    className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 [color-scheme:dark]"
-                  />
-                  <input
-                    type="text"
-                    value={refSnapLabel}
-                    onChange={(e) => setRefSnapLabel(e.target.value)}
-                    placeholder="예: 2027 Ref"
-                    className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100 font-mono"
-                  />
-                  <select
-                    value={refSnapSetId ?? ''}
-                    onChange={(e) => setRefSnapSetId(Number(e.target.value) || null)}
-                    className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100"
-                  >
-                    {refModelSets.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {formatModelCode(s)} ({s.status})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={refSnapRationale}
-                    onChange={(e) => setRefSnapRationale(e.target.value)}
-                    placeholder="변경 사유 (예: DM:EM 85:15 조정 반영)"
-                    className="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-200"
-                  />
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={() =>
-                      onSaveRefOverride({
-                        id: null,
-                        startDate: refSnapStart,
-                        endDate: refSnapEnd,
-                        periodLabel: refSnapLabel,
-                        parameterSetId: refSnapSetId,
-                        rationale: refSnapRationale,
-                      })
-                    }
-                    className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer disabled:opacity-50"
-                  >
-                    Ref 스냅샷 저장
-                  </button>
-                </div>
-              </div>
-            )}
-            <div className="grid grid-cols-4 gap-2 text-center font-mono">
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-                <div className="text-[10px] text-slate-400 font-sans">기대수익률</div>
-                <div className="text-sm font-bold text-slate-100">{refRisk.expectedReturnPct}%</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-                <div className="text-[10px] text-slate-400 font-sans">예상 변동성</div>
-                <div className="text-sm font-bold text-slate-100">{refRisk.volatilityPct}%</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-                <div className="text-[10px] text-slate-400 font-sans">주식등가 β_eq</div>
-                <div className="text-sm font-bold text-sky-400">{refRisk.equityEqBetaPct}%</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-                <div className="text-[10px] text-slate-400 font-sans">구성 (선/신/채)</div>
-                <div className="text-xs font-bold text-slate-300">
-                  {refWeights.선진국주식}/{refWeights.신흥국주식}/
-                  {refWeights[activeParams.refPolicy.bondAssetKey]}
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-4 gap-2 text-center font-mono">
-              <div className="p-2.5 rounded-xl bg-sky-950/20 border border-sky-700/30">
-                <div className="text-[10px] text-sky-300 font-sans">SAA 기대수익</div>
-                <div className="text-sm font-bold text-sky-300">{saaRisk.expectedReturnPct}%</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-sky-950/20 border border-sky-700/30">
-                <div className="text-[10px] text-sky-300 font-sans">SAA 변동성</div>
-                <div className="text-sm font-bold text-sky-300">{saaRisk.volatilityPct}%</div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-sky-950/20 border border-sky-700/30">
-                <div className="text-[10px] text-sky-300 font-sans">
-                  추적오차 TE(≤{activeParams.guardrails.teWarnPct}%)
-                </div>
-                <div
-                  className={`text-sm font-bold ${
-                    saaRisk.trackingErrorPct > activeParams.guardrails.teWarnPct
-                      ? 'text-rose-400'
-                      : 'text-emerald-400'
-                  }`}
-                >
-                  {saaRisk.trackingErrorPct}%
-                </div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-sky-950/20 border border-sky-700/30">
-                <div className="text-[10px] text-sky-300 font-sans">Sharpe 추정</div>
-                <div className="text-sm font-bold text-slate-100">{saaRisk.sharpeEstimate}</div>
-              </div>
-            </div>
-          </CardBody>
-        </Card>
-
-        <Card className="border-amber-500/20">
-          <CardHeader
-            title="리스크 가드레일 경보판"
-            subtitle={`주식등가 β_eq(${refBetaEqPct.toFixed(2)}±${activeParams.guardrails.saaBetaTolPct}%p) · 위성/클러스터 하드캡 · 공분산 TE/RC 편중 점검`}
-          />
-          <CardBody className="space-y-2 max-h-[195px] overflow-auto">
-            {saaRisk.alerts.length === 0 ? (
-              <div className="flex items-center gap-2 p-3 rounded-xl bg-emerald-950/30 border border-emerald-600/30 text-xs text-emerald-300">
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>
-                  SAA 목표안이 레퍼런스 β_eq 밴드, 추적오차(TE ≤ {activeParams.guardrails.teWarnPct}%), 리스크 편중(RC/W ≤ {activeParams.guardrails.rcRatioWarn}x) 및 모든 하드캡 기준을 충족합니다.
-                </span>
-              </div>
-            ) : (
-              saaRisk.alerts.map((al) => (
-                <div
-                  key={al.code}
-                  className={`flex items-start gap-2 p-2.5 rounded-xl text-xs border ${
-                    al.level === 'critical'
-                      ? 'bg-rose-950/40 border-rose-600/40 text-rose-200'
-                      : 'bg-amber-950/40 border-amber-600/40 text-amber-200'
-                  }`}
-                >
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{al.message}</span>
-                </div>
-              ))
-            )}
-          </CardBody>
-        </Card>
-      </div>
-
       {/* 세후 LTCMA & 블랙-리터만 최적화 컨트롤 */}
       <Card>
         <CardHeader
-          title="2층-A 세후 LTCMA & 제약조건부 블랙-리터만(BL) SAA 최적화"
+          title="2층 세후 LTCMA & 제약조건부 블랙-리터만(BL) SAA 최적화"
           subtitle={
             minNonPensionDebtFloorPct > 0
               ? `역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · 비연금 부채하한(${minNonPensionDebtFloorPct}%) & β_eq ${refBetaEqPct.toFixed(2)}±${activeParams.guardrails.saaBetaTolPct}%p 제약`
@@ -569,7 +368,7 @@ export function SaaDesignerTab({
                     onClick={onGoToParameters}
                     className="px-2.5 py-1 rounded-lg bg-sky-900/50 hover:bg-sky-800/60 border border-sky-700/40 text-sky-300 cursor-pointer"
                   >
-                    0. 파라미터 관리에서 영구 수정
+                    SAA 파라미터 하위탭에서 영구 수정
                   </button>
                 )}
               </div>

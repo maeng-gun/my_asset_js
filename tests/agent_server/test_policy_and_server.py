@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from agent_server.config_loader import AgentRuntimeConfig
 from agent_server.policy_hooks import ApprovalCoordinator, evaluate_tool_policy
 from agent_server.server import create_app
-from agent_server.tools.portfolio_db import query_portfolio_db, validate_readonly_sql
+from agent_server.tools.portfolio_db import ALLOWED_READ_TABLES, query_portfolio_db, validate_readonly_sql
 
 
 @pytest.fixture
@@ -59,6 +59,12 @@ def test_query_portfolio_db_rejects_deprecated_and_unknown_tables():
 
     res2 = query_portfolio_db("unknown_secret_table")
     assert "허용되지 않은 테이블" in res2
+
+    assert {"assets_daily", "latest_portfolio_summary", "liabilities", "risk_factors", "parameter_sets"}.issubset(
+        ALLOWED_READ_TABLES
+    )
+    assert "holdings" not in ALLOWED_READ_TABLES
+    assert "asset_ratio" not in ALLOWED_READ_TABLES
 
 
 def test_policy_hooks_three_tier_decisions(sample_cfg: AgentRuntimeConfig):

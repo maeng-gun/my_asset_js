@@ -212,7 +212,7 @@ export function TaaScorecardTab({
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis' },
       legend: {
-        data: ['현재 비중', '1층 Ref', '2층-A SAA', '2층-B TAA'],
+        data: ['현재 비중', '1층 Ref', '2층 SAA', '3층 TAA'],
         textStyle: { color: '#94a3b8' },
         right: '2%',
         top: '2%',
@@ -246,13 +246,13 @@ export function TaaScorecardTab({
           itemStyle: { color: '#64748b', borderRadius: [3, 3, 0, 0] },
         },
         {
-          name: '2층-A SAA',
+          name: '2층 SAA',
           type: 'bar',
           data: MAJOR_9_KEYS.map((k) => Number((saaWeights[k] || 0).toFixed(2))),
           itemStyle: { color: '#3b82f6', borderRadius: [3, 3, 0, 0] },
         },
         {
-          name: '2층-B TAA',
+          name: '3층 TAA',
           type: 'bar',
           data: MAJOR_9_KEYS.map((k) => Number((taaWeights[k] || 0).toFixed(2))),
           itemStyle: { color: '#38bdf8', borderRadius: [3, 3, 0, 0] },
@@ -461,7 +461,7 @@ export function TaaScorecardTab({
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/70">
             <span className="text-[11px] text-slate-400">
               ※ TWR 기반 정책 비중(%) 설계 전용입니다. 이번 리밸런싱 시 입출금 반영은{' '}
-              <strong className="text-emerald-300">[3. 계좌 배정]</strong> 탭에서 실행하세요. (TAA 예상 E[R] {taaRisk.expectedReturnPct}% / Vol {taaRisk.volatilityPct}%)
+              <strong className="text-emerald-300">[4. 계좌 배정·실행]</strong> 탭에서 실행하세요. (TAA 예상 E[R] {taaRisk.expectedReturnPct}% / Vol {taaRisk.volatilityPct}%)
             </span>
             <div className="flex items-center gap-2">
               {taaForm.id !== null && (
@@ -494,7 +494,7 @@ export function TaaScorecardTab({
       {/* 4축 TAA 스코어카드 */}
       <Card className="border-sky-500/20">
         <CardHeader
-          title="2층-B 4축 매크로 TAA 스코어카드"
+          title="3층 4축 매크로 TAA 스코어카드"
           subtitle={`개별 자산군 SAA ±${activeParams.guardrails.taaMaxAssetTiltPct}%p · 총 주식등가 위험 ${refBetaEqPct.toFixed(2)}±${activeParams.guardrails.taaBetaTolPct}%p 한도 내 자동 틸트 산출`}
           action={
             <div className="flex flex-wrap items-center gap-2">
@@ -821,7 +821,7 @@ export function TaaScorecardTab({
         <Card>
           <CardHeader
             title="9대 자산군 비중 비교"
-            subtitle="현재 비중 vs 1층 Ref vs 2층-A SAA vs 2층-B TAA"
+            subtitle="현재 비중 vs 1층 Ref vs 2층 SAA vs 3층 TAA"
           />
           <CardBody>
             <EChartsWrapper option={compareChartOption} height="350px" />

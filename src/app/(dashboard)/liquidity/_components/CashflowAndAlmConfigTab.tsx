@@ -461,7 +461,7 @@ export function CashflowAndAlmConfigTab({
                   생애주기 글라이드패스 (1층 Ref 기준 주식:채권 목표)
                 </span>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  연령 구간별 1층 Ref 기준 비중을 설정하면 배분전략·성과귀인·30년 ALM 투사가 자동 연동됩니다.
+                  연령 구간별 1층 Ref 기준 비중을 설정하면 배분전략·성과귀속·30년 ALM 투사가 자동 연동됩니다.
                 </p>
               </div>
               <div className="flex items-center gap-2">

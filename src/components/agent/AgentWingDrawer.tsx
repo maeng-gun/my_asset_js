@@ -39,6 +39,9 @@ export function AgentWingDrawer() {
     sendMessage,
     abortActiveStream,
     respondApproval,
+    composerText,
+    setComposerText,
+    composerFocusSeq,
   } = useAgent()
 
   const [width, setWidth] = useState(460)
@@ -321,6 +324,9 @@ export function AgentWingDrawer() {
 
           {/* Composer */}
           <AgentComposer
+            text={composerText}
+            onChangeText={setComposerText}
+            focusSeq={composerFocusSeq}
             isStreaming={isStreaming}
             contextEnabled={contextEnabled}
             onToggleContext={setContextEnabled}

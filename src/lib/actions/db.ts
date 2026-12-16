@@ -742,8 +742,8 @@ export async function upsertAllocationPolicy(input: UpsertAllocationPolicyInput)
       (input.policyType === 'REF'
         ? `1층 Ref 기준 (${periodLabel})`
         : input.policyType === 'SAA'
-        ? `2층-A SAA (${periodLabel})`
-        : `2층-B TAA (${periodLabel})`),
+        ? `2층 SAA (${periodLabel})`
+        : `3층 TAA (${periodLabel})`),
     is_current: coversToday,
     updated_at: nowIso,
   }

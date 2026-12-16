@@ -22,7 +22,7 @@ import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext
 
 const TABS: TabItem[] = [
   { id: 'performance', label: '투자성과 (자산군별 BM 대비)', icon: TrendingUp },
-  { id: 'attribution', label: '5단 성과귀인 (Ref → MyPF)', icon: GitBranch },
+  { id: 'attribution', label: '5단 성과귀속 (Ref → MyPF)', icon: GitBranch },
   { id: 'xray', label: 'TPA 리스크 & Core/Satellite X-Ray', icon: Shield },
   { id: 'search', label: '종목탐색 (장기 정밀분석)', icon: Search },
 ]
@@ -792,7 +792,7 @@ export default function InvestmentStrategyPage() {
         </div>
       )}
 
-      {/* 탭 2: 5단 성과귀인 */}
+      {/* 탭 2: 5단 성과귀속 */}
       {activeTab === 'attribution' && <FiveStageAttributionTab />}
 
       {/* 탭 3: TPA 리스크 & Core/Satellite X-Ray */}

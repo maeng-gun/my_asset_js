@@ -73,6 +73,7 @@ interface ParameterManagerTabProps {
   onInvalidateParameters: () => Promise<void>
   subTab?: ParameterSubTabKey
   onSubTabChange?: (tab: ParameterSubTabKey) => void
+  fixedDomain?: ParameterDomain
 }
 
 const SUB_TABS: Array<{ id: SubTabKey; domain: ParameterDomain; label: string; stepHint: string }> = [
@@ -146,11 +147,21 @@ export function ParameterManagerTab({
   onInvalidateParameters,
   subTab: controlledSubTab,
   onSubTabChange,
+  fixedDomain,
 }: ParameterManagerTabProps) {
   const [internalSubTab, setInternalSubTab] = useState<SubTabKey>('saa')
-  const subTab = controlledSubTab ?? internalSubTab
+  const fixedSubTab: SubTabKey | undefined = fixedDomain
+    ? fixedDomain === 'REF'
+      ? 'ref'
+      : fixedDomain === 'SAA'
+      ? 'saa'
+      : fixedDomain === 'TAA'
+      ? 'taa'
+      : 'common'
+    : undefined
+  const subTab = fixedSubTab ?? controlledSubTab ?? internalSubTab
   const setSubTab = onSubTabChange ?? setInternalSubTab
-  const activeDomain = subTabToDomain(subTab)
+  const activeDomain = fixedDomain ?? subTabToDomain(subTab)
   const [draftsBySetId, setDraftsBySetId] = useState<
     Record<number, Record<string, ParameterValueUpdateItem>>
   >({})
@@ -432,51 +443,70 @@ export function ParameterManagerTab({
               <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
                 <Database className="w-5 h-5" />
               </div>
-              <div>
-                <div className="text-xs text-slate-400 font-medium">
-                  4도메인 독립 파라미터 모델 (현재 선택: {PARAMETER_DOMAIN_META[activeDomain].shortLabel})
+              {fixedDomain ? (
+                <div>
+                  <div className="text-xs text-slate-400 font-medium">
+                    {PARAMETER_DOMAIN_META[activeDomain].label}
+                  </div>
+                  {activeDomainSet ? (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-mono border bg-emerald-500/25 text-emerald-200 border-emerald-400/50 font-bold">
+                        {formatModelCode(activeDomainSet)} active
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="text-sm font-bold text-rose-400 mt-0.5">
+                      활성(active) 세트가 없습니다. 제안 세트를 선택해 승인하세요.
+                    </div>
+                  )}
                 </div>
-                {activeBundle ? (
-                  <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                    {ALL_PARAMETER_DOMAINS.map((dom) => {
-                      const dSet = activeBundle.domainSets?.[dom]
-                      const isCur = dom === activeDomain
-                      return (
-                        <button
-                          key={dom}
-                          type="button"
-                          onClick={() =>
-                            setSubTab(
-                              dom === 'REF'
-                                ? 'ref'
-                                : dom === 'SAA'
-                                ? 'saa'
-                                : dom === 'TAA'
-                                ? 'taa'
-                                : 'common'
-                            )
-                          }
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-mono border transition cursor-pointer ${
-                            isCur
-                              ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50 font-bold'
-                              : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:text-slate-200'
-                          }`}
-                        >
-                          {formatModelCode(dSet)} active
-                        </button>
-                      )
-                    })}
-                    <span className="text-[11px] text-slate-400 font-mono ml-1">
-                      · Ref {activeBundle.refPolicy.equityTotalPct}% (β_eq{' '}
-                      {computeEquityEqBeta(activeBundle.refWeights, activeBundle.betaEqMap).toFixed(2)}%)
-                    </span>
+              ) : (
+                <div>
+                  <div className="text-xs text-slate-400 font-medium">
+                    4도메인 독립 파라미터 모델 (현재 선택: {PARAMETER_DOMAIN_META[activeDomain].shortLabel})
                   </div>
-                ) : (
-                  <div className="text-sm font-bold text-rose-400 mt-0.5">
-                    활성(active) 세트가 없습니다. 도메인별 제안 세트를 선택해 승인하세요.
-                  </div>
-                )}
-              </div>
+                  {activeBundle ? (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      {ALL_PARAMETER_DOMAINS.map((dom) => {
+                        const dSet = activeBundle.domainSets?.[dom]
+                        const isCur = dom === activeDomain
+                        return (
+                          <button
+                            key={dom}
+                            type="button"
+                            onClick={() => {
+                              setSubTab(
+                                dom === 'REF'
+                                  ? 'ref'
+                                  : dom === 'SAA'
+                                  ? 'saa'
+                                  : dom === 'TAA'
+                                  ? 'taa'
+                                  : 'common'
+                              )
+                            }}
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-mono border transition cursor-pointer ${
+                              isCur
+                                ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50 font-bold'
+                                : 'bg-slate-950/60 text-slate-400 border-slate-800 hover:text-slate-200'
+                            }`}
+                          >
+                            {formatModelCode(dSet)} active
+                          </button>
+                        )
+                      })}
+                      <span className="text-[11px] text-slate-400 font-mono ml-1">
+                        · Ref {activeBundle.refPolicy.equityTotalPct}% (β_eq{' '}
+                        {computeEquityEqBeta(activeBundle.refWeights, activeBundle.betaEqMap).toFixed(2)}%)
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="text-sm font-bold text-rose-400 mt-0.5">
+                      활성(active) 세트가 없습니다. 도메인별 제안 세트를 선택해 승인하세요.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -655,34 +685,36 @@ export function ParameterManagerTab({
         </CardBody>
       </Card>
 
-      {/* 4도메인 서브탭 네비게이션 */}
-      <div className="flex flex-wrap gap-2">
-        {SUB_TABS.map((t) => {
-          const diffCnt = subTabDiffCounts[t.id] ?? 0
-          return (
-            <button
-              key={t.id}
-              onClick={() => setSubTab(t.id)}
-              title={t.stepHint}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
-                subTab === t.id
-                  ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
-                  : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <span>{t.label}</span>
-              {diffCnt > 0 && (
-                <span
-                  title={`Active 대비 변경 ${diffCnt}건`}
-                  className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-amber-500/25 text-amber-300 border border-amber-500/40 text-[10px] font-mono"
-                >
-                  {diffCnt}
-                </span>
-              )}
-            </button>
-          )
-        })}
-      </div>
+      {/* 4도메인 서브탭 네비게이션 (standalone 사용 시에만 표시) */}
+      {!fixedDomain && (
+        <div className="flex flex-wrap gap-2">
+          {SUB_TABS.map((t) => {
+            const diffCnt = subTabDiffCounts[t.id] ?? 0
+            return (
+              <button
+                key={t.id}
+                onClick={() => setSubTab(t.id)}
+                title={t.stepHint}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                  subTab === t.id
+                    ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <span>{t.label}</span>
+                {diffCnt > 0 && (
+                  <span
+                    title={`Active 대비 변경 ${diffCnt}건`}
+                    className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-amber-500/25 text-amber-300 border border-amber-500/40 text-[10px] font-mono"
+                  >
+                    {diffCnt}
+                  </span>
+                )}
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       {!selectedDetail ? (
         <Card>

@@ -234,7 +234,7 @@ export async function runAllocationBacktest(
   const refEqPct = Math.round(params.refPolicy.equityTotalPct)
   return [
     generateStrategyStats(refWeights, `1층 Ref (${refEqPct}:${100 - refEqPct} 레퍼런스)`),
-    generateStrategyStats(saaWeights, '2층-A SAA (장기 전략적 배분)'),
-    generateStrategyStats(taaWeights, '2층-B TAA (현행 전술적 배분)'),
+    generateStrategyStats(saaWeights, '2층 SAA (장기 전략적 배분)'),
+    generateStrategyStats(taaWeights, '3층 TAA (현행 전술적 배분)'),
   ]
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Camera, Eye, EyeOff, Send, Square, X } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -62,28 +62,42 @@ async function captureMainViewportPng(): Promise<string | null> {
 }
 
 export function AgentComposer({
+  text,
+  onChangeText,
+  focusSeq,
   isStreaming,
   contextEnabled,
   onToggleContext,
   onSend,
   onAbort,
 }: {
+  text: string
+  onChangeText: (next: string) => void
+  focusSeq?: number
   isStreaming: boolean
   contextEnabled: boolean
   onToggleContext: (next: boolean) => void
   onSend: (text: string, screenshotBase64?: string | null) => Promise<void>
   onAbort: () => Promise<void>
 }) {
-  const [text, setText] = useState('')
   const [screenshot, setScreenshot] = useState<string | null>(null)
   const [capturing, setCapturing] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  useEffect(() => {
+    if (!focusSeq) return
+    const el = textareaRef.current
+    if (!el) return
+    el.focus()
+    const len = el.value.length
+    el.setSelectionRange(len, len)
+  }, [focusSeq])
 
   const handleSubmit = async () => {
     const trimmed = text.trim()
     if (!trimmed || isStreaming) return
     const attached = screenshot
-    setText('')
+    onChangeText('')
     setScreenshot(null)
     await onSend(trimmed, attached)
   }
@@ -154,7 +168,7 @@ export function AgentComposer({
           ref={textareaRef}
           rows={2}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => onChangeText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()

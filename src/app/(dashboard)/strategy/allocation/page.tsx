@@ -63,12 +63,9 @@ import {
 import { solveAccountLocation } from '@/lib/engine/location-solver'
 import { computeLookThroughFactorExposure } from '@/lib/engine/attribution-engine'
 import { Card, CardBody } from '@/components/ui/card'
-import {
-  ParameterManagerTab,
-  ParameterSubTabKey,
-  subTabToDomain,
-} from './_components/ParameterManagerTab'
+import { ParameterManagerTab } from './_components/ParameterManagerTab'
 import { AlmTpaBanner } from './_components/AlmTpaBanner'
+import { PinnedRefAndRiskProfileSection } from './_components/PinnedRefAndRiskProfileSection'
 import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 import { PeriodFormState, SaaDesignerTab } from './_components/SaaDesignerTab'
 import { TaaScorecardTab } from './_components/TaaScorecardTab'
@@ -77,12 +74,14 @@ import { ExecutionSummaryTab } from './_components/ExecutionSummaryTab'
 import { AlertTriangle, CheckCircle2, Compass, Database, Grid, Sliders } from 'lucide-react'
 
 const TABS: TabItem[] = [
-  { id: 'parameters', label: '0. 파라미터', icon: Database },
-  { id: 'saa', label: '1. Ref·SAA', icon: Compass },
-  { id: 'taa', label: '2. TAA 확정', icon: Sliders },
-  { id: 'matrix', label: '3. 계좌 배정', icon: Grid },
-  { id: 'execution', label: '4. 실행 요약', icon: CheckCircle2 },
+  { id: 'ref', label: '1. Ref·공통', icon: Database },
+  { id: 'saa', label: '2. SAA 최적화', icon: Compass },
+  { id: 'taa', label: '3. TAA 틸트', icon: Sliders },
+  { id: 'matrix', label: '4. 계좌 배정·실행', icon: Grid },
+  { id: 'execution', label: '5. 실행 요약', icon: CheckCircle2 },
 ]
+
+type WorkspaceSubTab = 'params' | 'main'
 
 const LOCAL_STORAGE_KEY_OVERRIDES = 'myasset_rebalancing_matrix_overrides_v1'
 const EMPTY_OVERRIDES: Record<string, number> = {}
@@ -148,13 +147,28 @@ function midpointDate(startDate: string, endDate: string): string {
 export default function AllocationStrategyPage() {
   const queryClient = useQueryClient()
   const [activeTab, setActiveTab] = useState('taa')
+  const [saaSubTab, setSaaSubTab] = useState<WorkspaceSubTab>('main')
+  const [taaSubTab, setTaaSubTab] = useState<WorkspaceSubTab>('main')
+  const [matrixSubTab, setMatrixSubTab] = useState<WorkspaceSubTab>('main')
   const [unitMode, setUnitMode] = useState<'won' | 'man'>('man')
   const [selectedSetIdsByDomain, setSelectedSetIdsByDomain] = useState<
     Partial<Record<ParameterDomain, number>>
   >({})
-  const [paramSubTab, setParamSubTab] = useState<ParameterSubTabKey>('saa')
 
-  const activeParamDomain = subTabToDomain(paramSubTab)
+  const activeParamDomain: ParameterDomain =
+    activeTab === 'ref'
+      ? 'REF'
+      : activeTab === 'saa'
+      ? 'SAA'
+      : activeTab === 'taa'
+      ? 'TAA'
+      : 'COMMON'
+
+  const isViewingParams =
+    activeTab === 'ref' ||
+    (activeTab === 'saa' && saaSubTab === 'params') ||
+    (activeTab === 'taa' && taaSubTab === 'params') ||
+    (activeTab === 'matrix' && matrixSubTab === 'params')
 
   // 1. Queries
   const { data: summary } = useQuery({
@@ -765,6 +779,7 @@ export default function AllocationStrategyPage() {
         setSaaDraft(normalizeWeights9(pol.weights_9))
         setLtcmaDraft(pol.ltcma_inputs ?? null)
         setActiveTab('saa')
+        setSaaSubTab('main')
         toast.info(`[${pol.period_label}] SAA 정책을 편집기에 불러왔습니다.`)
       } else if (pol.policy_type === 'TAA') {
         setTaaFormDraft({
@@ -778,6 +793,7 @@ export default function AllocationStrategyPage() {
         setTaaDraft(normalizeWeights9(pol.weights_9))
         setScorecardDraft(pol.taa_scorecard ?? null)
         setActiveTab('taa')
+        setTaaSubTab('main')
         toast.info(`[${pol.period_label}] TAA 정책을 편집기에 불러왔습니다.`)
       } else {
         toast.info(`[${pol.period_label}] Ref 기간 스냅샷 (표 확인·삭제 가능)`)
@@ -1048,7 +1064,7 @@ export default function AllocationStrategyPage() {
 
   const handleRunAutoSolve = () => {
     if (!activeBundle) {
-      toast.error('활성화된 모델 파라미터 세트가 없습니다. [0. 파라미터]를 확인하세요.')
+      toast.error('활성화된 모델 파라미터 세트가 없습니다. [1. Ref·공통] 또는 각 탭 파라미터를 확인하세요.')
       return
     }
     const target9 =
@@ -1129,8 +1145,24 @@ export default function AllocationStrategyPage() {
         />
       )}
 
+      {/* 상단 고정 Ref 기준 포트폴리오 & 계층별 TPA 리스크 프로필 비교 */}
+      {effectiveParams && ltcmaInputs && (
+        <PinnedRefAndRiskProfileSection
+          currentWeights={effectiveWeightsForStrategy}
+          refWeights={refWeights}
+          refSourceLabel={refSourceLabel}
+          saaWeights={saaWeights}
+          taaWeights={taaWeights}
+          ltcmaInputs={ltcmaInputs}
+          activeParams={effectiveParams}
+          parameterSets={parameterSets}
+          onSaveRefOverride={handleSaveRefOverride}
+          isSaving={isSaving}
+        />
+      )}
+
       {/* 오늘 날짜 기준 미등록 기간 (Carry-forward) 경고 배너 */}
-      {activeTab !== 'parameters' &&
+      {!isViewingParams &&
         operationalSummary &&
         (operationalSummary.hasUnregisteredSaa || operationalSummary.hasUnregisteredTaa) && (
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-xs text-amber-200">
@@ -1150,6 +1182,7 @@ export default function AllocationStrategyPage() {
                   onClick={() => {
                     handleNewSaaPeriod(currentYear)
                     setActiveTab('saa')
+                    setSaaSubTab('main')
                   }}
                   className="px-3 py-1 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer"
                 >
@@ -1161,6 +1194,7 @@ export default function AllocationStrategyPage() {
                   onClick={() => {
                     handleNewTaaQuarter(currentYear, currentQuarter)
                     setActiveTab('taa')
+                    setTaaSubTab('main')
                   }}
                   className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
                 >
@@ -1208,8 +1242,30 @@ export default function AllocationStrategyPage() {
         </div>
       </div>
 
-      {/* 탭 0: 4도메인 독립 모델 파라미터 관리 */}
-      {activeTab === 'parameters' && (
+      {/* Active 파라미터 부재 가드 (Zero Silent Fallback) */}
+      {!isViewingParams && !isActiveBundleLoading && (!activeBundle || !dbPolicyDefaults) && (
+        <Card className="border-rose-500/40 bg-rose-950/20">
+          <CardBody className="p-6 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-sm font-bold text-rose-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4" /> 활성화된 모델 파라미터 세트(active)가 없습니다.
+              </div>
+              <p className="text-xs text-slate-300">
+                모든 금융 변수와 정책 파라미터는 DB에서 동적으로 로드되며 하드코딩 폴백을 사용하지 않습니다. [1. Ref·공통] 또는 각 탭의 파라미터 하위탭에서 세트를 승인해 주세요.
+              </p>
+            </div>
+            <button
+              onClick={() => setActiveTab('ref')}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+            >
+              1. Ref·공통으로 이동
+            </button>
+          </CardBody>
+        </Card>
+      )}
+
+      {/* 탭 1: 1층 Ref 기준 파라미터 (하위탭 없이 단독 표시) */}
+      {activeTab === 'ref' && (
         <ParameterManagerTab
           parameterSets={parameterSets}
           selectedSetId={effectiveSelectedSetId}
@@ -1218,153 +1274,236 @@ export default function AllocationStrategyPage() {
           activeBundle={activeBundle}
           almConfig={almConfig}
           onInvalidateParameters={invalidateParameters}
-          subTab={paramSubTab}
-          onSubTabChange={setParamSubTab}
+          fixedDomain="REF"
         />
       )}
 
-      {/* Active 파라미터 부재 가드 (Zero Silent Fallback) */}
-      {activeTab !== 'parameters' && !isActiveBundleLoading && (!activeBundle || !dbPolicyDefaults) && (
-        <Card className="border-rose-500/40 bg-rose-950/20">
-          <CardBody className="p-6 flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-sm font-bold text-rose-300 flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4" /> 활성화된 모델 파라미터 세트(active)가 없습니다.
-              </div>
-              <p className="text-xs text-slate-300">
-                모든 금융 변수와 정책 파라미터는 DB에서 동적으로 로드되며 하드코딩 폴백을 사용하지 않습니다. [0. 파라미터]에서 세트를 승인해 주세요.
-              </p>
-            </div>
-            <button
-              onClick={() => setActiveTab('parameters')}
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
-            >
-              0. 파라미터로 이동
-            </button>
-          </CardBody>
-        </Card>
+      {/* 탭 2: 2층 SAA 최적화 (하위탭: SAA 파라미터 / SAA 최적화) */}
+      {activeTab === 'saa' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'params' as const, label: 'SAA 파라미터' },
+              { id: 'main' as const, label: 'SAA 최적화' },
+            ].map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setSaaSubTab(sub.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                  saaSubTab === sub.id
+                    ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
+          </div>
+
+          {saaSubTab === 'params' && (
+            <ParameterManagerTab
+              parameterSets={parameterSets}
+              selectedSetId={effectiveSelectedSetId}
+              setSelectedSetId={handleSelectSetId}
+              selectedDetail={selectedDetail}
+              activeBundle={activeBundle}
+              almConfig={almConfig}
+              onInvalidateParameters={invalidateParameters}
+              fixedDomain="SAA"
+            />
+          )}
+
+          {saaSubTab === 'main' && effectiveParams && dbPolicyDefaults && ltcmaInputs && (
+            <SaaDesignerTab
+              currentTotalEval={effectiveTotalEvalForStrategy}
+              currentAmounts={effectiveAmountsForStrategy}
+              currentWeights={effectiveWeightsForStrategy}
+              carveOutSummary={carveOutSummaryProps}
+              refWeights={refWeights}
+              saaWeights={saaWeights}
+              setSaaWeights={setSaaWeights}
+              ltcmaInputs={ltcmaInputs}
+              setLtcmaInputs={setLtcmaInputs}
+              corridorRule={corridorRule}
+              minNonPensionDebtFloorPct={minNonPensionDebtFloorPct}
+              satelliteMetrics={{
+                satelliteWeightPct: satelliteSummary.satellitePct,
+                maxSingleClusterPct: satelliteSummary.maxClusterPct,
+                factorCapBreaches: satelliteSummary.factorCapBreaches,
+                totalIndividualStockPct: satelliteSummary.individualStockPct,
+                maxSingleStockPct: satelliteSummary.maxSingleStockPct,
+              }}
+              allocationPolicies={allocationPolicies}
+              parameterSets={parameterSets}
+              almConfig={almConfig}
+              saaForm={saaForm}
+              setSaaForm={setSaaForm}
+              onSelectPolicyForEdit={handleSelectPolicyForEdit}
+              onNewSaaPeriod={handleNewSaaPeriod}
+              onSaveSaaPolicy={handleSaveSaaPolicy}
+              onDeletePolicy={handleDeletePolicy}
+              alloRows={alloRows}
+              unitMode={unitMode}
+              isSaving={isSaving}
+              activeParams={effectiveParams}
+              onGoToParameters={() => setSaaSubTab('params')}
+            />
+          )}
+        </div>
       )}
 
-      {/* 탭 1: 1층 Ref · 2층-A 기간별 SAA 설계 */}
-      {activeTab === 'saa' && effectiveParams && dbPolicyDefaults && ltcmaInputs && (
-        <SaaDesignerTab
-          currentTotalEval={effectiveTotalEvalForStrategy}
-          currentAmounts={effectiveAmountsForStrategy}
-          currentWeights={effectiveWeightsForStrategy}
-          carveOutSummary={carveOutSummaryProps}
-          refWeights={refWeights}
-          refSourceLabel={refSourceLabel}
-          saaWeights={saaWeights}
-          setSaaWeights={setSaaWeights}
-          ltcmaInputs={ltcmaInputs}
-          setLtcmaInputs={setLtcmaInputs}
-          corridorRule={corridorRule}
-          minNonPensionDebtFloorPct={minNonPensionDebtFloorPct}
-          satelliteMetrics={{
-            satelliteWeightPct: satelliteSummary.satellitePct,
-            maxSingleClusterPct: satelliteSummary.maxClusterPct,
-            factorCapBreaches: satelliteSummary.factorCapBreaches,
-            totalIndividualStockPct: satelliteSummary.individualStockPct,
-            maxSingleStockPct: satelliteSummary.maxSingleStockPct,
-          }}
-          allocationPolicies={allocationPolicies}
-          parameterSets={parameterSets}
-          almConfig={almConfig}
-          saaForm={saaForm}
-          setSaaForm={setSaaForm}
-          onSelectPolicyForEdit={handleSelectPolicyForEdit}
-          onNewSaaPeriod={handleNewSaaPeriod}
-          onSaveSaaPolicy={handleSaveSaaPolicy}
-          onSaveRefOverride={handleSaveRefOverride}
-          onDeletePolicy={handleDeletePolicy}
-          alloRows={alloRows}
-          unitMode={unitMode}
-          isSaving={isSaving}
-          activeParams={effectiveParams}
-          onGoToParameters={() => {
-            setParamSubTab('saa')
-            setActiveTab('parameters')
-          }}
-        />
+      {/* 탭 3: 3층 TAA 틸트 (하위탭: TAA 파라미터 / TAA 스코어카드) */}
+      {activeTab === 'taa' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'params' as const, label: 'TAA 파라미터' },
+              { id: 'main' as const, label: 'TAA 스코어카드' },
+            ].map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setTaaSubTab(sub.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                  taaSubTab === sub.id
+                    ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
+          </div>
+
+          {taaSubTab === 'params' && (
+            <ParameterManagerTab
+              parameterSets={parameterSets}
+              selectedSetId={effectiveSelectedSetId}
+              setSelectedSetId={handleSelectSetId}
+              selectedDetail={selectedDetail}
+              activeBundle={activeBundle}
+              almConfig={almConfig}
+              onInvalidateParameters={invalidateParameters}
+              fixedDomain="TAA"
+            />
+          )}
+
+          {taaSubTab === 'main' && effectiveParams && dbPolicyDefaults && ltcmaInputs && (
+            <TaaScorecardTab
+              currentTotalEval={effectiveTotalEvalForStrategy}
+              currentAmounts={effectiveAmountsForStrategy}
+              currentWeights={effectiveWeightsForStrategy}
+              carveOutSummary={carveOutSummaryProps}
+              refWeights={refWeights}
+              saaWeights={taaBaselineSaaWeights}
+              matchedSaaLabel={resolvedSaaForTaaPeriod?.periodLabel ?? 'SAA'}
+              taaWeights={taaWeights}
+              setTaaWeights={setTaaWeights}
+              scorecard={scorecard}
+              setScorecard={setScorecard}
+              corridorRule={corridorRule}
+              ltcmaInputs={ltcmaInputs}
+              minNonPensionDebtFloorPct={minNonPensionDebtFloorPct}
+              allocationPolicies={allocationPolicies}
+              parameterSets={parameterSets}
+              taaForm={taaForm}
+              setTaaForm={setTaaForm}
+              onSelectPolicyForEdit={handleSelectPolicyForEdit}
+              onNewTaaQuarter={handleNewTaaQuarter}
+              onSaveTaaPolicy={handleSaveTaaPolicy}
+              onDeletePolicy={handleDeletePolicy}
+              unitMode={unitMode}
+              onResetFromDb={() => {
+                setSaaFormDraft(null)
+                setTaaFormDraft(null)
+                setSaaDraft(null)
+                setTaaDraft(null)
+                setLtcmaDraft(null)
+                setScorecardDraft(null)
+                toast.success('DB에 저장된 현행 기간 정책 비중으로 복원했습니다.')
+              }}
+              isSaving={isSaving}
+              activeParams={effectiveParams}
+            />
+          )}
+        </div>
       )}
 
-      {/* 탭 2: 2층-B 기간별 4축 TAA 스코어카드 & 목표 확정 */}
-      {activeTab === 'taa' && effectiveParams && dbPolicyDefaults && ltcmaInputs && (
-        <TaaScorecardTab
-          currentTotalEval={effectiveTotalEvalForStrategy}
-          currentAmounts={effectiveAmountsForStrategy}
-          currentWeights={effectiveWeightsForStrategy}
-          carveOutSummary={carveOutSummaryProps}
-          refWeights={refWeights}
-          saaWeights={taaBaselineSaaWeights}
-          matchedSaaLabel={resolvedSaaForTaaPeriod?.periodLabel ?? 'SAA'}
-          taaWeights={taaWeights}
-          setTaaWeights={setTaaWeights}
-          scorecard={scorecard}
-          setScorecard={setScorecard}
-          corridorRule={corridorRule}
-          ltcmaInputs={ltcmaInputs}
-          minNonPensionDebtFloorPct={minNonPensionDebtFloorPct}
-          allocationPolicies={allocationPolicies}
-          parameterSets={parameterSets}
-          taaForm={taaForm}
-          setTaaForm={setTaaForm}
-          onSelectPolicyForEdit={handleSelectPolicyForEdit}
-          onNewTaaQuarter={handleNewTaaQuarter}
-          onSaveTaaPolicy={handleSaveTaaPolicy}
-          onDeletePolicy={handleDeletePolicy}
-          unitMode={unitMode}
-          onResetFromDb={() => {
-            setSaaFormDraft(null)
-            setTaaFormDraft(null)
-            setSaaDraft(null)
-            setTaaDraft(null)
-            setLtcmaDraft(null)
-            setScorecardDraft(null)
-            toast.success('DB에 저장된 현행 기간 정책 비중으로 복원했습니다.')
-          }}
-          isSaving={isSaving}
-          activeParams={effectiveParams}
-        />
+      {/* 탭 4: 4층 계좌 배정·실행 (하위탭: 공통·실행 파라미터 / 계좌 배정 매트릭스) */}
+      {activeTab === 'matrix' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'params' as const, label: '공통·실행 파라미터' },
+              { id: 'main' as const, label: '계좌 배정 매트릭스' },
+            ].map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setMatrixSubTab(sub.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                  matrixSubTab === sub.id
+                    ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
+          </div>
+
+          {matrixSubTab === 'params' && (
+            <ParameterManagerTab
+              parameterSets={parameterSets}
+              selectedSetId={effectiveSelectedSetId}
+              setSelectedSetId={handleSelectSetId}
+              selectedDetail={selectedDetail}
+              activeBundle={activeBundle}
+              almConfig={almConfig}
+              onInvalidateParameters={invalidateParameters}
+              fixedDomain="COMMON"
+            />
+          )}
+
+          {matrixSubTab === 'main' && activeBundle && (
+            <AccountMatrixTab
+              accountAllo={accountAllo}
+              currentTotalEval={currentTotalEval}
+              targetTotalEval={targetTotalEval}
+              expectedInflow={expectedInflow}
+              setExpectedInflow={setExpectedInflow}
+              cashflowSchedules={cashflowSchedules}
+              currentAmounts={currentAmounts}
+              saaWeights={operationalSummary?.saa.weights9 ?? saaWeights}
+              taaWeights={operationalSummary?.taa.weights9 ?? taaWeights}
+              matrixStrategy={matrixStrategy}
+              setMatrixStrategy={setMatrixStrategy}
+              matrixOverrides={matrixOverrides}
+              updateMatrixOverride={updateMatrixOverride}
+              onResetMatrix={handleResetMatrix}
+              solverMode={solverMode}
+              setSolverMode={setSolverMode}
+              onRunAutoSolve={handleRunAutoSolve}
+              lastSolverResult={lastSolverResult}
+              executionCount={executionAccountCount}
+              onGoExecution={() => setActiveTab('execution')}
+              maturityFloorKrw={mortgageFloorKrw}
+              carveOutTargetKrw={bufferPolicy.carve_out_enabled ? targetBufferKrw : 0}
+              finalMaturityDebtKrw={finalMaturityDebtKrw}
+              glideAlphaPct={maturityTracker.weightedGlideAlphaPct}
+              nearestMaturityMonths={nearestMaturityMonths}
+              nonPensionKrwBufferBeforeKrw={nonPensionDebtBufferKrw}
+              eligibleHtmByAccountSub={maturityTracker.eligibleHtmByAccountSub}
+              ineligibleHtmByAccountSub={maturityTracker.ineligibleHtmByAccountSub}
+              unitMode={unitMode}
+              activeParams={activeBundle}
+            />
+          )}
+        </div>
       )}
 
-      {/* 탭 3: 11계좌 절세 자동배정 매트릭스 (입출금 실행 바 포함) */}
-      {activeTab === 'matrix' && activeBundle && (
-        <AccountMatrixTab
-          accountAllo={accountAllo}
-          currentTotalEval={currentTotalEval}
-          targetTotalEval={targetTotalEval}
-          expectedInflow={expectedInflow}
-          setExpectedInflow={setExpectedInflow}
-          cashflowSchedules={cashflowSchedules}
-          currentAmounts={currentAmounts}
-          saaWeights={operationalSummary?.saa.weights9 ?? saaWeights}
-          taaWeights={operationalSummary?.taa.weights9 ?? taaWeights}
-          matrixStrategy={matrixStrategy}
-          setMatrixStrategy={setMatrixStrategy}
-          matrixOverrides={matrixOverrides}
-          updateMatrixOverride={updateMatrixOverride}
-          onResetMatrix={handleResetMatrix}
-          solverMode={solverMode}
-          setSolverMode={setSolverMode}
-          onRunAutoSolve={handleRunAutoSolve}
-          lastSolverResult={lastSolverResult}
-          executionCount={executionAccountCount}
-          onGoExecution={() => setActiveTab('execution')}
-          maturityFloorKrw={mortgageFloorKrw}
-          carveOutTargetKrw={bufferPolicy.carve_out_enabled ? targetBufferKrw : 0}
-          finalMaturityDebtKrw={finalMaturityDebtKrw}
-          glideAlphaPct={maturityTracker.weightedGlideAlphaPct}
-          nearestMaturityMonths={nearestMaturityMonths}
-          nonPensionKrwBufferBeforeKrw={nonPensionDebtBufferKrw}
-          eligibleHtmByAccountSub={maturityTracker.eligibleHtmByAccountSub}
-          ineligibleHtmByAccountSub={maturityTracker.ineligibleHtmByAccountSub}
-          unitMode={unitMode}
-          activeParams={activeBundle}
-        />
-      )}
-
-      {/* 탭 4: 허브 이체 & 매매 실행 요약 */}
+      {/* 탭 5: 허브 이체 & 매매 실행 요약 */}
       {activeTab === 'execution' && activeBundle && (
         <ExecutionSummaryTab
           accountAllo={accountAllo}
@@ -1375,7 +1514,10 @@ export default function AllocationStrategyPage() {
           matrixOverrides={matrixOverrides}
           expectedInflow={expectedInflow}
           lastSolverResult={lastSolverResult}
-          onBackToMatrix={() => setActiveTab('matrix')}
+          onBackToMatrix={() => {
+            setActiveTab('matrix')
+            setMatrixSubTab('main')
+          }}
           unitMode={unitMode}
           activeParams={activeBundle}
         />

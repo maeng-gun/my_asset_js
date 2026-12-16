@@ -65,6 +65,10 @@ interface AgentContextValue {
   abortActiveStream: () => Promise<void>
   respondApproval: (approvalId: string, decision: 'approve' | 'reject') => Promise<void>
   launchModule: (payload: LaunchModulePayload) => Promise<void>
+  composerText: string
+  setComposerText: (text: string) => void
+  composerFocusSeq: number
+  prefillPrompt: (text: string) => void
 }
 
 const AgentContext = createContext<AgentContextValue | null>(null)
@@ -100,6 +104,8 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
   const [selectedModel, setSelectedModel] = useState<string>('gemini-3.1-pro')
   const [contextEnabled, setContextEnabled] = useState<boolean>(true)
   const [authError, setAuthError] = useState<string | null>(null)
+  const [composerText, setComposerText] = useState<string>('')
+  const [composerFocusSeq, setComposerFocusSeq] = useState<number>(0)
 
   const pageContextMapRef = useRef<Map<string, ScreenContextSnapshot>>(new Map())
   const abortControllerRef = useRef<AbortController | null>(null)
@@ -489,6 +495,16 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
     [desktopCfg, isStreaming, abortActiveStream, selectedModel, activeSessionId, startNewSession, sendMessage]
   )
 
+  const prefillPrompt = useCallback(
+    (text: string) => {
+      if (!desktopCfg) return
+      setIsOpen(true)
+      setComposerText(text)
+      setComposerFocusSeq((seq) => seq + 1)
+    },
+    [desktopCfg]
+  )
+
   return (
     <AgentContext.Provider
       value={{
@@ -526,6 +542,10 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         abortActiveStream,
         respondApproval,
         launchModule,
+        composerText,
+        setComposerText,
+        composerFocusSeq,
+        prefillPrompt,
       }}
     >
       {children}

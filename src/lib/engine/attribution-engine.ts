@@ -231,8 +231,8 @@ function makeStaticTimeline(
   })
   return {
     ref: dates.map(() => makePt('REF', refWeights, '1층 Ref')),
-    saa: dates.map(() => makePt('SAA', saaWeights, '2층-A SAA')),
-    taa: dates.map(() => makePt('TAA', taaWeights, '2층-B TAA')),
+    saa: dates.map(() => makePt('SAA', saaWeights, '2층 SAA')),
+    taa: dates.map(() => makePt('TAA', taaWeights, '3층 TAA')),
   }
 }
 

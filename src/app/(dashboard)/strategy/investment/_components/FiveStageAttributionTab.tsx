@@ -79,7 +79,7 @@ export function FiveStageAttributionTab() {
       const res = await fetch(
         `/api/portfolio/analytics/attribution?startDate=${startDate}&endDate=${endDate}`
       )
-      if (!res.ok) throw new Error('5단 성과귀인 데이터 로드 실패')
+      if (!res.ok) throw new Error('5단 성과귀속 데이터 로드 실패')
       return (await res.json()) as AttributionApiResponse
     },
   })
@@ -98,11 +98,11 @@ export function FiveStageAttributionTab() {
   const waterfallOption = useMemo(() => {
     if (!bd) return {}
     const steps = [
-      { name: '1층 Ref (글라이드)', val: bd.refReturnPct, isTotal: true },
-      { name: 'SAA 배분효과', val: bd.saaEffectPct, isTotal: false },
-      { name: 'TAA 틸트효과', val: bd.taaEffectPct, isTotal: false },
-      { name: '비중 드리프트', val: bd.driftEffectPct, isTotal: false },
-      { name: '종목·실행 알파', val: bd.selectionExecutionEffectPct, isTotal: false },
+      { name: '1단 Ref(글라이드패스)', val: bd.refReturnPct, isTotal: true },
+      { name: '2단 SAA(BL최적화)', val: bd.saaEffectPct, isTotal: false },
+      { name: '3단 TAA(틸트)', val: bd.taaEffectPct, isTotal: false },
+      { name: '4단 비중드리프트', val: bd.driftEffectPct, isTotal: false },
+      { name: '5단 종목실행 알파', val: bd.selectionExecutionEffectPct, isTotal: false },
       { name: '실제 MyPF', val: bd.myPfReturnPct, isTotal: true },
     ]
 
@@ -289,7 +289,7 @@ export function FiveStageAttributionTab() {
       backgroundColor: 'transparent',
       tooltip: { trigger: 'axis' },
       legend: {
-        data: ['1층 Ref(글라이드)', '2층-A SAA', '2층-B TAA', '실제비중×BM', '실제 MyPF'],
+        data: ['1단 Ref(글라이드패스)', '2층 SAA', '3층 TAA', '실제비중×BM', '실제 MyPF'],
         textStyle: { color: '#94a3b8' },
         top: '2%',
         right: '2%',
@@ -311,7 +311,7 @@ export function FiveStageAttributionTab() {
       },
       series: [
         {
-          name: '1층 Ref(글라이드)',
+          name: '1단 Ref(글라이드패스)',
           type: 'line',
           symbol: 'none',
           smooth: true,
@@ -339,7 +339,7 @@ export function FiveStageAttributionTab() {
               : undefined,
         },
         {
-          name: '2층-A SAA',
+          name: '2층 SAA',
           type: 'line',
           symbol: 'none',
           smooth: true,
@@ -348,7 +348,7 @@ export function FiveStageAttributionTab() {
           itemStyle: { color: '#3b82f6' },
         },
         {
-          name: '2층-B TAA',
+          name: '3층 TAA',
           type: 'line',
           symbol: 'none',
           smooth: true,
@@ -405,7 +405,7 @@ export function FiveStageAttributionTab() {
       <div className="flex flex-wrap items-center justify-between gap-4 p-4 bg-slate-900/90 rounded-2xl border border-slate-800 text-xs">
         <div className="flex items-center gap-2 text-slate-300 font-semibold">
           <GitBranch className="w-4 h-4 text-sky-400" />
-          <span>5단 성과귀인 (Ref → SAA → TAA → 실제비중×BM → MyPF)</span>
+          <span>5단 성과귀속 (Ref → SAA → TAA → 실제비중×BM → MyPF)</span>
           {attrData?.tradingDays ? (
             <span className="font-mono text-[11px] text-slate-400">
               ({attrData.startDate} ~ {attrData.endDate} · {attrData.tradingDays}영업일)
@@ -531,27 +531,27 @@ export function FiveStageAttributionTab() {
         </div>
       )}
 
-      {/* 6개 성과귀인 KPI 카드 */}
+      {/* 6개 성과귀속 KPI 카드 */}
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
         {[
-          { label: '1층 Ref (글라이드)', val: fmtPct(bd?.refReturnPct), color: 'text-slate-200' },
+          { label: '1단 Ref(글라이드패스)', val: fmtPct(bd?.refReturnPct), color: 'text-slate-200' },
           {
-            label: 'SAA 배분효과',
+            label: '2단 SAA(BL최적화)',
             val: fmtPct(bd?.saaEffectPct, true),
             color: (bd?.saaEffectPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400',
           },
           {
-            label: 'TAA 틸트효과',
+            label: '3단 TAA(틸트)',
             val: fmtPct(bd?.taaEffectPct, true),
             color: (bd?.taaEffectPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400',
           },
           {
-            label: '비중 드리프트',
+            label: '4단 비중드리프트',
             val: fmtPct(bd?.driftEffectPct, true),
             color: (bd?.driftEffectPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400',
           },
           {
-            label: '종목·실행 알파',
+            label: '5단 종목실행 알파',
             val: fmtPct(bd?.selectionExecutionEffectPct, true),
             color:
               (bd?.selectionExecutionEffectPct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400',
@@ -577,7 +577,7 @@ export function FiveStageAttributionTab() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
           <CardHeader
-            title="5단 성과귀인 워터폴 (Brinson-TPA Decomposition)"
+            title="5단 성과귀속 워터폴 (Brinson-TPA Decomposition)"
             subtitle="1층 Ref 기준선 대비 각 의사결정 계층의 초과수익 기여도"
           />
           <CardBody>
@@ -640,11 +640,11 @@ export function FiveStageAttributionTab() {
                   <th className="py-2.5 px-3">구간 (기간)</th>
                   <th className="py-2.5 px-3">적용 Ref / SAA / TAA (모델)</th>
                   <th className="py-2.5 px-2 text-right">영업일</th>
-                  <th className="py-2.5 px-2 text-right">1층 Ref</th>
-                  <th className="py-2.5 px-2 text-right">SAA 효과</th>
-                  <th className="py-2.5 px-2 text-right">TAA 효과</th>
-                  <th className="py-2.5 px-2 text-right">드리프트</th>
-                  <th className="py-2.5 px-2 text-right">종목·실행</th>
+                  <th className="py-2.5 px-2 text-right">1단 Ref</th>
+                  <th className="py-2.5 px-2 text-right">2단 SAA</th>
+                  <th className="py-2.5 px-2 text-right">3단 TAA</th>
+                  <th className="py-2.5 px-2 text-right">4단 드리프트</th>
+                  <th className="py-2.5 px-2 text-right">5단 종목실행</th>
                   <th className="py-2.5 px-3 text-right">MyPF</th>
                 </tr>
               </thead>
@@ -765,7 +765,7 @@ export function FiveStageAttributionTab() {
           title={
             <span className="flex items-center gap-2">
               <Layers className="w-4 h-4 text-emerald-400" />
-              9대 자산군 5년 전략 백테스트 비교 (1층 Ref vs 2층-A SAA vs 2층-B TAA)
+              9대 자산군 5년 전략 백테스트 비교 (1층 Ref vs 2층 SAA vs 3층 TAA)
             </span>
           }
           subtitle="기간 귀속 현행 정책(또는 최신 allo_table) 기준 최근 5년 과거 성과 시뮬레이션"

@@ -28,19 +28,19 @@ export const PARAMETER_DOMAIN_META: Record<
     code: 'SAA',
     label: '2. SAA 파라미터',
     shortLabel: 'SAA 모델',
-    description: 'BL 전역 모수 · 9대 세후 LTCMA · 9×9 상관계수 · SAA/TPA 가드레일',
+    description: 'BL 전역 모수 · 9대 세후 LTCMA · 9×9 상관계수 · 2층 SAA/TPA 가드레일',
   },
   TAA: {
     code: 'TAA',
     label: '3. TAA 파라미터',
     shortLabel: 'TAA 모델',
-    description: 'TAA 전술 한도 · Z-Score 윈도우 · 4축 거시지표 · 9대 자산군 민감도',
+    description: '3층 TAA 전술 한도 · Z-Score 윈도우 · 4축 거시지표 · 9대 자산군 민감도',
   },
   COMMON: {
     code: 'COMMON',
-    label: '4. 실행 파라미터',
+    label: '4. 공통·실행 파라미터',
     shortLabel: '실행 규칙',
-    description: '비례 리밸런싱 밴드 · 11계좌 IPS 제약 · 절세 로케이션 솔버',
+    description: '4층 계좌배정·실행 규칙 · 비례 리밸런싱 밴드 · 11계좌 IPS 제약 · 절세 솔버',
   },
 }
 

@@ -222,7 +222,7 @@ export function RiskParametersSubTab() {
               TPA · Core-Satellite 전사 리스크 가드레일 (7개)
             </span>
           }
-          subtitle="배분전략 > 2. TPA 기준선에서 이관된 전사 리스크 통제 파라미터 (활성 세트 직접 편집 가능)"
+          subtitle="배분전략 (1. Ref·공통 / 2. SAA 파라미터)과 연동되는 전사 리스크 통제 파라미터 (활성 세트 직접 편집 가능)"
           action={
             <div className="flex items-center gap-2 text-xs">
               <select

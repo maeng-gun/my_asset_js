@@ -136,7 +136,7 @@ export async function GET(req: NextRequest) {
           success: false,
           error: 'NO_ACTIVE_PARAMETER_SET',
           message:
-            '활성화된 모델 파라미터 세트가 없습니다. [배분전략 > 0. 파라미터]에서 세트를 승인해 주세요.',
+            '활성화된 모델 파라미터 세트가 없습니다. [배분전략 > 1. Ref·공통] 또는 각 탭 파라미터에서 세트를 승인해 주세요.',
         },
         { status: 422 }
       )
