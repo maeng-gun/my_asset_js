@@ -755,10 +755,10 @@ export default function InvestmentStrategyPage() {
             <CardHeader
               title={(() => {
                 if (selectedAsset === '전체') return '전체 포트폴리오 (MyPF 누적 성과)'
-                if (selectedAsset === '선진국') return '선진국 주식 (BM: ACE 미국S&P500, 360200)'
+                if (selectedAsset === '선진국') return '선진국 주식 (BM: KODEX 선진국MSCI World, 251350)'
                 if (selectedAsset === '국내') return '국내 주식 (BM: ACE 코스피, 305050)'
                 if (selectedAsset === '실물자산') return '실물자산 (BM: ACE KRX금현물, 411060)'
-                if (selectedAsset === '인컴자산') return '인컴자산 (BM: TIGER 리츠부동산인프라, 329200)'
+                if (selectedAsset === '인컴자산') return '인컴자산 (BM: Vanguard Real Estate, VNQ 원화환산)'
                 if (selectedAsset === '채권') return '채권 (BM: KODEX 국고채3년, 114460)'
                 return `${selectedAsset} (BM 대비 누적수익률)`
               })()}

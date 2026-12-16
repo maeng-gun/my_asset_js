@@ -8,14 +8,15 @@ import {
   calculateSharpeRatio,
   calculateMDD,
 } from './stats-helpers'
+import { DatePricePoint, fetchKrwPriceSeries } from './fx-benchmark'
 import { format, subYears } from 'date-fns'
 
-// 포트폴리오 자산군 벤치마크 매핑
+// 포트폴리오 자산군 벤치마크 매핑 (해외 티커는 fetchKrwPriceSeries로 자동 원화환산)
 export const ASSET_CLASS_BENCHMARKS: Record<string, string> = {
-  '선진국': '360200.KS',
+  '선진국': '251350.KS',
   '국내': '305050.KS',
   '실물자산': '411060.KS',
-  '인컴자산': '329200.KS',
+  '인컴자산': 'VNQ',
   '채권': '114460.KS',
 }
 
@@ -38,13 +39,8 @@ export async function buildAssetPerformanceData(
   endDate: string = format(new Date(), 'yyyy-MM-dd')
 ): Promise<Record<string, AssetClassPerformance>> {
   
-  const queryOptions = {
-    period1: startDate,
-    period2: endDate,
-    interval: '1d' as const,
-  }
-
   const results: Record<string, AssetClassPerformance> = {}
+  const fxCache = new Map<string, DatePricePoint[]>()
 
   await Promise.all(
     assetClasses.map(async (ac) => {
@@ -52,12 +48,11 @@ export async function buildAssetPerformanceData(
       if (!bmTicker) return
 
       try {
-        const data = (await yahooFinance.historical(bmTicker, queryOptions)) as any[]
-        
-        if (data.length < 2) return
+        const fetched = await fetchKrwPriceSeries(bmTicker, 'AUTO', startDate, endDate, fxCache)
+        if (fetched.points.length < 2) return
 
-        const dates = data.map((d) => format(d.date, 'yyyy-MM-dd'))
-        const prices = data.map((d) => d.adjClose)
+        const dates = fetched.points.map((d) => d.date)
+        const prices = fetched.points.map((d) => d.px)
 
         const returns = calculateReturns(prices)
         const cumReturns = calculateCumulativeReturns(returns)
