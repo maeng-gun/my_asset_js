@@ -119,6 +119,7 @@ export function AlmTpaBanner({
   const curBeta = computeEquityEqBeta(currentWeights, activeParams.betaEqMap)
   const saaBeta = computeEquityEqBeta(saaWeights, activeParams.betaEqMap)
   const taaBeta = computeEquityEqBeta(taaWeights, activeParams.betaEqMap)
+  const refBeta = computeEquityEqBeta(activeParams.refWeights, activeParams.betaEqMap)
 
   const refEqPct = activeParams.refPolicy.equityTotalPct
   const saaTol = activeParams.guardrails.saaBetaTolPct
@@ -224,14 +225,16 @@ export function AlmTpaBanner({
             <Activity className="w-3.5 h-3.5 shrink-0" />
             1층 Ref 주식등가 펀딩비율 (β_eq)
           </span>
-          <span className="text-[11px] text-slate-400 font-mono shrink-0">기준 {refEqPct.toFixed(1)}%</span>
+          <span className="text-[11px] text-slate-400 font-mono shrink-0">
+            기준 {refBeta.toFixed(2)}% (명목 {refEqPct.toFixed(0)}%)
+          </span>
         </div>
         <div className="grid grid-cols-3 gap-2 pt-0.5 font-mono text-center">
           <div className="bg-slate-950/70 rounded-lg p-1.5 border border-slate-800">
             <div className="text-[10px] text-slate-500 font-sans">현재</div>
             <div
               className={`text-xs font-bold ${
-                Math.abs(curBeta - refEqPct) > taaTol ? 'text-amber-400' : 'text-slate-200'
+                Math.abs(curBeta - refBeta) > taaTol ? 'text-amber-400' : 'text-slate-200'
               }`}
             >
               {curBeta.toFixed(2)}%
@@ -239,11 +242,11 @@ export function AlmTpaBanner({
           </div>
           <div className="bg-slate-950/70 rounded-lg p-1.5 border border-slate-800">
             <div className="text-[10px] text-slate-500 font-sans">
-              SAA ({refEqPct.toFixed(0)}±{saaTol})
+              SAA ({refBeta.toFixed(1)}±{saaTol})
             </div>
             <div
               className={`text-xs font-bold ${
-                Math.abs(saaBeta - refEqPct) > saaTol ? 'text-amber-400' : 'text-sky-400'
+                Math.abs(saaBeta - refBeta) > saaTol ? 'text-amber-400' : 'text-sky-400'
               }`}
             >
               {saaBeta.toFixed(2)}%
@@ -251,11 +254,11 @@ export function AlmTpaBanner({
           </div>
           <div className="bg-slate-950/70 rounded-lg p-1.5 border border-slate-800">
             <div className="text-[10px] text-slate-500 font-sans">
-              TAA ({refEqPct.toFixed(0)}±{taaTol})
+              TAA ({refBeta.toFixed(1)}±{taaTol})
             </div>
             <div
               className={`text-xs font-bold ${
-                Math.abs(taaBeta - refEqPct) > taaTol ? 'text-rose-400' : 'text-emerald-400'
+                Math.abs(taaBeta - refBeta) > taaTol ? 'text-rose-400' : 'text-emerald-400'
               }`}
             >
               {taaBeta.toFixed(2)}%

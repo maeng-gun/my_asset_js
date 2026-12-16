@@ -20,9 +20,9 @@ export const PARAMETER_DOMAIN_META: Record<
 > = {
   REF: {
     code: 'REF',
-    label: '1. Ref 파라미터',
-    shortLabel: 'Ref 모델',
-    description: '1층 기준 포트폴리오 규칙 (글라이드패스 연계 · 선진/신흥 분할 · 기준 채권)',
+    label: '1. Ref·공통 파라미터',
+    shortLabel: 'Ref·공통',
+    description: '1층 기준선(글라이드패스·DM:EM·기준채권) · 금리 · β_eq · 9대 BM · 시장 추정규칙',
   },
   SAA: {
     code: 'SAA',
@@ -34,13 +34,13 @@ export const PARAMETER_DOMAIN_META: Record<
     code: 'TAA',
     label: '3. TAA 파라미터',
     shortLabel: 'TAA 모델',
-    description: 'TAA 전술 한도 · 4축 거시지표(10Y Z-Score) · 9대 자산군 민감도',
+    description: 'TAA 전술 한도 · Z-Score 윈도우 · 4축 거시지표 · 9대 자산군 민감도',
   },
   COMMON: {
     code: 'COMMON',
-    label: '4. 공통·실행 파라미터',
-    shortLabel: '공통·실행',
-    description: 'BM·추정규칙·무위험금리·주식베타·리밸런싱 밴드·11계좌 IPS·솔버',
+    label: '4. 실행 파라미터',
+    shortLabel: '실행 규칙',
+    description: '비례 리밸런싱 밴드 · 11계좌 IPS 제약 · 절세 로케이션 솔버',
   },
 }
 
@@ -122,7 +122,15 @@ export function formatModelCode(
 }
 
 export function getDomainForParam(group: ParameterGroup, key: string): ParameterDomain {
-  if (group === 'ref_policy') return 'REF'
+  if (
+    group === 'ref_policy' ||
+    group === 'rates' ||
+    group === 'beta_eq' ||
+    group === 'benchmarks' ||
+    group === 'estimation_rules'
+  ) {
+    return 'REF'
+  }
   if (group === 'ltcma' || group === 'covariance') return 'SAA'
   if (group === 'taa_rules' || group === 'taa_sensitivity') return 'TAA'
   if (group === 'guardrails') {
@@ -174,9 +182,6 @@ export interface MarketEstimationConfig {
   volEwmaWeight: number
   ewmaLambda: number
   ewmaWindowYears: number
-  betaBenchmarkTicker: string
-  betaBenchmarkCurrency: BmCurrency
-  zScoreWindowYears: number
   taxRateInterest: number
   cashVolFloorPct: number
   htmVolCapPct: number
@@ -255,6 +260,7 @@ export interface AllocationParameterBundle {
   refPolicy: RefPolicyConfig
   refWeights: Weights9
   taaRules: {
+    zScoreWindowYears: number
     axisIndicators: {
       cycle: TaaIndicatorRule[]
       inflationRates: TaaIndicatorRule[]
@@ -479,8 +485,15 @@ export function hydrateParameterBundle(
   void glideDerivedEq
   const refWeights = buildRefWeightsFromPolicy(refPolicy)
 
-  // 8. TAA Rules
+  // 8. TAA Rules (zScoreWindowYears falls back to legacy estimation_rules.zScoreWindowYears for archived sets)
+  const estRawPre = requireRow('estimation_rules', 'market_estimation_config')
+    .value_json as Partial<MarketEstimationConfig> & { zScoreWindowYears?: number }
+  const zWindowRow = byKey.get(makeProvenanceKey('taa_rules', 'z_score_window_years', '_GLOBAL'))
+  const zScoreWindowYears = Number(
+    zWindowRow ? zWindowRow.value_json : estRawPre.zScoreWindowYears ?? 10
+  )
   const taaRules = {
+    zScoreWindowYears: Number.isFinite(zScoreWindowYears) && zScoreWindowYears > 0 ? zScoreWindowYears : 10,
     axisIndicators: {
       cycle: requireRow('taa_rules', 'axis_indicators', 'cycle').value_json as TaaIndicatorRule[],
       inflationRates: requireRow('taa_rules', 'axis_indicators', 'inflationRates')
@@ -592,9 +605,6 @@ export function hydrateParameterBundle(
     volEwmaWeight: Number(estRaw.volEwmaWeight),
     ewmaLambda: Number(estRaw.ewmaLambda),
     ewmaWindowYears: Number(estRaw.ewmaWindowYears),
-    betaBenchmarkTicker: String(estRaw.betaBenchmarkTicker),
-    betaBenchmarkCurrency: estRaw.betaBenchmarkCurrency || 'USD',
-    zScoreWindowYears: Number(estRaw.zScoreWindowYears),
     taxRateInterest: Number(estRaw.taxRateInterest),
     cashVolFloorPct: Number(estRaw.cashVolFloorPct),
     htmVolCapPct: Number(estRaw.htmVolCapPct),

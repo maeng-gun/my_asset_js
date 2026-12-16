@@ -347,6 +347,28 @@ export function computeOlsBeta(assetRets: number[], marketRets: number[]): numbe
   return Number((cov / varM).toFixed(2))
 }
 
+/**
+ * Build Ref composite equity return series by combining DM and EM returns
+ * according to ref_policy.dm_em_split_ratio so w_DM * beta_DM + w_EM * beta_EM == 1.00.
+ */
+export function buildRefEquityCompositeReturns(
+  dmRets: number[],
+  emRets: number[],
+  dmEmSplitRatio: { dm: number; em: number }
+): { returns: number[]; normDm: number; normEm: number } {
+  const dmRaw = Math.max(0, Number(dmEmSplitRatio?.dm) || 0)
+  const emRaw = Math.max(0, Number(dmEmSplitRatio?.em) || 0)
+  const ratioSum = dmRaw + emRaw
+  const normDm = ratioSum > 0 ? dmRaw / ratioSum : 1.0
+  const normEm = ratioSum > 0 ? emRaw / ratioSum : 0.0
+  const len = Math.min(dmRets.length, emRets.length)
+  const returns: number[] = []
+  for (let i = 0; i < len; i++) {
+    returns.push(normDm * (dmRets[i] || 0) + normEm * (emRets[i] || 0))
+  }
+  return { returns, normDm, normEm }
+}
+
 export function applyIndicatorTransform(
   points: TimedValuePoint[],
   transform: 'level' | 'yoy'
@@ -569,8 +591,9 @@ export async function runMarketParameterRefresh(
   const now = new Date()
   const todayStr = format(now, 'yyyy-MM-dd')
   const estCfg = activeBundle.estimationRules
+  const zWindowYears = activeBundle.taaRules.zScoreWindowYears
   const marketStart = format(subYears(now, estCfg.windowYears), 'yyyy-MM-dd')
-  const zStart = format(subYears(now, estCfg.zScoreWindowYears + 1), 'yyyy-MM-dd')
+  const zStart = format(subYears(now, zWindowYears + 1), 'yyyy-MM-dd')
   const fxCache = new Map<string, DatePricePoint[]>()
 
   const patches: ParameterRefreshPatch[] = []
@@ -587,15 +610,8 @@ export async function runMarketParameterRefresh(
     const seriesByKey: Record<string, DatePricePoint[]> = {}
     const assetMetaNotes: Record<string, string> = {}
 
-    const [betaBench, ...assetSeries] = await Promise.all([
-      fetchKrwPriceSeries(
-        estCfg.betaBenchmarkTicker,
-        estCfg.betaBenchmarkCurrency,
-        marketStart,
-        todayStr,
-        fxCache
-      ),
-      ...marketAssets.map(async (k) => {
+    const assetSeries = await Promise.all(
+      marketAssets.map(async (k) => {
         const bm = activeBundle.benchmarks[k]
         const primary = await fetchKrwPriceSeries(
           bm.primaryTicker,
@@ -616,8 +632,8 @@ export async function runMarketParameterRefresh(
           estCfg.minPrimaryCoverageRatio
         )
         return { key: k, bm, primary, proxy, stitched }
-      }),
-    ])
+      })
+    )
 
     for (const item of assetSeries) {
       seriesByKey[item.key] = item.stitched.points
@@ -626,7 +642,6 @@ export async function runMarketParameterRefresh(
         ? `${item.bm.primaryTicker}(${ccyTag})+${item.bm.proxyTicker} 백필`
         : `${item.bm.primaryTicker}(${ccyTag})`
     }
-    seriesByKey.__BETA_BM = betaBench.points
 
     const { dates: weeklyDates, returnsByKey: weeklyReturnsByKey } = buildWeeklyReturnsFromSeries(
       seriesByKey,
@@ -635,7 +650,17 @@ export async function runMarketParameterRefresh(
     )
     const { dates: monthlyDates, returnsByKey: monthlyReturnsByKey } =
       buildMonthlyReturnsFromSeries(seriesByKey, marketStart, todayStr)
-    const monthlyBetaBmRets = monthlyReturnsByKey.__BETA_BM || []
+    const {
+      returns: monthlyCompositeEqRets,
+      normDm,
+      normEm,
+    } = buildRefEquityCompositeReturns(
+      monthlyReturnsByKey['선진국주식'] || [],
+      monthlyReturnsByKey['신흥국주식'] || [],
+      activeBundle.refPolicy.dmEmSplitRatio
+    )
+    const dmPctLabel = Number((normDm * 100).toFixed(1)).toString()
+    const emPctLabel = Number((normEm * 100).toFixed(1)).toString()
     const ewmaWindowWeeks = Math.round(estCfg.ewmaWindowYears * 52)
     const weeklyWindowLabel = `${weeklyDates[0] || marketStart} ~ ${weeklyDates[weeklyDates.length - 1] || todayStr} (${weeklyDates.length}주)`
     const monthlyWindowLabel = `${monthlyDates[0] || marketStart} ~ ${monthlyDates[monthlyDates.length - 1] || todayStr} (${monthlyDates.length}개월)`
@@ -675,10 +700,10 @@ export async function runMarketParameterRefresh(
           yahooUpdatedCount++
         }
 
-        // Cross-timezone OLS beta_eq (5Y monthly KRW returns to eliminate KST-EST lag bias)
+        // Cross-timezone OLS beta_eq (5Y monthly KRW returns vs Ref DM:EM composite equity)
         const monthlyRets = monthlyReturnsByKey[k] || []
-        if (monthlyDates.length >= 12 && monthlyRets.length >= 12) {
-          let beta = computeOlsBeta(monthlyRets, monthlyBetaBmRets)
+        if (monthlyDates.length >= 12 && monthlyRets.length >= 12 && monthlyCompositeEqRets.length >= 12) {
+          let beta = computeOlsBeta(monthlyRets, monthlyCompositeEqRets)
           if (bm.volMode === 'htm_bond') {
             const scale = bm.htmVolScale ?? 0.55
             const betaCap = bm.htmBetaCap ?? 0.2
@@ -692,9 +717,9 @@ export async function runMarketParameterRefresh(
             value_json: beta,
             auto_proposed_json: beta,
             source_type: 'auto',
-            calc_rule: `${estCfg.betaBenchmarkTicker}(KRW) 대비 ${estCfg.windowYears}Y 월간 OLS 회귀베타 (KST-EST 시차 보정)`,
+            calc_rule: `Ref 합성주식(선진 ${dmPctLabel}%+신흥 ${emPctLabel}%, KRW) 대비 ${estCfg.windowYears}Y 월간 OLS 회귀베타 (KST-EST 시차 보정)`,
             data_window: monthlyWindowLabel,
-            source_ref: `Yahoo Finance: ${assetMetaNotes[k]} vs ${estCfg.betaBenchmarkTicker}(KRW)`,
+            source_ref: `Yahoo Finance: ${assetMetaNotes[k]} vs Ref합성(${assetMetaNotes['선진국주식'] ?? '선진국'}×${dmPctLabel}% + ${assetMetaNotes['신흥국주식'] ?? '신흥국'}×${emPctLabel}%)`,
           })
           yahooUpdatedCount++
         }
@@ -1006,7 +1031,7 @@ export async function runMarketParameterRefresh(
     value_json: latestAutoScorecard,
     auto_proposed_json: latestAutoScorecard,
     source_type: 'auto',
-    calc_rule: `${estCfg.zScoreWindowYears}년 z-score 가중합 → [-2, +2] 클리핑 · 0.5 반올림 (정책축은 수기)`,
+    calc_rule: `${zWindowYears}년 z-score 가중합 → [-2, +2] 클리핑 · 0.5 반올림 (정책축은 수기)`,
     data_window: `${zStart} ~ ${todayStr}`,
     source_ref: 'FRED · ECOS · Yahoo Finance',
   })

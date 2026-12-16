@@ -11,6 +11,7 @@ import {
   TpaRiskMetrics,
   Weights9,
   classifyLeafToMajor9,
+  computeEquityEqBeta,
   createZeroWeights9,
   isPensionSafeName,
 } from './alm-tpa-types'
@@ -1097,7 +1098,7 @@ export function computeCoreSatelliteXRay(input: {
   const refW = input.refWeights ?? params.refWeights
   const saaW = input.saaWeights ?? currentWeights9
   const taaW = input.taaWeights ?? currentWeights9
-  const targetBeta = params.refPolicy.equityTotalPct
+  const targetBeta = computeEquityEqBeta(refW, params.betaEqMap)
 
   return {
     totalEvalKrw: Math.round(totalEvalKrw),

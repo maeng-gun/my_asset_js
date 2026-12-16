@@ -140,18 +140,22 @@ export function TaaScorecardTab({
     () => computeEquityEqBeta(taaWeights, activeParams.betaEqMap),
     [taaWeights, activeParams.betaEqMap]
   )
+  const refBetaEqPct = useMemo(
+    () => computeEquityEqBeta(refWeights, activeParams.betaEqMap),
+    [refWeights, activeParams.betaEqMap]
+  )
   const taaRisk = useMemo(
     () =>
       evaluateTpaRiskMetrics(taaWeights, refWeights, activeParams, {
         ltcmaOverride: ltcmaInputs,
-        targetBetaEqPct: activeParams.refPolicy.equityTotalPct,
+        targetBetaEqPct: refBetaEqPct,
         betaTolerancePct: activeParams.guardrails.taaBetaTolPct,
         nonPensionDebtFloorPct: carveOutSummary?.nonPensionDebtFloorPct,
         nonPensionBufferPct: carveOutSummary?.nonPensionBufferPct,
         enforcePolicy: carveOutSummary?.enforcePolicy,
         carveOutEnabled: carveOutSummary?.carveOutEnabled,
       }),
-    [taaWeights, refWeights, activeParams, ltcmaInputs, carveOutSummary]
+    [taaWeights, refWeights, refBetaEqPct, activeParams, ltcmaInputs, carveOutSummary]
   )
 
   const corridors = useMemo(
@@ -166,6 +170,7 @@ export function TaaScorecardTab({
     const res = computeTaaFromScorecard(saaWeights, sc, activeParams, {
       minNonPensionDebtFloorPct,
       refWeightsOverride: refWeights,
+      targetBetaEqPct: refBetaEqPct,
     })
     setTaaWeights(res.weights9)
     toast.success(
@@ -306,10 +311,9 @@ export function TaaScorecardTab({
     }
   }, [currentTotalEval, currentAmounts, saaWeights, taaWeights])
 
-  const refEqPct = activeParams.refPolicy.equityTotalPct
   const taaBetaTolPct = activeParams.guardrails.taaBetaTolPct
-  const betaLow = Number((refEqPct - taaBetaTolPct).toFixed(1))
-  const betaHigh = Number((refEqPct + taaBetaTolPct).toFixed(1))
+  const betaLow = Number((refBetaEqPct - taaBetaTolPct).toFixed(1))
+  const betaHigh = Number((refBetaEqPct + taaBetaTolPct).toFixed(1))
 
   return (
     <div className="space-y-6">
@@ -491,7 +495,7 @@ export function TaaScorecardTab({
       <Card className="border-sky-500/20">
         <CardHeader
           title="2층-B 4축 매크로 TAA 스코어카드"
-          subtitle={`개별 자산군 SAA ±${activeParams.guardrails.taaMaxAssetTiltPct}%p · 총 주식등가 위험 ${activeParams.refPolicy.equityTotalPct}±${activeParams.guardrails.taaBetaTolPct}%p 한도 내 자동 틸트 산출`}
+          subtitle={`개별 자산군 SAA ±${activeParams.guardrails.taaMaxAssetTiltPct}%p · 총 주식등가 위험 ${refBetaEqPct.toFixed(2)}±${activeParams.guardrails.taaBetaTolPct}%p 한도 내 자동 틸트 산출`}
           action={
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -587,7 +591,7 @@ export function TaaScorecardTab({
             <div className="flex items-center gap-3 font-mono">
               <span
                 className={`px-2.5 py-1 rounded-lg border ${
-                  Math.abs(taaBeta - refEqPct) <= taaBetaTolPct
+                  Math.abs(taaBeta - refBetaEqPct) <= taaBetaTolPct
                     ? 'bg-emerald-950/40 text-emerald-300 border-emerald-700/40'
                     : 'bg-rose-950/40 text-rose-300 border-rose-700/40'
                 }`}

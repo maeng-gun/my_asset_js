@@ -954,9 +954,23 @@ export async function getParameterBundleForModels(
 
   if (valErr) throw new Error(`[getParameterBundleForModels:values] ${valErr.message}`)
 
+  const rawRows = (valRows || []) as ParameterValueRow[]
+  let scopedRows = rawRows
+  if (selectedIds.length > 1) {
+    const domainBySetId = new Map<number, ParameterDomain>()
+    for (const dom of ALL_PARAMETER_DOMAINS) {
+      const s = domainSets[dom]
+      if (s) domainBySetId.set(s.id, dom)
+    }
+    scopedRows = rawRows.filter((r) => {
+      const ownerDom = domainBySetId.get(r.set_id)
+      return ownerDom ? getDomainForParam(r.param_group, r.param_key) === ownerDom : true
+    })
+  }
+
   return hydrateParameterBundle(
     domainSets,
-    (valRows || []) as ParameterValueRow[],
+    scopedRows,
     almConfig,
     assAccountNames
   )

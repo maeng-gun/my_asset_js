@@ -75,6 +75,16 @@ export async function POST(req: NextRequest) {
       }
 
       const targetDomain = (targetDetail.set.domain || requestedDomain || 'COMMON') as ParameterDomain
+      if (targetDomain === 'COMMON') {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              '4. 실행 파라미터(리밸런싱 밴드 · 11계좌 IPS · 솔버)는 외부 시장 자동 갱신 대상이 아닙니다. 수기 편집 후 저장해 주세요.',
+          },
+          { status: 400 }
+        )
+      }
       const targetBundle = await getParameterBundleForModels({ [targetDomain]: targetSetId })
       if (!targetBundle) {
         return NextResponse.json(
@@ -180,6 +190,16 @@ export async function POST(req: NextRequest) {
     }
 
     const targetDomain: ParameterDomain = requestedDomain || 'SAA'
+    if (targetDomain === 'COMMON') {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            '4. 실행 파라미터(리밸런싱 밴드 · 11계좌 IPS · 솔버)는 외부 시장 자동 갱신 대상이 아닙니다. [초안 복사]로 수기 편집해 주세요.',
+        },
+        { status: 400 }
+      )
+    }
     const baseDomainSet = activeBundle.domainSets[targetDomain]
     const refreshResult = await runMarketParameterRefresh(activeBundle, almConfig)
     const domainPatches = refreshResult.patches.filter(

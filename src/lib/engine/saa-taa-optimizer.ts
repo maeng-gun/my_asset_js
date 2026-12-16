@@ -254,7 +254,8 @@ export function evaluateTpaRiskMetrics(
   const equityEqBetaPct = computeEquityEqBeta(weights, params.betaEqMap)
   const alerts: TpaRiskAlert[] = []
 
-  const targetBeta = options.targetBetaEqPct ?? params.refPolicy.equityTotalPct
+  const targetBeta = options.targetBetaEqPct ?? computeEquityEqBeta(refWeights, params.betaEqMap)
+  const nominalEqPct = params.refPolicy.equityTotalPct
   const betaTol = options.betaTolerancePct ?? params.guardrails.taaBetaTolPct
   if (Math.abs(equityEqBetaPct - targetBeta) > betaTol) {
     alerts.push({
@@ -272,7 +273,7 @@ export function evaluateTpaRiskMetrics(
     alerts.push({
       level: 'warning',
       code: 'TRACKING_ERROR_HIGH',
-      message: `레퍼런스(${targetBeta.toFixed(0)}:${(100 - targetBeta).toFixed(0)}) 대비 사전 추적오차 TE(${tePct.toFixed(2)}%)가 경보 상한(${teWarn.toFixed(1)}%)을 초과했습니다.`,
+      message: `레퍼런스(${nominalEqPct.toFixed(0)}:${(100 - nominalEqPct).toFixed(0)}) 대비 사전 추적오차 TE(${tePct.toFixed(2)}%)가 경보 상한(${teWarn.toFixed(1)}%)을 초과했습니다.`,
     })
   }
 
@@ -565,7 +566,7 @@ export function computeBlackLittermanSAA(
   const ltcma = options.ltcmaOverride ?? params.ltcma
   const refWeights = options.refWeightsOverride ?? params.refWeights
   const minDebtFloor = (options.minNonPensionDebtFloorPct ?? 0) / 100
-  const targetBetaPct = options.targetBetaEqPct ?? params.refPolicy.equityTotalPct
+  const targetBetaPct = options.targetBetaEqPct ?? computeEquityEqBeta(refWeights, params.betaEqMap)
   const betaTolPct = options.betaTolerancePct ?? params.guardrails.saaBetaTolPct
   const targetBeta = targetBetaPct / 100
   const betaTol = betaTolPct / 100
@@ -717,7 +718,8 @@ export function computeTaaFromScorecard(
   options: TaaScorecardOptions = {}
 ): TaaScorecardResult {
   const maxTilt = options.maxAssetTiltPct ?? params.guardrails.taaMaxAssetTiltPct
-  const refBeta = options.targetBetaEqPct ?? params.refPolicy.equityTotalPct
+  const refWeights = options.refWeightsOverride ?? params.refWeights
+  const refBeta = options.targetBetaEqPct ?? computeEquityEqBeta(refWeights, params.betaEqMap)
   const maxBetaDev = options.betaTolerancePct ?? params.guardrails.taaBetaTolPct
   const minDebtFloor = options.minNonPensionDebtFloorPct ?? 0
   const { axisSensitivity, axisWeights, tiltScaleMultiplier } = params.taaSensitivity
@@ -890,7 +892,7 @@ export function computeTaaFromScorecard(
 
   const riskMetrics = evaluateTpaRiskMetrics(
     finalWeights,
-    options.refWeightsOverride ?? params.refWeights,
+    refWeights,
     params,
     {
       targetBetaEqPct: refBeta,

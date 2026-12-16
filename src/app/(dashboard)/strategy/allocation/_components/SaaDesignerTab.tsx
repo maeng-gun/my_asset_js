@@ -15,6 +15,7 @@ import {
   MaturityBufferEnforcePolicy,
   Weights9,
   buildPeriodPreset,
+  computeEquityEqBeta,
   formatPolicyPeriodLabel,
   sumWeights9,
 } from '@/lib/engine/alm-tpa-types'
@@ -188,6 +189,10 @@ export function SaaDesignerTab({
   }
 
   const saaSum = useMemo(() => Number(sumWeights9(saaWeights).toFixed(2)), [saaWeights])
+  const refBetaEqPct = useMemo(
+    () => computeEquityEqBeta(refWeights, activeParams.betaEqMap),
+    [refWeights, activeParams.betaEqMap]
+  )
 
   const refRisk = useMemo(
     () =>
@@ -201,7 +206,7 @@ export function SaaDesignerTab({
     () =>
       evaluateTpaRiskMetrics(saaWeights, refWeights, activeParams, {
         ltcmaOverride: ltcmaInputs,
-        targetBetaEqPct: activeParams.refPolicy.equityTotalPct,
+        targetBetaEqPct: refBetaEqPct,
         betaTolerancePct: activeParams.guardrails.saaBetaTolPct,
         teWarnPct: activeParams.guardrails.teWarnPct,
         rcRatioWarn: activeParams.guardrails.rcRatioWarn,
@@ -211,13 +216,14 @@ export function SaaDesignerTab({
         carveOutEnabled: carveOutSummary?.carveOutEnabled,
         ...satelliteMetrics,
       }),
-    [saaWeights, refWeights, activeParams, ltcmaInputs, satelliteMetrics, carveOutSummary]
+    [saaWeights, refWeights, refBetaEqPct, activeParams, ltcmaInputs, satelliteMetrics, carveOutSummary]
   )
 
   const handleRunBlackLitterman = () => {
     const res = computeBlackLittermanSAA(activeParams, {
       ltcmaOverride: ltcmaInputs,
       refWeightsOverride: refWeights,
+      targetBetaEqPct: refBetaEqPct,
       minNonPensionDebtFloorPct,
     })
     setBlResult(res)
@@ -425,7 +431,7 @@ export function SaaDesignerTab({
         <Card className="border-amber-500/20">
           <CardHeader
             title="리스크 가드레일 경보판"
-            subtitle={`주식등가 β_eq(${activeParams.refPolicy.equityTotalPct}±${activeParams.guardrails.saaBetaTolPct}%p) · 위성/클러스터 하드캡 · 공분산 TE/RC 편중 점검`}
+            subtitle={`주식등가 β_eq(${refBetaEqPct.toFixed(2)}±${activeParams.guardrails.saaBetaTolPct}%p) · 위성/클러스터 하드캡 · 공분산 TE/RC 편중 점검`}
           />
           <CardBody className="space-y-2 max-h-[195px] overflow-auto">
             {saaRisk.alerts.length === 0 ? (
@@ -460,8 +466,8 @@ export function SaaDesignerTab({
           title="2층-A 세후 LTCMA & 제약조건부 블랙-리터만(BL) SAA 최적화"
           subtitle={
             minNonPensionDebtFloorPct > 0
-              ? `역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · 비연금 부채하한(${minNonPensionDebtFloorPct}%) & β_eq ${activeParams.refPolicy.equityTotalPct}±${activeParams.guardrails.saaBetaTolPct}%p 제약`
-              : `역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · β_eq ${activeParams.refPolicy.equityTotalPct}±${activeParams.guardrails.saaBetaTolPct}%p 제약`
+              ? `역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · 비연금 부채하한(${minNonPensionDebtFloorPct}%) & β_eq ${refBetaEqPct.toFixed(2)}±${activeParams.guardrails.saaBetaTolPct}%p 제약`
+              : `역최적화 균형수익률(Π) + LTCMA 뷰(Q) 베이즈 결합 · β_eq ${refBetaEqPct.toFixed(2)}±${activeParams.guardrails.saaBetaTolPct}%p 제약`
           }
           action={
             <div className="flex flex-wrap items-center gap-2">

@@ -8,6 +8,8 @@ import {
   CorridorRule,
   MAJOR_9_ASSETS,
   MAJOR_9_KEYS,
+  Major9Key,
+  computeEquityEqBeta,
   resolveGlidePathEquityPct,
 } from '@/lib/engine/alm-tpa-types'
 import {
@@ -25,6 +27,7 @@ import {
   ParameterValueRow,
   RefreshSourceStatus,
   TaaIndicatorRule,
+  buildRefWeightsFromPolicy,
   formatModelCode,
   getDomainForParam,
   makeProvenanceKey,
@@ -148,7 +151,6 @@ export function ParameterManagerTab({
   const subTab = controlledSubTab ?? internalSubTab
   const setSubTab = onSubTabChange ?? setInternalSubTab
   const activeDomain = subTabToDomain(subTab)
-  const [commonSection, setCommonSection] = useState<'market' | 'execution'>('market')
   const [draftsBySetId, setDraftsBySetId] = useState<
     Record<number, Record<string, ParameterValueUpdateItem>>
   >({})
@@ -465,7 +467,8 @@ export function ParameterManagerTab({
                       )
                     })}
                     <span className="text-[11px] text-slate-400 font-mono ml-1">
-                      · Ref {activeBundle.refPolicy.equityTotalPct}%
+                      · Ref {activeBundle.refPolicy.equityTotalPct}% (β_eq{' '}
+                      {computeEquityEqBeta(activeBundle.refWeights, activeBundle.betaEqMap).toFixed(2)}%)
                     </span>
                   </div>
                 ) : (
@@ -477,25 +480,27 @@ export function ParameterManagerTab({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={handleMarketRefresh}
-                disabled={isRefreshing || isSaving}
-                title={
-                  isEditable && currentSet
-                    ? '현재 초안의 1번 BM·추정규칙 및 4번 지표규칙을 자동 저장한 뒤 시장변수를 제자리 재산출합니다.'
-                    : '현재 Active 세트를 기준으로 외부 시세를 조회해 새 Proposed 초안을 생성합니다.'
-                }
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white shadow-lg shadow-sky-950/40 disabled:opacity-50 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-                {isRefreshing
-                  ? isEditable && currentSet
-                    ? '현재 초안 기준 재산출 중...'
-                    : '외부 데이터 추정 중...'
-                  : isEditable && currentSet
-                  ? '현재 초안 기준 재산출 (Yahoo·ECOS·FRED)'
-                  : '시장변수 자동 갱신 (새 초안 생성)'}
-              </button>
+              {activeDomain !== 'COMMON' && (
+                <button
+                  onClick={handleMarketRefresh}
+                  disabled={isRefreshing || isSaving}
+                  title={
+                    isEditable && currentSet
+                      ? '현재 초안의 Ref·BM·추정규칙 및 TAA 지표규칙을 자동 저장한 뒤 시장변수를 제자리 재산출합니다.'
+                      : '현재 Active 세트를 기준으로 외부 시세를 조회해 새 Proposed 초안을 생성합니다.'
+                  }
+                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white shadow-lg shadow-sky-950/40 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  {isRefreshing
+                    ? isEditable && currentSet
+                      ? '현재 초안 기준 재산출 중...'
+                      : '외부 데이터 추정 중...'
+                    : isEditable && currentSet
+                    ? '현재 초안 기준 재산출 (Yahoo·ECOS·FRED)'
+                    : '시장변수 자동 갱신 (새 초안 생성)'}
+                </button>
+              )}
 
               <button
                 onClick={handleManualClone}
@@ -861,6 +866,406 @@ export function ParameterManagerTab({
                   })()}
                 </CardBody>
               </Card>
+
+              <Card>
+                <CardHeader
+                  title="무위험 금리 & 9대 자산군 주식등가 베타 (rates + beta_eq)"
+                  subtitle="시장변수 자동갱신 시 ECOS CD91일물 세후 금리 및 Ref 합성주식(DM:EM) 대비 5Y 월간 OLS 회귀 β_eq가 자동 산출됩니다."
+                />
+                <CardBody className="space-y-4 text-xs">
+                  <div className="flex flex-wrap items-end justify-between gap-4">
+                    <div className="w-full max-w-xs">
+                      {(() => {
+                        const rRow = getRow('rates', 'risk_free_rate_pct')
+                        const rVal = Number(getVal<number>('rates', 'risk_free_rate_pct') ?? 0)
+                        const rAct = getActiveVal<number>('rates', 'risk_free_rate_pct')
+                        const rDiff = isDiffFromActive('rates', 'risk_free_rate_pct')
+                        return (
+                          <div
+                            className={`p-3 rounded-xl border ${
+                              rDiff
+                                ? 'bg-amber-950/20 border-amber-500/40'
+                                : 'bg-slate-950/60 border-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1 mb-1">
+                              <span className="text-slate-400 font-medium">무위험수익률(%)</span>
+                              <ProvenancePill row={rRow} />
+                            </div>
+                            <input
+                              type="number"
+                              step="0.01"
+                              disabled={!isEditable}
+                              value={rVal}
+                              onChange={(e) =>
+                                setVal('rates', 'risk_free_rate_pct', '_GLOBAL', parseFloat(e.target.value) || 0)
+                              }
+                              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono font-bold text-slate-100 disabled:opacity-60"
+                            />
+                            {rDiff && rAct !== undefined && (
+                              <div className="text-[10px] text-amber-300 font-mono mt-1">
+                                Active: {rAct}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })()}
+                    </div>
+
+                    {(() => {
+                      const eqTotal = Number(getVal<number>('ref_policy', 'equity_total_pct') ?? 75)
+                      const dmRaw = Number(dmEmRatio?.dm ?? 0.9)
+                      const emRaw = Number(dmEmRatio?.em ?? 0.1)
+                      const rSum = dmRaw + emRaw
+                      const normDm = rSum > 0 ? dmRaw / rSum : 1
+                      const normEm = rSum > 0 ? emRaw / rSum : 0
+                      const bondKey = (String(getVal<string>('ref_policy', 'bond_asset_key') || '시장형채권') as Major9Key)
+                      const betaDm = Number(getVal<number>('beta_eq', 'beta_eq', '선진국주식') ?? 0)
+                      const betaEm = Number(getVal<number>('beta_eq', 'beta_eq', '신흥국주식') ?? 0)
+                      const sleeveBeta = normDm * betaDm + normEm * betaEm
+                      const betaMapDraft = Object.fromEntries(
+                        MAJOR_9_KEYS.map((k) => [k, Number(getVal<number>('beta_eq', 'beta_eq', k) ?? 0)])
+                      ) as Record<Major9Key, number>
+                      const draftRefWeights = buildRefWeightsFromPolicy({
+                        equityTotalPct: eqTotal,
+                        dmEmSplitRatio: { dm: dmRaw, em: emRaw },
+                        bondAssetKey: bondKey,
+                      })
+                      const refTotalBeta = computeEquityEqBeta(draftRefWeights, betaMapDraft)
+                      const isConsistent = Math.abs(sleeveBeta - 1.0) <= 0.015
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                          <span
+                            className={`px-2.5 py-1.5 rounded-xl border ${
+                              isConsistent
+                                ? 'bg-emerald-950/40 text-emerald-300 border-emerald-700/40'
+                                : 'bg-amber-950/40 text-amber-300 border-amber-600/40'
+                            }`}
+                          >
+                            Ref 주식 슬리브 가중 β ({(normDm * 100).toFixed(1)}:{(normEm * 100).toFixed(1)}):{' '}
+                            <strong>{sleeveBeta.toFixed(3)}</strong>{' '}
+                            {isConsistent ? '· 정합 (1.00)' : '· 1.00 이탈 (재산출 권장)'}
+                          </span>
+                          <span className="px-2.5 py-1.5 rounded-xl bg-sky-950/40 text-sky-300 border border-sky-700/40">
+                            Ref 전체 실측 β_eq (SAA·TAA 기준선): <strong>{refTotalBeta.toFixed(2)}%</strong>
+                          </span>
+                        </div>
+                      )
+                    })()}
+                  </div>
+
+                  <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2.5">
+                    {MAJOR_9_ASSETS.map((asset) => {
+                      const k = asset.key
+                      const bRow = getRow('beta_eq', 'beta_eq', k)
+                      const bVal = Number(getVal<number>('beta_eq', 'beta_eq', k) ?? 0)
+                      const bAct = getActiveVal<number>('beta_eq', 'beta_eq', k)
+                      const bDiff = isDiffFromActive('beta_eq', 'beta_eq', k)
+                      return (
+                        <div
+                          key={k}
+                          className={`p-2.5 rounded-xl border ${
+                            bDiff
+                              ? 'bg-amber-950/20 border-amber-500/40'
+                              : 'bg-slate-950/60 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 mb-1">
+                            <span className="text-[11px] text-slate-300 truncate">{asset.shortLabel}</span>
+                            <ProvenancePill row={bRow} />
+                          </div>
+                          <input
+                            type="number"
+                            step="0.01"
+                            disabled={!isEditable}
+                            value={bVal}
+                            onChange={(e) =>
+                              setVal('beta_eq', 'beta_eq', k, parseFloat(e.target.value) || 0)
+                            }
+                            className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-right text-slate-100 disabled:opacity-60"
+                          />
+                          {bDiff && bAct !== undefined && (
+                            <div className="text-[10px] text-amber-300 font-mono mt-1">
+                              Active: {bAct}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </CardBody>
+              </Card>
+
+              <Card>
+                <CardHeader
+                  title="9대 자산군 벤치마크(BM) 티커 & 자동 원화(KRW) 환산 설정"
+                  subtitle="USD/JPY/EUR ETF(예: EEM, VNQ)로 변경해도 주간 변동성·월간 상관계수/β_eq·백테스트·성과귀속이 자동으로 KRW 환율(KRW=X)로 변환 계산됩니다."
+                />
+                <CardBody className="p-0 overflow-auto">
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead>
+                      <tr className="bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                        <th className="py-2.5 px-3">자산군</th>
+                        <th className="py-2.5 px-2">Primary Ticker</th>
+                        <th className="py-2.5 px-2">Primary 통화</th>
+                        <th className="py-2.5 px-2">Proxy Ticker (역사 보강)</th>
+                        <th className="py-2.5 px-2">Proxy 통화</th>
+                        <th className="py-2.5 px-2">변동성 모드</th>
+                        <th className="py-2.5 px-2 text-right">HTM 스케일 / β캡</th>
+                        <th className="py-2.5 px-3 text-center">출처</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {MAJOR_9_ASSETS.map((asset) => {
+                        const k = asset.key
+                        const cfg = getVal<BmAssetConfig>('benchmarks', 'bm_config', k)
+                        const row = getRow('benchmarks', 'bm_config', k)
+                        const diff = isDiffFromActive('benchmarks', 'bm_config', k)
+                        if (!cfg) return null
+                        return (
+                          <tr
+                            key={k}
+                            className={diff ? 'bg-amber-950/20' : 'hover:bg-slate-800/30'}
+                          >
+                            <td className="py-2 px-3 font-semibold text-slate-200 whitespace-nowrap">
+                              {asset.label}
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                disabled={!isEditable}
+                                value={cfg.primaryTicker}
+                                onChange={(e) =>
+                                  setVal('benchmarks', 'bm_config', k, {
+                                    ...cfg,
+                                    primaryTicker: e.target.value.trim(),
+                                  })
+                                }
+                                className="w-28 bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-sky-300 disabled:opacity-60"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <select
+                                disabled={!isEditable}
+                                value={cfg.primaryCurrency}
+                                onChange={(e) =>
+                                  setVal('benchmarks', 'bm_config', k, {
+                                    ...cfg,
+                                    primaryCurrency: e.target.value as BmCurrency,
+                                  })
+                                }
+                                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-slate-200 disabled:opacity-60"
+                              >
+                                {CURRENCY_OPTIONS.map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <input
+                                type="text"
+                                disabled={!isEditable}
+                                value={cfg.proxyTicker}
+                                onChange={(e) =>
+                                  setVal('benchmarks', 'bm_config', k, {
+                                    ...cfg,
+                                    proxyTicker: e.target.value.trim(),
+                                  })
+                                }
+                                className="w-28 bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-slate-200 disabled:opacity-60"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <select
+                                disabled={!isEditable}
+                                value={cfg.proxyCurrency}
+                                onChange={(e) =>
+                                  setVal('benchmarks', 'bm_config', k, {
+                                    ...cfg,
+                                    proxyCurrency: e.target.value as BmCurrency,
+                                  })
+                                }
+                                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-slate-200 disabled:opacity-60"
+                              >
+                                {CURRENCY_OPTIONS.map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <select
+                                disabled={!isEditable}
+                                value={cfg.volMode}
+                                onChange={(e) =>
+                                  setVal('benchmarks', 'bm_config', k, {
+                                    ...cfg,
+                                    volMode: e.target.value as BmAssetConfig['volMode'],
+                                  })
+                                }
+                                className="bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-slate-200 disabled:opacity-60"
+                              >
+                                <option value="market">market</option>
+                                <option value="htm_bond">htm_bond</option>
+                                <option value="cash">cash</option>
+                              </select>
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono whitespace-nowrap">
+                              {cfg.volMode === 'htm_bond' ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    step="0.05"
+                                    disabled={!isEditable}
+                                    title="HTM 변동성 축소 스케일 (htmVolScale)"
+                                    value={cfg.htmVolScale ?? 0}
+                                    onChange={(e) =>
+                                      setVal('benchmarks', 'bm_config', k, {
+                                        ...cfg,
+                                        htmVolScale: parseFloat(e.target.value) || 0,
+                                      })
+                                    }
+                                    className="w-14 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-right text-slate-100 disabled:opacity-60"
+                                  />
+                                  <span className="text-slate-500">/</span>
+                                  <input
+                                    type="number"
+                                    step="0.05"
+                                    disabled={!isEditable}
+                                    title="HTM β_eq 상한 (htmBetaCap)"
+                                    value={cfg.htmBetaCap ?? 0}
+                                    onChange={(e) =>
+                                      setVal('benchmarks', 'bm_config', k, {
+                                        ...cfg,
+                                        htmBetaCap: parseFloat(e.target.value) || 0,
+                                      })
+                                    }
+                                    className="w-14 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-right text-slate-100 disabled:opacity-60"
+                                  />
+                                </div>
+                              ) : (
+                                <span className="text-slate-500">-</span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-center">
+                              <ProvenancePill row={row} />
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </CardBody>
+              </Card>
+
+              {estRules && (
+                <Card>
+                  <CardHeader
+                    title="시장 추정 엔진 규칙 (estimation_rules.market_estimation_config)"
+                    subtitle="외부 데이터 자동 갱신 시 변동성·상관·Ref 합성주식 베타·세율·커버리지 임계값 산출 공식"
+                    action={
+                      <ProvenancePill row={getRow('estimation_rules', 'market_estimation_config')} />
+                    }
+                  />
+                  <CardBody className="space-y-5 text-xs">
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-semibold text-slate-300">
+                        ① 변동성 · 커버리지 규칙 (6개)
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                        {(
+                          [
+                            ['windowYears', '추정 윈도우(년)', '1'],
+                            ['volSampleWeight', '5Y 표본 가중치', '0.05'],
+                            ['volEwmaWeight', '1Y EWMA 가중치', '0.05'],
+                            ['ewmaLambda', 'EWMA 감쇄(λ)', '0.01'],
+                            ['ewmaWindowYears', 'EWMA 윈도우(년)', '0.5'],
+                            ['minPrimaryCoverageRatio', '최소 커버리지 비율', '0.05'],
+                          ] as const
+                        ).map(([field, label, stepVal]) => {
+                          const estDiff = isDiffFromActive(
+                            'estimation_rules',
+                            'market_estimation_config'
+                          )
+                          return (
+                            <div
+                              key={field}
+                              className={`p-3 rounded-xl border ${
+                                estDiff
+                                  ? 'bg-amber-950/20 border-amber-500/40'
+                                  : 'bg-slate-950/60 border-slate-800'
+                              }`}
+                            >
+                              <div className="text-slate-400 mb-1">{label}</div>
+                              <input
+                                type="number"
+                                step={stepVal}
+                                disabled={!isEditable}
+                                value={Number(estRules[field])}
+                                onChange={(e) =>
+                                  setVal('estimation_rules', 'market_estimation_config', '_GLOBAL', {
+                                    ...estRules,
+                                    [field]: parseFloat(e.target.value) || 0,
+                                  })
+                                }
+                                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-slate-100 disabled:opacity-60"
+                              />
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 pt-3 border-t border-slate-800/70">
+                      <div className="text-[11px] font-semibold text-slate-300">
+                        ② 세율 · 채권/현금 변동성 경계 (3개)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        {(
+                          [
+                            ['taxRateInterest', '이자소득 세율', '0.001'],
+                            ['cashVolFloorPct', '현금성 변동성 하한(%)', '0.1'],
+                            ['htmVolCapPct', '만기채 변동성 상한(%)', '0.1'],
+                          ] as const
+                        ).map(([field, label, stepVal]) => {
+                          const estDiff = isDiffFromActive(
+                            'estimation_rules',
+                            'market_estimation_config'
+                          )
+                          return (
+                            <div
+                              key={field}
+                              className={`p-3 rounded-xl border ${
+                                estDiff
+                                  ? 'bg-amber-950/20 border-amber-500/40'
+                                  : 'bg-slate-950/60 border-slate-800'
+                              }`}
+                            >
+                              <div className="text-slate-400 mb-1">{label}</div>
+                              <input
+                                type="number"
+                                step={stepVal}
+                                disabled={!isEditable}
+                                value={Number(estRules[field])}
+                                onChange={(e) =>
+                                  setVal('estimation_rules', 'market_estimation_config', '_GLOBAL', {
+                                    ...estRules,
+                                    [field]: parseFloat(e.target.value) || 0,
+                                  })
+                                }
+                                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-slate-100 disabled:opacity-60"
+                              />
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  </CardBody>
+                </Card>
+              )}
             </div>
           )}
 
@@ -1087,15 +1492,16 @@ export function ParameterManagerTab({
             <div className="space-y-6">
               <Card>
                 <CardHeader
-                  title="TAA 전술 한도 · 4축 가중치 · 틸트 스케일 (guardrails + taa_sensitivity)"
-                  subtitle="SAA 대비 최대 허용 이탈 범위, 4축 전술 스코어 합산 가중치(합계 1.00 권장) 및 틸트 증폭 배수"
+                  title="TAA 전술 한도 · Z-Score 윈도우 · 4축 가중치 · 틸트 스케일 (guardrails + taa_rules + taa_sensitivity)"
+                  subtitle="SAA 대비 최대 허용 이탈 범위, Z-Score 산출 기간, 4축 전술 스코어 합산 가중치(합계 1.00 권장) 및 틸트 증폭 배수"
                 />
                 <CardBody className="space-y-5 text-xs">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     {(
                       [
                         ['guardrails', 'taa_beta_tol_pct', 'TAA β_eq 허용오차(±%p)', '0.1'],
                         ['guardrails', 'taa_max_asset_tilt_pct', 'TAA 자산별 최대틸트(±%p)', '0.1'],
+                        ['taa_rules', 'z_score_window_years', 'Z-Score 윈도우(년)', '1'],
                         ['taa_sensitivity', 'tilt_scale_multiplier', '틸트 스케일 배수', '0.1'],
                       ] as const
                     ).map(([grp, key, label, stepVal]) => {
@@ -1464,423 +1870,9 @@ export function ParameterManagerTab({
             </div>
           )}
 
-          {/* SubTab 4: COMMON Domain (BM/Estimation/Rates/Beta + Corridor/IPS/Solver) */}
+          {/* SubTab 4: Execution Domain (Corridor / 11-Account IPS / Solver) */}
           {subTab === 'common' && (
             <div className="space-y-6">
-              <div className="flex items-center gap-2 bg-slate-950/80 p-1 rounded-xl border border-slate-800 w-fit text-xs">
-                <button
-                  type="button"
-                  onClick={() => setCommonSection('market')}
-                  className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
-                    commonSection === 'market'
-                      ? 'bg-sky-600/25 text-sky-300 border border-sky-500/40'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  BM · 추정규칙 · 금리 · β_eq
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCommonSection('execution')}
-                  className={`px-3 py-1.5 rounded-lg font-semibold transition cursor-pointer ${
-                    commonSection === 'execution'
-                      ? 'bg-emerald-600/25 text-emerald-300 border border-emerald-500/40'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  리밸런싱 밴드 · 11계좌 IPS · 솔버
-                </button>
-              </div>
-
-              {commonSection === 'market' && (
-                <div className="space-y-6">
-                  <Card>
-                    <CardHeader
-                      title="무위험 금리 & 9대 자산군 주식등가 베타 (rates + beta_eq)"
-                      subtitle="시장변수 자동갱신 시 ECOS CD91일물 세후 금리 및 ACWI 대비 5Y OLS 회귀 β_eq가 자동 산출됩니다."
-                    />
-                    <CardBody className="space-y-4 text-xs">
-                      <div className="max-w-xs">
-                        {(() => {
-                          const rRow = getRow('rates', 'risk_free_rate_pct')
-                          const rVal = Number(getVal<number>('rates', 'risk_free_rate_pct') ?? 0)
-                          const rAct = getActiveVal<number>('rates', 'risk_free_rate_pct')
-                          const rDiff = isDiffFromActive('rates', 'risk_free_rate_pct')
-                          return (
-                            <div
-                              className={`p-3 rounded-xl border ${
-                                rDiff
-                                  ? 'bg-amber-950/20 border-amber-500/40'
-                                  : 'bg-slate-950/60 border-slate-800'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-1 mb-1">
-                                <span className="text-slate-400 font-medium">무위험수익률(%)</span>
-                                <ProvenancePill row={rRow} />
-                              </div>
-                              <input
-                                type="number"
-                                step="0.01"
-                                disabled={!isEditable}
-                                value={rVal}
-                                onChange={(e) =>
-                                  setVal('rates', 'risk_free_rate_pct', '_GLOBAL', parseFloat(e.target.value) || 0)
-                                }
-                                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono font-bold text-slate-100 disabled:opacity-60"
-                              />
-                              {rDiff && rAct !== undefined && (
-                                <div className="text-[10px] text-amber-300 font-mono mt-1">
-                                  Active: {rAct}
-                                </div>
-                              )}
-                            </div>
-                          )
-                        })()}
-                      </div>
-
-                      <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2.5">
-                        {MAJOR_9_ASSETS.map((asset) => {
-                          const k = asset.key
-                          const bRow = getRow('beta_eq', 'beta_eq', k)
-                          const bVal = Number(getVal<number>('beta_eq', 'beta_eq', k) ?? 0)
-                          const bAct = getActiveVal<number>('beta_eq', 'beta_eq', k)
-                          const bDiff = isDiffFromActive('beta_eq', 'beta_eq', k)
-                          return (
-                            <div
-                              key={k}
-                              className={`p-2.5 rounded-xl border ${
-                                bDiff
-                                  ? 'bg-amber-950/20 border-amber-500/40'
-                                  : 'bg-slate-950/60 border-slate-800'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-1 mb-1">
-                                <span className="text-[11px] text-slate-300 truncate">{asset.shortLabel}</span>
-                                <ProvenancePill row={bRow} />
-                              </div>
-                              <input
-                                type="number"
-                                step="0.01"
-                                disabled={!isEditable}
-                                value={bVal}
-                                onChange={(e) =>
-                                  setVal('beta_eq', 'beta_eq', k, parseFloat(e.target.value) || 0)
-                                }
-                                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-right text-slate-100 disabled:opacity-60"
-                              />
-                              {bDiff && bAct !== undefined && (
-                                <div className="text-[10px] text-amber-300 font-mono mt-1">
-                                  Active: {bAct}
-                                </div>
-                              )}
-                            </div>
-                          )
-                        })}
-                      </div>
-                    </CardBody>
-                  </Card>
-
-                  <Card>
-                    <CardHeader
-                      title="9대 자산군 벤치마크(BM) 티커 & 자동 원화(KRW) 환산 설정"
-                      subtitle="USD/JPY/EUR ETF(예: EEM, VNQ)로 변경해도 주간 변동성·월간 상관계수/β_eq·백테스트·성과귀속이 자동으로 KRW 환율(KRW=X)로 변환 계산됩니다."
-                    />
-                    <CardBody className="p-0 overflow-auto">
-                      <table className="w-full text-xs text-left border-collapse">
-                        <thead>
-                          <tr className="bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
-                            <th className="py-2.5 px-3">자산군</th>
-                            <th className="py-2.5 px-2">Primary Ticker</th>
-                            <th className="py-2.5 px-2">Primary 통화</th>
-                            <th className="py-2.5 px-2">Proxy Ticker (역사 보강)</th>
-                            <th className="py-2.5 px-2">Proxy 통화</th>
-                            <th className="py-2.5 px-2">변동성 모드</th>
-                            <th className="py-2.5 px-2 text-right">HTM 스케일 / β캡</th>
-                            <th className="py-2.5 px-3 text-center">출처</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/60">
-                          {MAJOR_9_ASSETS.map((asset) => {
-                            const k = asset.key
-                            const cfg = getVal<BmAssetConfig>('benchmarks', 'bm_config', k)
-                            const row = getRow('benchmarks', 'bm_config', k)
-                            const diff = isDiffFromActive('benchmarks', 'bm_config', k)
-                            if (!cfg) return null
-                            return (
-                              <tr
-                                key={k}
-                                className={diff ? 'bg-amber-950/20' : 'hover:bg-slate-800/30'}
-                              >
-                                <td className="py-2 px-3 font-semibold text-slate-200 whitespace-nowrap">
-                                  {asset.label}
-                                </td>
-                                <td className="py-1.5 px-2">
-                                  <input
-                                    type="text"
-                                    disabled={!isEditable}
-                                    value={cfg.primaryTicker}
-                                    onChange={(e) =>
-                                      setVal('benchmarks', 'bm_config', k, {
-                                        ...cfg,
-                                        primaryTicker: e.target.value.trim(),
-                                      })
-                                    }
-                                    className="w-28 bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-sky-300 disabled:opacity-60"
-                                  />
-                                </td>
-                                <td className="py-1.5 px-2">
-                                  <select
-                                    disabled={!isEditable}
-                                    value={cfg.primaryCurrency}
-                                    onChange={(e) =>
-                                      setVal('benchmarks', 'bm_config', k, {
-                                        ...cfg,
-                                        primaryCurrency: e.target.value as BmCurrency,
-                                      })
-                                    }
-                                    className="bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-slate-200 disabled:opacity-60"
-                                  >
-                                    {CURRENCY_OPTIONS.map((c) => (
-                                      <option key={c} value={c}>
-                                        {c}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </td>
-                                <td className="py-1.5 px-2">
-                                  <input
-                                    type="text"
-                                    disabled={!isEditable}
-                                    value={cfg.proxyTicker}
-                                    onChange={(e) =>
-                                      setVal('benchmarks', 'bm_config', k, {
-                                        ...cfg,
-                                        proxyTicker: e.target.value.trim(),
-                                      })
-                                    }
-                                    className="w-28 bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-slate-200 disabled:opacity-60"
-                                  />
-                                </td>
-                                <td className="py-1.5 px-2">
-                                  <select
-                                    disabled={!isEditable}
-                                    value={cfg.proxyCurrency}
-                                    onChange={(e) =>
-                                      setVal('benchmarks', 'bm_config', k, {
-                                        ...cfg,
-                                        proxyCurrency: e.target.value as BmCurrency,
-                                      })
-                                    }
-                                    className="bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-slate-200 disabled:opacity-60"
-                                  >
-                                    {CURRENCY_OPTIONS.map((c) => (
-                                      <option key={c} value={c}>
-                                        {c}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </td>
-                                <td className="py-1.5 px-2">
-                                  <select
-                                    disabled={!isEditable}
-                                    value={cfg.volMode}
-                                    onChange={(e) =>
-                                      setVal('benchmarks', 'bm_config', k, {
-                                        ...cfg,
-                                        volMode: e.target.value as BmAssetConfig['volMode'],
-                                      })
-                                    }
-                                    className="bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-xs text-slate-200 disabled:opacity-60"
-                                  >
-                                    <option value="market">market</option>
-                                    <option value="htm_bond">htm_bond</option>
-                                    <option value="cash">cash</option>
-                                  </select>
-                                </td>
-                                <td className="py-1.5 px-2 text-right font-mono whitespace-nowrap">
-                                  {cfg.volMode === 'htm_bond' ? (
-                                    <div className="inline-flex items-center gap-1">
-                                      <input
-                                        type="number"
-                                        step="0.05"
-                                        disabled={!isEditable}
-                                        title="HTM 변동성 축소 스케일 (htmVolScale)"
-                                        value={cfg.htmVolScale ?? 0}
-                                        onChange={(e) =>
-                                          setVal('benchmarks', 'bm_config', k, {
-                                            ...cfg,
-                                            htmVolScale: parseFloat(e.target.value) || 0,
-                                          })
-                                        }
-                                        className="w-14 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-right text-slate-100 disabled:opacity-60"
-                                      />
-                                      <span className="text-slate-500">/</span>
-                                      <input
-                                        type="number"
-                                        step="0.05"
-                                        disabled={!isEditable}
-                                        title="HTM β_eq 상한 (htmBetaCap)"
-                                        value={cfg.htmBetaCap ?? 0}
-                                        onChange={(e) =>
-                                          setVal('benchmarks', 'bm_config', k, {
-                                            ...cfg,
-                                            htmBetaCap: parseFloat(e.target.value) || 0,
-                                          })
-                                        }
-                                        className="w-14 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-right text-slate-100 disabled:opacity-60"
-                                      />
-                                    </div>
-                                  ) : (
-                                    <span className="text-slate-500">-</span>
-                                  )}
-                                </td>
-                                <td className="py-2 px-3 text-center">
-                                  <ProvenancePill row={row} />
-                                </td>
-                              </tr>
-                            )
-                          })}
-                        </tbody>
-                      </table>
-                    </CardBody>
-                  </Card>
-
-                  {estRules && (
-                    <Card>
-                      <CardHeader
-                        title="시장 추정 엔진 규칙 (estimation_rules.market_estimation_config)"
-                        subtitle="외부 데이터 자동 갱신 시 변동성·상관·베타·Z-Score·세율·커버리지 임계값 산출 공식"
-                        action={
-                          <ProvenancePill row={getRow('estimation_rules', 'market_estimation_config')} />
-                        }
-                      />
-                      <CardBody className="space-y-5 text-xs">
-                        <div className="space-y-2">
-                          <div className="text-[11px] font-semibold text-slate-300">
-                            ① 변동성 · 베타 · 커버리지 규칙 (8개)
-                          </div>
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                            {(
-                              [
-                                ['windowYears', '추정 윈도우(년)', 'number', '1'],
-                                ['volSampleWeight', '5Y 표본 가중치', 'number', '0.05'],
-                                ['volEwmaWeight', '1Y EWMA 가중치', 'number', '0.05'],
-                                ['ewmaLambda', 'EWMA 감쇄(λ)', 'number', '0.01'],
-                                ['ewmaWindowYears', 'EWMA 윈도우(년)', 'number', '0.5'],
-                                ['betaBenchmarkTicker', '글로벌 β 기준 BM', 'text', undefined],
-                                ['betaBenchmarkCurrency', '글로벌 β 통화', 'currency', undefined],
-                                ['minPrimaryCoverageRatio', '최소 커버리지 비율', 'number', '0.05'],
-                              ] as const
-                            ).map(([field, label, inputKind, stepVal]) => {
-                              const estDiff = isDiffFromActive(
-                                'estimation_rules',
-                                'market_estimation_config'
-                              )
-                              return (
-                                <div
-                                  key={field}
-                                  className={`p-3 rounded-xl border ${
-                                    estDiff
-                                      ? 'bg-amber-950/20 border-amber-500/40'
-                                      : 'bg-slate-950/60 border-slate-800'
-                                  }`}
-                                >
-                                  <div className="text-slate-400 mb-1">{label}</div>
-                                  {inputKind === 'currency' ? (
-                                    <select
-                                      disabled={!isEditable}
-                                      value={estRules.betaBenchmarkCurrency}
-                                      onChange={(e) =>
-                                        setVal('estimation_rules', 'market_estimation_config', '_GLOBAL', {
-                                          ...estRules,
-                                          betaBenchmarkCurrency: e.target.value as BmCurrency,
-                                        })
-                                      }
-                                      className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-slate-100 disabled:opacity-60"
-                                    >
-                                      {CURRENCY_OPTIONS.map((c) => (
-                                        <option key={c} value={c}>
-                                          {c}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  ) : (
-                                    <input
-                                      type={inputKind}
-                                      step={stepVal}
-                                      disabled={!isEditable}
-                                      value={String(estRules[field])}
-                                      onChange={(e) =>
-                                        setVal('estimation_rules', 'market_estimation_config', '_GLOBAL', {
-                                          ...estRules,
-                                          [field]:
-                                            inputKind === 'number'
-                                              ? parseFloat(e.target.value) || 0
-                                              : e.target.value.trim(),
-                                        })
-                                      }
-                                      className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-slate-100 disabled:opacity-60"
-                                    />
-                                  )}
-                                </div>
-                              )
-                            })}
-                          </div>
-                        </div>
-
-                        <div className="space-y-2 pt-3 border-t border-slate-800/70">
-                          <div className="text-[11px] font-semibold text-slate-300">
-                            ② TAA Z-Score · 세율 · 채권/현금 변동성 경계 (4개)
-                          </div>
-                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                            {(
-                              [
-                                ['zScoreWindowYears', 'Z-Score 윈도우(년)', '1'],
-                                ['taxRateInterest', '이자소득 세율', '0.001'],
-                                ['cashVolFloorPct', '현금성 변동성 하한(%)', '0.1'],
-                                ['htmVolCapPct', '만기채 변동성 상한(%)', '0.1'],
-                              ] as const
-                            ).map(([field, label, stepVal]) => {
-                              const estDiff = isDiffFromActive(
-                                'estimation_rules',
-                                'market_estimation_config'
-                              )
-                              return (
-                                <div
-                                  key={field}
-                                  className={`p-3 rounded-xl border ${
-                                    estDiff
-                                      ? 'bg-amber-950/20 border-amber-500/40'
-                                      : 'bg-slate-950/60 border-slate-800'
-                                  }`}
-                                >
-                                  <div className="text-slate-400 mb-1">{label}</div>
-                                  <input
-                                    type="number"
-                                    step={stepVal}
-                                    disabled={!isEditable}
-                                    value={Number(estRules[field])}
-                                    onChange={(e) =>
-                                      setVal('estimation_rules', 'market_estimation_config', '_GLOBAL', {
-                                        ...estRules,
-                                        [field]: parseFloat(e.target.value) || 0,
-                                      })
-                                    }
-                                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-slate-100 disabled:opacity-60"
-                                  />
-                                </div>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      </CardBody>
-                    </Card>
-                  )}
-                </div>
-              )}
-
-              {commonSection === 'execution' && (
-                <div className="space-y-6">
               {corridorRule && (
                 <Card>
                   <CardHeader
@@ -2219,8 +2211,6 @@ export function ParameterManagerTab({
                   </div>
                 </CardBody>
               </Card>
-                </div>
-              )}
             </div>
           )}
         </>
