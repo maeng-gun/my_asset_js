@@ -12,6 +12,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  FolderOpen,
   Loader2,
   ShieldAlert,
   Sparkles,
@@ -20,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
+import { getDesktopAgentConfig, revealLocalFile } from '@/lib/agent/client'
 import { setHoldingsTab, setTradingTab } from '@/lib/stores/navigation-state'
 import type {
   AgentMessage,
@@ -90,9 +92,58 @@ function renderKatex(expr: string, displayMode: boolean): string {
   }
 }
 
-function renderInlineMarkdown(text: string): React.ReactNode[] {
+function renderEvidenceBadge(rawText: string, key: React.Key): React.ReactNode | null {
+  const match = rawText.trim().match(/^\[(Fact|Estimate|Opinion(?:\/[^\]\r\n]+)?)\]$/i)
+  if (!match) return null
+  const label = match[1]
+  const lowered = label.toLowerCase()
+  const badgeStyle = lowered === 'fact'
+    ? 'bg-sky-500/25 border border-sky-400/75 text-sky-200'
+    : lowered === 'estimate'
+    ? 'bg-amber-500/25 border border-amber-400/75 text-amber-200'
+    : 'bg-fuchsia-500/25 border border-fuchsia-400/75 text-fuchsia-200'
+
+  return (
+    <span
+      key={key}
+      className={`inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded-md font-sans font-bold text-[11px] leading-tight tracking-tight align-baseline ${badgeStyle}`}
+    >
+      [{label}]
+    </span>
+  )
+}
+
+function isLocalFileTarget(href: string): boolean {
+  return /^file:\/\//i.test(href) || /^[A-Za-z]:[\\/]/.test(href)
+}
+
+function extractBasenameFromTarget(target: string): string {
+  const withoutFragment = target.split('#')[0].split('?')[0]
+  let decoded = withoutFragment
+  try {
+    decoded = decodeURIComponent(withoutFragment)
+  } catch {
+    // keep raw segment if malformed percent encoding
+  }
+  const parts = decoded.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || target
+}
+
+function extractDisplayLabel(rawLabel: string, href: string): string {
+  const cleaned = rawLabel.trim().replace(/^`+|`+$/g, '')
+  if (!cleaned) return extractBasenameFromTarget(href)
+  if (/^(?:[A-Za-z]:[\\/]|\/|file:\/\/)/i.test(cleaned)) {
+    return extractBasenameFromTarget(cleaned)
+  }
+  return cleaned
+}
+
+function renderInlineMarkdown(
+  text: string,
+  onRevealFile?: (target: string) => void
+): React.ReactNode[] {
   const tokenRegex =
-    /(`[^`]+`|\*\*[^*]+\*\*|<br\s*\/?>|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\s)(?:[^$\n\\]|\\.)+?(?<!\s)(?<!\\)\$(?![0-9]))/gi
+    /(`[^`]+`|\*\*[^*]+\*\*|<br\s*\/?>|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\s)(?:[^$\n\\]|\\.)+?(?<!\s)(?<!\\)\$(?![0-9])|\[[^\]\r\n]+\]\((?:https?:\/\/|file:\/\/\/?|[A-Za-z]:[\\/])(?:[^()\r\n]|\((?:[^()\r\n]|\([^()\r\n]*\))*\))+\)|file:\/\/\/(?:[^\s()\]>]|(?:\((?:[^()\r\n]|\([^()\r\n]*\))*\)))+|\[(?:Fact|Estimate|Opinion(?:\/[^\]\r\n]+)?)\])/gi
   const parts = text.split(tokenRegex)
   return parts.map((part, idx) => {
     if (!part) return null
@@ -100,21 +151,76 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
       return <br key={idx} />
     }
     if (part.startsWith('`') && part.endsWith('`')) {
+      const inner = part.slice(1, -1)
+      const badge = renderEvidenceBadge(inner, idx)
+      if (badge) return badge
       return (
         <code
           key={idx}
           style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-all' }}
           className="px-1 py-0.5 rounded bg-slate-800/90 text-emerald-300 font-mono text-xs"
         >
-          {part.slice(1, -1)}
+          {inner}
         </code>
       )
     }
     if (part.startsWith('**') && part.endsWith('**')) {
       return (
         <strong key={idx} className="font-semibold text-slate-100">
-          {renderInlineMarkdown(part.slice(2, -2))}
+          {renderInlineMarkdown(part.slice(2, -2), onRevealFile)}
         </strong>
+      )
+    }
+    const evidenceBadge = renderEvidenceBadge(part, idx)
+    if (evidenceBadge) {
+      return evidenceBadge
+    }
+    const linkMatch = part.match(
+      /^\[([^\]\r\n]+)\]\(((?:https?:\/\/|file:\/\/\/?|[A-Za-z]:[\\/])(?:[^()\r\n]|\((?:[^()\r\n]|\([^()\r\n]*\))*\))+)\)$/i
+    )
+    if (linkMatch) {
+      const rawLabel = linkMatch[1]
+      const href = linkMatch[2].trim()
+      const displayLabel = extractDisplayLabel(rawLabel, href)
+      if (isLocalFileTarget(href)) {
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={() => onRevealFile?.(href)}
+            title={`탐색기에서 열기: ${displayLabel}`}
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded bg-slate-800/80 hover:bg-slate-700/90 border border-slate-700/80 hover:border-sky-400/50 text-sky-300 hover:text-sky-200 font-mono text-xs underline decoration-sky-400/50 underline-offset-2 cursor-pointer transition-colors align-baseline"
+          >
+            <FolderOpen className="w-3 h-3 shrink-0 text-sky-400" />
+            <span>{displayLabel}</span>
+          </button>
+        )
+      }
+      return (
+        <a
+          key={idx}
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-sky-300 hover:text-sky-200 underline decoration-sky-400/50 underline-offset-2 break-all"
+        >
+          {displayLabel}
+        </a>
+      )
+    }
+    if (/^file:\/\/\/(?:[^\s()\]>]|(?:\((?:[^()\r\n]|\([^()\r\n]*\))*\)))+$/i.test(part)) {
+      const displayLabel = extractBasenameFromTarget(part)
+      return (
+        <button
+          key={idx}
+          type="button"
+          onClick={() => onRevealFile?.(part)}
+          title={`탐색기에서 열기: ${displayLabel}`}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded bg-slate-800/80 hover:bg-slate-700/90 border border-slate-700/80 hover:border-sky-400/50 text-sky-300 hover:text-sky-200 font-mono text-xs underline decoration-sky-400/50 underline-offset-2 cursor-pointer transition-colors align-baseline"
+        >
+          <FolderOpen className="w-3 h-3 shrink-0 text-sky-400" />
+          <span>{displayLabel}</span>
+        </button>
       )
     }
     if (
@@ -154,7 +260,13 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
   })
 }
 
-function SimpleMarkdown({ content }: { content: string }) {
+function SimpleMarkdown({
+  content,
+  onRevealFile,
+}: {
+  content: string
+  onRevealFile?: (target: string) => void
+}) {
   const lines = content.split(/\r?\n/)
   const blocks: React.ReactNode[] = []
   let i = 0
@@ -244,7 +356,11 @@ function SimpleMarkdown({ content }: { content: string }) {
         i++
       }
       const colWeights = headers.map((h, cIdx) => {
-        const sampleLens = [h.length, ...rows.slice(0, 8).map((r) => (r[cIdx] || '').replace(/`|<br\s*\/?>/gi, '').length)]
+        const cleanCell = (raw: string) =>
+          raw
+            .replace(/\[([^\]\r\n]+)\]\((?:[^()\r\n]|\((?:[^()\r\n]|\([^()\r\n]*\))*\))+\)/g, '$1')
+            .replace(/`|<br\s*\/?>/gi, '')
+        const sampleLens = [cleanCell(h).length, ...rows.slice(0, 8).map((r) => cleanCell(r[cIdx] || '').length)]
         const maxLen = Math.max(...sampleLens, 1)
         return Math.min(Math.max(maxLen, 2), 28)
       })
@@ -266,7 +382,7 @@ function SimpleMarkdown({ content }: { content: string }) {
                     style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' }}
                     className="px-1.5 py-1.5 font-semibold border-b border-slate-800 align-top"
                   >
-                    {renderInlineMarkdown(h)}
+                    {renderInlineMarkdown(h, onRevealFile)}
                   </th>
                 ))}
               </tr>
@@ -280,7 +396,7 @@ function SimpleMarkdown({ content }: { content: string }) {
                       style={{ whiteSpace: 'normal', overflowWrap: 'anywhere', wordBreak: 'break-word' }}
                       className="px-1.5 py-1.5 text-slate-300 align-top"
                     >
-                      {renderInlineMarkdown(cell)}
+                      {renderInlineMarkdown(cell, onRevealFile)}
                     </td>
                   ))}
                 </tr>
@@ -304,7 +420,7 @@ function SimpleMarkdown({ content }: { content: string }) {
           : 'text-sm font-semibold text-sky-300 mt-1.5 mb-0.5'
       blocks.push(
         <div key={`h-${i}`} className={cls}>
-          {renderInlineMarkdown(headingMatch[2])}
+          {renderInlineMarkdown(headingMatch[2], onRevealFile)}
         </div>
       )
       i++
@@ -318,7 +434,7 @@ function SimpleMarkdown({ content }: { content: string }) {
           key={`bq-${i}`}
           className="my-1.5 pl-2.5 border-l-2 border-amber-500/70 text-sm text-amber-200/90 bg-amber-500/5 py-1 pr-2 rounded-r"
         >
-          {renderInlineMarkdown(line.replace(/^\s*>\s?/, ''))}
+          {renderInlineMarkdown(line.replace(/^\s*>\s?/, ''), onRevealFile)}
         </div>
       )
       i++
@@ -330,7 +446,7 @@ function SimpleMarkdown({ content }: { content: string }) {
       blocks.push(
         <div key={`li-${i}`} className="flex gap-1.5 text-sm text-slate-200 leading-relaxed pl-1">
           <span className="text-emerald-400">•</span>
-          <span>{renderInlineMarkdown(line.replace(/^\s*[-*]\s+/, ''))}</span>
+          <span>{renderInlineMarkdown(line.replace(/^\s*[-*]\s+/, ''), onRevealFile)}</span>
         </div>
       )
       i++
@@ -345,7 +461,7 @@ function SimpleMarkdown({ content }: { content: string }) {
 
     blocks.push(
       <p key={`p-${i}`} className="text-sm text-slate-200 leading-relaxed break-words [overflow-wrap:anywhere]">
-        {renderInlineMarkdown(line)}
+        {renderInlineMarkdown(line, onRevealFile)}
       </p>
     )
     i++
@@ -365,6 +481,20 @@ export function AgentMessageList({
 }) {
   const router = useRouter()
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({})
+
+  const handleRevealFile = async (target: string) => {
+    const cfg = getDesktopAgentConfig()
+    if (!cfg) {
+      toast.error('데스크톱 에이전트 연결을 찾을 수 없습니다.')
+      return
+    }
+    try {
+      await revealLocalFile(cfg, target)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '파일 위치를 열지 못했습니다.'
+      toast.error(msg)
+    }
+  }
 
   const handleDeeplink = (dl: EnvelopeDeeplink) => {
     if (dl.tab) {
@@ -520,7 +650,7 @@ export function AgentMessageList({
               {isUser ? (
                 <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
               ) : msg.content ? (
-                <SimpleMarkdown content={msg.content} />
+                <SimpleMarkdown content={msg.content} onRevealFile={handleRevealFile} />
               ) : (
                 <div className="flex items-center gap-1.5 text-xs text-slate-400 py-1">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />

@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Bell, Bot, MessageSquare, Plus, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Bell, Bot, Maximize2, MessageSquare, Minimize2, Plus, Trash2, X } from 'lucide-react'
 import { useAgent, useDesktopAgentGate } from '@/contexts/AgentContext'
 import type { AgentAlertItem } from '@/lib/agent/types'
 import { AgentComposer } from './AgentComposer'
@@ -21,6 +21,10 @@ export function AgentWingDrawer() {
     alertsSummary,
     isOpen,
     setIsOpen,
+    drawerWidth,
+    setDrawerWidth,
+    isExpanded,
+    setIsExpanded,
     sessions,
     activeSessionId,
     selectSession,
@@ -44,26 +48,38 @@ export function AgentWingDrawer() {
     composerFocusSeq,
   } = useAgent()
 
-  const [width, setWidth] = useState(460)
   const [showAlerts, setShowAlerts] = useState(false)
   const resizingRef = useRef(false)
 
   useEffect(() => {
+    const getMaxWidth = () => Math.max(360, Math.floor(window.innerWidth / 2))
+
     const onMove = (e: MouseEvent) => {
       if (!resizingRef.current) return
-      const next = Math.min(720, Math.max(360, window.innerWidth - e.clientX))
-      setWidth(next)
+      const next = Math.min(getMaxWidth(), Math.max(360, window.innerWidth - e.clientX))
+      setDrawerWidth(next)
     }
     const onUp = () => {
+      if (!resizingRef.current) return
       resizingRef.current = false
+      document.body.style.userSelect = ''
+      document.body.style.cursor = ''
+    }
+    const onWindowResize = () => {
+      const maxW = getMaxWidth()
+      if (drawerWidth > maxW) {
+        setDrawerWidth(maxW)
+      }
     }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
+    window.addEventListener('resize', onWindowResize)
     return () => {
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('resize', onWindowResize)
     }
-  }, [])
+  }, [drawerWidth, setDrawerWidth])
 
   const alertCount = alertsSummary?.count || 0
   const warnings = health?.warnings || []
@@ -114,22 +130,30 @@ export function AgentWingDrawer() {
         </button>
       )}
 
-      {/* Right Overlay Drawer (kept mounted to preserve scroll, composer, and UI state) */}
+      {/* Split Right Panel / Fullscreen Drawer (kept mounted to preserve scroll, composer, and UI state) */}
       <aside
         aria-hidden={!isOpen}
-        style={{ width: `${width}px` }}
-        className={`fixed top-0 right-0 h-screen z-50 flex-col bg-slate-950/98 backdrop-blur-md border-l border-slate-800 shadow-2xl shadow-black/70 ${
-          isOpen ? 'flex' : 'hidden'
-        }`}
+        style={isExpanded ? undefined : { width: `${drawerWidth}px` }}
+        className={
+          !isOpen
+            ? 'hidden'
+            : isExpanded
+            ? 'fixed inset-0 z-[60] flex flex-col w-screen h-screen bg-slate-950'
+            : 'sticky top-0 h-screen shrink-0 z-40 flex flex-col bg-slate-950/98 backdrop-blur-md border-l border-slate-800 shadow-2xl shadow-black/70'
+        }
       >
-          {/* Left resize handle */}
-          <div
-            onMouseDown={() => {
-              resizingRef.current = true
-            }}
-            className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-emerald-500/40 transition-colors"
-            title="드래그하여 너비 조절"
-          />
+          {/* Left resize handle (split mode only, up to 50% of window width) */}
+          {!isExpanded && (
+            <div
+              onMouseDown={() => {
+                resizingRef.current = true
+                document.body.style.userSelect = 'none'
+                document.body.style.cursor = 'ew-resize'
+              }}
+              className="absolute left-0 top-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-emerald-500/40 transition-colors z-10"
+              title="드래그하여 너비 조절 (최대 화면 절반)"
+            />
+          )}
 
           {/* Header */}
           <div className="px-3.5 py-2.5 border-b border-slate-800 bg-slate-900/80 space-y-2">
@@ -158,6 +182,15 @@ export function AgentWingDrawer() {
                 >
                   <Plus className="w-3 h-3" />
                   <span>새 대화</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsExpanded(!isExpanded)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+                  aria-label={isExpanded ? '분할 화면으로 접기' : '전체 화면으로 펼치기'}
+                  title={isExpanded ? '분할 화면으로 접기' : '전체 화면으로 펼치기'}
+                >
+                  {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                 </button>
                 <button
                   type="button"

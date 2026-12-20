@@ -92,6 +92,16 @@ export async function abortAgentChat(cfg: DesktopAgentConfig, sessionId: string)
   })
 }
 
+export async function revealLocalFile(
+  cfg: DesktopAgentConfig,
+  target: string
+): Promise<{ revealed: boolean; path?: string }> {
+  return fetchWithToken<{ revealed: boolean; path?: string }>(cfg, '/files/reveal', {
+    method: 'POST',
+    body: JSON.stringify({ target }),
+  })
+}
+
 export interface StreamChatCallbacks {
   onEvent: (eventName: string, data: Record<string, unknown>) => void
   onError: (err: Error) => void

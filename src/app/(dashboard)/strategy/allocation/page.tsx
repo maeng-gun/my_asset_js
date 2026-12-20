@@ -40,6 +40,7 @@ import {
   TaaScorecard4Axis,
   Weights9,
   buildPeriodPreset,
+  computeEquityEqBeta,
   createZeroWeights9,
   normalizeMaturityBufferPolicy,
   normalizeWeights9,
@@ -55,11 +56,18 @@ import {
   ParameterSetRow,
   ParameterValueRow,
   buildRefWeightsFromPolicy,
+  deriveGlidePathEquityPct,
+  formatModelCode,
 } from '@/lib/engine/parameter-types'
 import {
+  QuarterKey,
+  extractBoundModelOverrides,
+  getQuarterFromDate,
   resolveOperationalPoliciesAsOf,
+  resolvePoliciesForQuarter,
   resolvePolicyForDate,
 } from '@/lib/engine/policy-resolver'
+import { usePeriodBoundBundle } from '@/hooks/usePeriodBoundBundle'
 import { solveAccountLocation } from '@/lib/engine/location-solver'
 import { computeLookThroughFactorExposure } from '@/lib/engine/attribution-engine'
 import { Card, CardBody } from '@/components/ui/card'
@@ -67,10 +75,12 @@ import { ParameterManagerTab } from './_components/ParameterManagerTab'
 import { AlmTpaBanner } from './_components/AlmTpaBanner'
 import { PinnedRefAndRiskProfileSection } from './_components/PinnedRefAndRiskProfileSection'
 import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
+import { RefPortfolioTab } from './_components/RefPortfolioTab'
 import { PeriodFormState, SaaDesignerTab } from './_components/SaaDesignerTab'
 import { TaaScorecardTab } from './_components/TaaScorecardTab'
 import { AccountMatrixTab } from './_components/AccountMatrixTab'
 import { ExecutionSummaryTab } from './_components/ExecutionSummaryTab'
+import type { ExecutionTaaSelectorProps } from './_components/ExecutionTaaSelectorBar'
 import { AlertTriangle, CheckCircle2, Compass, Database, Grid, Sliders } from 'lucide-react'
 
 const TABS: TabItem[] = [
@@ -83,16 +93,21 @@ const TABS: TabItem[] = [
 
 type WorkspaceSubTab = 'params' | 'main'
 
-const LOCAL_STORAGE_KEY_OVERRIDES = 'myasset_rebalancing_matrix_overrides_v1'
+const LOCAL_STORAGE_KEY_OVERRIDES_V1 = 'myasset_rebalancing_matrix_overrides_v1'
+const LOCAL_STORAGE_KEY_OVERRIDES_V2 = 'myasset_rebalancing_matrix_overrides_v2'
+const LEGACY_V1_MIGRATION_SLOT = '__legacy_v1__'
 const EMPTY_OVERRIDES: Record<string, number> = {}
-let cachedOverridesRaw: string | null = null
-let cachedOverridesParsed: Record<string, number> = EMPTY_OVERRIDES
+const EMPTY_OVERRIDES_BY_TAA: Record<string, Record<string, number>> = {}
+let cachedV2Signature: string | null = null
+let cachedV2Parsed: Record<string, Record<string, number>> = EMPTY_OVERRIDES_BY_TAA
 const overrideListeners = new Set<() => void>()
 
 function subscribeOverrides(listener: () => void) {
   overrideListeners.add(listener)
   const onStorage = (e: StorageEvent) => {
-    if (e.key === LOCAL_STORAGE_KEY_OVERRIDES) listener()
+    if (e.key === LOCAL_STORAGE_KEY_OVERRIDES_V2 || e.key === LOCAL_STORAGE_KEY_OVERRIDES_V1) {
+      listener()
+    }
   }
   if (typeof window !== 'undefined') window.addEventListener('storage', onStorage)
   return () => {
@@ -101,35 +116,69 @@ function subscribeOverrides(listener: () => void) {
   }
 }
 
-function getOverridesSnapshot(): Record<string, number> {
-  if (typeof window === 'undefined') return EMPTY_OVERRIDES
+function getOverridesSnapshot(): Record<string, Record<string, number>> {
+  if (typeof window === 'undefined') return EMPTY_OVERRIDES_BY_TAA
   try {
-    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY_OVERRIDES)
-    if (raw === cachedOverridesRaw) return cachedOverridesParsed
-    cachedOverridesRaw = raw
-    cachedOverridesParsed = raw ? (JSON.parse(raw) as Record<string, number>) : EMPTY_OVERRIDES
-    return cachedOverridesParsed
+    const rawV2 = window.localStorage.getItem(LOCAL_STORAGE_KEY_OVERRIDES_V2)
+    const rawV1 = rawV2 ? null : window.localStorage.getItem(LOCAL_STORAGE_KEY_OVERRIDES_V1)
+    const sig = `${rawV2 ?? ''}|${rawV1 ?? ''}`
+    if (sig === cachedV2Signature) return cachedV2Parsed
+    cachedV2Signature = sig
+
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as Record<string, Record<string, number>>
+      cachedV2Parsed = parsed && typeof parsed === 'object' ? parsed : EMPTY_OVERRIDES_BY_TAA
+      return cachedV2Parsed
+    }
+    if (rawV1) {
+      const parsedV1 = JSON.parse(rawV1) as Record<string, number>
+      if (parsedV1 && typeof parsedV1 === 'object' && Object.keys(parsedV1).length > 0) {
+        cachedV2Parsed = { [LEGACY_V1_MIGRATION_SLOT]: parsedV1 }
+        return cachedV2Parsed
+      }
+    }
+    cachedV2Parsed = EMPTY_OVERRIDES_BY_TAA
+    return cachedV2Parsed
   } catch {
-    return EMPTY_OVERRIDES
+    return EMPTY_OVERRIDES_BY_TAA
   }
 }
 
-function getOverridesServerSnapshot(): Record<string, number> {
-  return EMPTY_OVERRIDES
+function getOverridesServerSnapshot(): Record<string, Record<string, number>> {
+  return EMPTY_OVERRIDES_BY_TAA
 }
 
-function writeOverridesStorage(next: Record<string, number>) {
+function writeOverridesStorage(
+  taaKey: string,
+  nextForTaa: Record<string, number>,
+  defaultMigrationKey: string
+) {
   if (typeof window === 'undefined') return
   try {
-    if (Object.keys(next).length === 0) {
-      window.localStorage.removeItem(LOCAL_STORAGE_KEY_OVERRIDES)
-      cachedOverridesRaw = null
-      cachedOverridesParsed = EMPTY_OVERRIDES
+    const currentSnapshot = getOverridesSnapshot()
+    const merged: Record<string, Record<string, number>> = { ...currentSnapshot }
+    if (merged[LEGACY_V1_MIGRATION_SLOT]) {
+      const legacyData = merged[LEGACY_V1_MIGRATION_SLOT]
+      delete merged[LEGACY_V1_MIGRATION_SLOT]
+      if (!merged[defaultMigrationKey] && Object.keys(legacyData).length > 0) {
+        merged[defaultMigrationKey] = legacyData
+      }
+    }
+    if (Object.keys(nextForTaa).length === 0) {
+      delete merged[taaKey]
     } else {
-      const raw = JSON.stringify(next)
-      window.localStorage.setItem(LOCAL_STORAGE_KEY_OVERRIDES, raw)
-      cachedOverridesRaw = raw
-      cachedOverridesParsed = next
+      merged[taaKey] = nextForTaa
+    }
+    window.localStorage.removeItem(LOCAL_STORAGE_KEY_OVERRIDES_V1)
+    if (Object.keys(merged).length === 0) {
+      window.localStorage.removeItem(LOCAL_STORAGE_KEY_OVERRIDES_V2)
+      cachedV2Signature = '|'
+      cachedV2Parsed = EMPTY_OVERRIDES_BY_TAA
+    } else {
+      const rawV2 = JSON.stringify(merged)
+      window.localStorage.setItem(LOCAL_STORAGE_KEY_OVERRIDES_V2, rawV2)
+      cachedV2Signature = `${rawV2}|`
+      cachedV2Parsed = merged
     }
   } catch {
     // ignore
@@ -147,6 +196,7 @@ function midpointDate(startDate: string, endDate: string): string {
 export default function AllocationStrategyPage() {
   const queryClient = useQueryClient()
   const [activeTab, setActiveTab] = useState('taa')
+  const [refSubTab, setRefSubTab] = useState<WorkspaceSubTab>('main')
   const [saaSubTab, setSaaSubTab] = useState<WorkspaceSubTab>('main')
   const [taaSubTab, setTaaSubTab] = useState<WorkspaceSubTab>('main')
   const [matrixSubTab, setMatrixSubTab] = useState<WorkspaceSubTab>('main')
@@ -165,7 +215,7 @@ export default function AllocationStrategyPage() {
       : 'COMMON'
 
   const isViewingParams =
-    activeTab === 'ref' ||
+    (activeTab === 'ref' && refSubTab === 'params') ||
     (activeTab === 'saa' && saaSubTab === 'params') ||
     (activeTab === 'taa' && taaSubTab === 'params') ||
     (activeTab === 'matrix' && matrixSubTab === 'params')
@@ -199,7 +249,7 @@ export default function AllocationStrategyPage() {
       return (await res.json()) as { liabilities: LiabilityWithSummary[] }
     },
   })
-  const liabilities = liabilitiesRes?.liabilities ?? []
+  const liabilities = useMemo(() => liabilitiesRes?.liabilities ?? [], [liabilitiesRes])
 
   const { data: cashflowSchedules = [] } = useQuery({
     queryKey: ['alm-cashflow-schedules'],
@@ -434,8 +484,20 @@ export default function AllocationStrategyPage() {
       notes: '',
     }
 
+    const defaultRefPreset = buildPeriodPreset('annual', currentYear)
     const defaultSaaPreset = buildPeriodPreset('annual', currentYear)
     const defaultTaaPreset = buildPeriodPreset('quarterly', currentYear, currentQuarter)
+    const refRow = operationalSummary.ref.policyId
+      ? allocationPolicies.find((p) => p.id === operationalSummary.ref.policyId)
+      : undefined
+    const defaultRefEqPct = refRow
+      ? Number(
+          (
+            Number(refRow.weights_9?.선진국주식 || 0) +
+            Number(refRow.weights_9?.신흥국주식 || 0)
+          ).toFixed(2)
+        )
+      : deriveGlidePathEquityPct(almConfig, currentYear) ?? activeBundle.refPolicy.equityTotalPct
 
     return {
       refWeights: operationalSummary.ref.weights9,
@@ -445,6 +507,16 @@ export default function AllocationStrategyPage() {
       ltcmaInputs: saaRow?.ltcma_inputs || activeBundle.ltcma,
       scorecard: taaRow?.taa_scorecard || defaultScorecard,
       corridorRule: saaRow?.corridor_rule || activeBundle.corridorRule,
+      refAppliedEquityPctDefault: defaultRefEqPct,
+      refFormDefault: {
+        id: refRow?.id ?? null,
+        startDate: refRow?.start_date?.slice(0, 10) ?? defaultRefPreset.startDate,
+        endDate: refRow?.end_date?.slice(0, 10) ?? defaultRefPreset.endDate,
+        periodLabel: refRow?.period_label ?? defaultRefPreset.periodLabel,
+        parameterSetId:
+          refRow?.parameter_set_id ?? activeBundle.domainSets?.REF?.id ?? activeBundle.set.id,
+        rationale: refRow?.rationale ?? '',
+      } as PeriodFormState,
       saaFormDefault: {
         id: saaRow?.id ?? null,
         startDate: saaRow?.start_date?.slice(0, 10) ?? defaultSaaPreset.startDate,
@@ -464,8 +536,10 @@ export default function AllocationStrategyPage() {
         rationale: taaRow?.rationale ?? '',
       } as PeriodFormState,
     }
-  }, [allocationPolicies, activeBundle, operationalSummary, currentYear, currentQuarter])
+  }, [allocationPolicies, almConfig, activeBundle, operationalSummary, currentYear, currentQuarter])
 
+  const [refFormDraft, setRefFormDraft] = useState<PeriodFormState | null>(null)
+  const [refEquityPctDraft, setRefEquityPctDraft] = useState<number | null>(null)
   const [saaFormDraft, setSaaFormDraft] = useState<PeriodFormState | null>(null)
   const [taaFormDraft, setTaaFormDraft] = useState<PeriodFormState | null>(null)
   const [saaDraft, setSaaDraft] = useState<Weights9 | null>(null)
@@ -474,6 +548,15 @@ export default function AllocationStrategyPage() {
   const [scorecardDraft, setScorecardDraft] = useState<TaaScorecard4Axis | null>(null)
   const [isSaving, setIsSaving] = useState(false)
 
+  const refForm: PeriodFormState = refFormDraft ??
+    dbPolicyDefaults?.refFormDefault ?? {
+      id: null,
+      startDate: `${currentYear}-01-01`,
+      endDate: `${currentYear}-12-31`,
+      periodLabel: `${currentYear}`,
+      parameterSetId: null,
+      rationale: '',
+    }
   const saaForm: PeriodFormState = saaFormDraft ??
     dbPolicyDefaults?.saaFormDefault ?? {
       id: null,
@@ -493,32 +576,227 @@ export default function AllocationStrategyPage() {
       rationale: '',
     }
 
-  // Load bound parameter model overrides when user edits a historical/future period bound to a specific SAA/TAA model
-  const boundSaaId = saaForm.parameterSetId ?? undefined
-  const boundTaaId = taaForm.parameterSetId ?? undefined
-  const needsBoundBundle = Boolean(
-    activeBundle &&
-      ((boundSaaId && boundSaaId !== activeBundle.domainSets?.SAA?.id) ||
-        (boundTaaId && boundTaaId !== activeBundle.domainSets?.TAA?.id))
+  // Context 1: Today operational period-bound parameter bundle (Top 4 boxes)
+  const todayModelOverrides = useMemo(
+    () => extractBoundModelOverrides(operationalSummary),
+    [operationalSummary]
   )
+  const { bundle: todayBoundBundle } = usePeriodBoundBundle(activeBundle, todayModelOverrides)
+  const todayOperationalParams = todayBoundBundle ?? activeBundle
 
-  const { data: boundBundle = null } = useQuery({
-    queryKey: ['bound-parameter-bundle', boundSaaId ?? null, boundTaaId ?? null],
-    queryFn: async () =>
-      (await getParameterBundleForModels({
-        SAA: boundSaaId,
-        TAA: boundTaaId,
-      })) as AllocationParameterBundle | null,
-    enabled: needsBoundBundle,
-  })
+  // Context 2: Row 2 Quarter Comparison (DB-confirmed policies + bound models, decoupled from tab drafts)
+  const currentQuarterKey: QuarterKey = useMemo(
+    () => getQuarterFromDate(todayStr),
+    [todayStr]
+  )
+  const [selectedQuarterOverride, setSelectedQuarterOverride] = useState<QuarterKey | null>(null)
+  const selectedComparisonQuarter = selectedQuarterOverride ?? currentQuarterKey
 
-  const effectiveParams = (needsBoundBundle && boundBundle ? boundBundle : activeBundle) ?? activeBundle
+  const availableComparisonYears = useMemo(() => {
+    const yrs = new Set<number>([currentYear - 1, currentYear, currentYear + 1])
+    for (const p of allocationPolicies) {
+      const sy = parseInt((p.start_date || p.effective_date || '').slice(0, 4), 10)
+      const ey = parseInt((p.end_date || p.start_date || p.effective_date || '').slice(0, 4), 10)
+      if (Number.isFinite(sy)) {
+        yrs.add(sy - 1)
+        yrs.add(sy)
+        yrs.add(sy + 1)
+      }
+      if (Number.isFinite(ey)) {
+        yrs.add(ey)
+        yrs.add(ey + 1)
+      }
+    }
+    return Array.from(yrs).sort((a, b) => a - b)
+  }, [allocationPolicies, currentYear])
+
+  const quarterSummaryPre = useMemo(() => {
+    if (!activeBundle) return null
+    return resolvePoliciesForQuarter(
+      selectedComparisonQuarter.year,
+      selectedComparisonQuarter.quarter,
+      {
+        policies: allocationPolicies,
+        almConfig,
+        refPolicy: activeBundle.refPolicy,
+        parameterSets,
+      }
+    )
+  }, [selectedComparisonQuarter, allocationPolicies, almConfig, activeBundle, parameterSets])
+
+  const quarterModelOverrides = useMemo(
+    () => extractBoundModelOverrides(quarterSummaryPre),
+    [quarterSummaryPre]
+  )
+  const { bundle: quarterBoundBundle, isFetching: isQuarterBundleFetching } =
+    usePeriodBoundBundle(activeBundle, quarterModelOverrides)
+  const quarterParams = quarterBoundBundle ?? activeBundle
+
+  const quarterSummary = useMemo(() => {
+    if (!quarterParams) return null
+    return resolvePoliciesForQuarter(
+      selectedComparisonQuarter.year,
+      selectedComparisonQuarter.quarter,
+      {
+        policies: allocationPolicies,
+        almConfig,
+        refPolicy: quarterParams.refPolicy,
+        parameterSets,
+      }
+    )
+  }, [quarterParams, selectedComparisonQuarter, allocationPolicies, almConfig, parameterSets])
+
+  const quarterLtcma = useMemo(() => {
+    if (!quarterParams) return null
+    const saaRow = quarterSummary?.saa.policyId
+      ? allocationPolicies.find((p) => p.id === quarterSummary.saa.policyId)
+      : undefined
+    return saaRow?.ltcma_inputs ?? quarterParams.ltcma
+  }, [quarterParams, quarterSummary, allocationPolicies])
+
+  // Context 3: Tab 1 (Ref workspace) bound REF bundle
+  const { bundle: refBoundBundle, isFetching: isRefBundleFetching } = usePeriodBoundBundle(
+    activeBundle,
+    { REF: refForm.parameterSetId }
+  )
+  const refWorkspaceParams = refBoundBundle ?? activeBundle
+  const refAppliedEquityPct =
+    refEquityPctDraft ??
+    dbPolicyDefaults?.refAppliedEquityPctDefault ??
+    refWorkspaceParams?.refPolicy.equityTotalPct ??
+    60
+
+  // Context 4: Tab 2 (SAA workspace) REF + SAA bound bundle
+  const resolvedRefForSaaPre = useMemo(() => {
+    if (!activeBundle) return null
+    const mid = midpointDate(saaForm.startDate, saaForm.endDate)
+    return resolvePolicyForDate(
+      mid,
+      'REF',
+      {
+        policies: allocationPolicies,
+        almConfig,
+        refPolicy: activeBundle.refPolicy,
+        parameterSets,
+      },
+      'operational'
+    )
+  }, [activeBundle, saaForm.startDate, saaForm.endDate, allocationPolicies, almConfig, parameterSets])
+
+  const { bundle: saaBoundBundle, isFetching: isSaaBundleFetching } = usePeriodBoundBundle(
+    activeBundle,
+    {
+      REF: resolvedRefForSaaPre?.parameterSetId,
+      SAA: saaForm.parameterSetId,
+    }
+  )
+  const saaWorkspaceParams = saaBoundBundle ?? activeBundle
+
+  const resolvedRefForSaaPeriod = useMemo(() => {
+    if (!saaWorkspaceParams) return null
+    const mid = midpointDate(saaForm.startDate, saaForm.endDate)
+    return resolvePolicyForDate(
+      mid,
+      'REF',
+      {
+        policies: allocationPolicies,
+        almConfig,
+        refPolicy: saaWorkspaceParams.refPolicy,
+        parameterSets,
+      },
+      'operational'
+    )
+  }, [saaWorkspaceParams, saaForm.startDate, saaForm.endDate, allocationPolicies, almConfig, parameterSets])
+
+  // Context 5: Tab 3 (TAA workspace) REF + SAA + TAA bound bundle
+  const resolvedRefForTaaPre = useMemo(() => {
+    if (!activeBundle) return null
+    const mid = midpointDate(taaForm.startDate, taaForm.endDate)
+    return resolvePolicyForDate(
+      mid,
+      'REF',
+      {
+        policies: allocationPolicies,
+        almConfig,
+        refPolicy: activeBundle.refPolicy,
+        parameterSets,
+      },
+      'operational'
+    )
+  }, [activeBundle, taaForm.startDate, taaForm.endDate, allocationPolicies, almConfig, parameterSets])
+
+  const resolvedSaaForTaaPre = useMemo(() => {
+    if (!activeBundle) return null
+    const mid = midpointDate(taaForm.startDate, taaForm.endDate)
+    return resolvePolicyForDate(
+      mid,
+      'SAA',
+      {
+        policies: allocationPolicies,
+        almConfig,
+        refPolicy: activeBundle.refPolicy,
+        parameterSets,
+      },
+      'operational'
+    )
+  }, [activeBundle, taaForm.startDate, taaForm.endDate, allocationPolicies, almConfig, parameterSets])
+
+  const { bundle: taaBoundBundle, isFetching: isTaaBundleFetching } = usePeriodBoundBundle(
+    activeBundle,
+    {
+      REF: resolvedRefForTaaPre?.parameterSetId,
+      SAA: resolvedSaaForTaaPre?.parameterSetId,
+      TAA: taaForm.parameterSetId,
+    }
+  )
+  const taaWorkspaceParams = taaBoundBundle ?? activeBundle
+
+  const resolvedRefForTaaPeriod = useMemo(() => {
+    if (!taaWorkspaceParams) return null
+    const mid = midpointDate(taaForm.startDate, taaForm.endDate)
+    return resolvePolicyForDate(
+      mid,
+      'REF',
+      {
+        policies: allocationPolicies,
+        almConfig,
+        refPolicy: taaWorkspaceParams.refPolicy,
+        parameterSets,
+      },
+      'operational'
+    )
+  }, [taaWorkspaceParams, taaForm.startDate, taaForm.endDate, allocationPolicies, almConfig, parameterSets])
+
+  const resolvedSaaForTaaPeriod = useMemo(() => {
+    if (!taaWorkspaceParams) return null
+    const mid = midpointDate(taaForm.startDate, taaForm.endDate)
+    return resolvePolicyForDate(
+      mid,
+      'SAA',
+      {
+        policies: allocationPolicies,
+        almConfig,
+        refPolicy: taaWorkspaceParams.refPolicy,
+        parameterSets,
+      },
+      'operational'
+    )
+  }, [taaWorkspaceParams, taaForm.startDate, taaForm.endDate, allocationPolicies, almConfig, parameterSets])
 
   const corridorRule: CorridorRule =
     dbPolicyDefaults?.corridorRule ?? { max_abs_pct: 0, min_abs_pct: 0, relative_ratio: 0 }
   const saaWeights = saaDraft ?? dbPolicyDefaults?.saaWeights ?? createZeroWeights9()
   const taaWeights = taaDraft ?? dbPolicyDefaults?.taaWeights ?? createZeroWeights9()
-  const ltcmaInputs = ltcmaDraft ?? dbPolicyDefaults?.ltcmaInputs ?? effectiveParams?.ltcma ?? null
+  const ltcmaInputs =
+    ltcmaDraft ?? dbPolicyDefaults?.ltcmaInputs ?? saaWorkspaceParams?.ltcma ?? null
+  const ltcmaInputsForTaa = useMemo(() => {
+    if (!taaWorkspaceParams) return ltcmaInputs
+    const matchedSaaRow = resolvedSaaForTaaPeriod?.policyId
+      ? allocationPolicies.find((p) => p.id === resolvedSaaForTaaPeriod.policyId)
+      : undefined
+    return matchedSaaRow?.ltcma_inputs ?? taaWorkspaceParams.ltcma
+  }, [taaWorkspaceParams, resolvedSaaForTaaPeriod, allocationPolicies, ltcmaInputs])
+
   const scorecard: TaaScorecard4Axis =
     scorecardDraft ??
     dbPolicyDefaults?.scorecard ?? {
@@ -529,48 +807,33 @@ export default function AllocationStrategyPage() {
       policyEvent: 0,
     }
 
-  // Resolve Ref matching selected SAA period midpoint
-  const resolvedRefForSaaPeriod = useMemo(() => {
-    if (!effectiveParams) return null
-    const mid = midpointDate(saaForm.startDate, saaForm.endDate)
-    return resolvePolicyForDate(
-      mid,
-      'REF',
-      {
-        policies: allocationPolicies,
-        almConfig,
-        refPolicy: effectiveParams.refPolicy,
-        parameterSets,
-      },
-      'operational'
-    )
-  }, [effectiveParams, saaForm.startDate, saaForm.endDate, allocationPolicies, almConfig, parameterSets])
-
-  const refWeights = resolvedRefForSaaPeriod?.weights9 ?? dbPolicyDefaults?.refWeights ?? createZeroWeights9()
-  const refSourceLabel =
-    resolvedRefForSaaPeriod?.periodLabel ?? dbPolicyDefaults?.refSourceLabel ?? '글라이드패스'
-
-  // Resolve SAA matching selected TAA period midpoint
-  const resolvedSaaForTaaPeriod = useMemo(() => {
-    if (!effectiveParams) return null
-    const mid = midpointDate(taaForm.startDate, taaForm.endDate)
-    return resolvePolicyForDate(
-      mid,
-      'SAA',
-      {
-        policies: allocationPolicies,
-        almConfig,
-        refPolicy: effectiveParams.refPolicy,
-        parameterSets,
-      },
-      'operational'
-    )
-  }, [effectiveParams, taaForm.startDate, taaForm.endDate, allocationPolicies, almConfig, parameterSets])
+  const refWeightsForSaa =
+    resolvedRefForSaaPeriod?.weights9 ?? dbPolicyDefaults?.refWeights ?? createZeroWeights9()
+  const refWeightsForTaa =
+    resolvedRefForTaaPeriod?.weights9 ?? dbPolicyDefaults?.refWeights ?? createZeroWeights9()
 
   const taaBaselineSaaWeights =
     resolvedSaaForTaaPeriod?.policyId && resolvedSaaForTaaPeriod.policyId === saaForm.id
       ? saaWeights
       : resolvedSaaForTaaPeriod?.weights9 ?? saaWeights
+
+  const setRefForm = useCallback(
+    (next: PeriodFormState | ((prev: PeriodFormState) => PeriodFormState)) => {
+      setRefFormDraft((prev) => {
+        const base = prev ??
+          dbPolicyDefaults?.refFormDefault ?? {
+            id: null,
+            startDate: `${currentYear}-01-01`,
+            endDate: `${currentYear}-12-31`,
+            periodLabel: `${currentYear}`,
+            parameterSetId: null,
+            rationale: '',
+          }
+        return typeof next === 'function' ? next(base) : next
+      })
+    },
+    [dbPolicyDefaults, currentYear]
+  )
 
   const setSaaForm = useCallback(
     (next: PeriodFormState | ((prev: PeriodFormState) => PeriodFormState)) => {
@@ -796,10 +1059,48 @@ export default function AllocationStrategyPage() {
         setTaaSubTab('main')
         toast.info(`[${pol.period_label}] TAA 정책을 편집기에 불러왔습니다.`)
       } else {
-        toast.info(`[${pol.period_label}] Ref 기간 스냅샷 (표 확인·삭제 가능)`)
+        setRefFormDraft({
+          id: pol.id ?? null,
+          startDate: (pol.start_date || pol.effective_date).slice(0, 10),
+          endDate: (pol.end_date || pol.effective_date).slice(0, 10),
+          periodLabel: pol.period_label || '',
+          parameterSetId: pol.parameter_set_id ?? activeBundle?.domainSets?.REF?.id ?? null,
+          rationale: pol.rationale || '',
+        })
+        const eqPct = Number(
+          (
+            Number(pol.weights_9?.선진국주식 || 0) +
+            Number(pol.weights_9?.신흥국주식 || 0)
+          ).toFixed(2)
+        )
+        setRefEquityPctDraft(eqPct)
+        setActiveTab('ref')
+        setRefSubTab('main')
+        toast.info(`[${pol.period_label}] Ref 기간 정책을 편집기에 불러왔습니다.`)
       }
     },
     [activeBundle]
+  )
+
+  const handleNewRefPeriod = useCallback(
+    (presetYear = currentYear) => {
+      const preset = buildPeriodPreset('annual', presetYear)
+      const glideEq =
+        deriveGlidePathEquityPct(almConfig, presetYear) ??
+        refWorkspaceParams?.refPolicy.equityTotalPct ??
+        60
+      setRefFormDraft({
+        id: null,
+        startDate: preset.startDate,
+        endDate: preset.endDate,
+        periodLabel: preset.periodLabel,
+        parameterSetId: activeBundle?.domainSets?.REF?.id ?? null,
+        rationale: `${preset.periodLabel} 연간 1층 Ref 기준선`,
+      })
+      setRefEquityPctDraft(glideEq)
+      toast.info(`${preset.periodLabel} 신규 Ref 기간 초안을 열었습니다.`)
+    },
+    [currentYear, almConfig, refWorkspaceParams, activeBundle]
   )
 
   const handleNewSaaPeriod = useCallback(
@@ -814,10 +1115,10 @@ export default function AllocationStrategyPage() {
         rationale: `${preset.periodLabel} 연간 장기 SAA`,
       })
       setSaaDraft({ ...(operationalSummary?.saa.weights9 ?? saaWeights) })
-      setLtcmaDraft(effectiveParams?.ltcma ?? null)
+      setLtcmaDraft(saaWorkspaceParams?.ltcma ?? null)
       toast.info(`${preset.periodLabel} 신규 SAA 기간 초안을 열었습니다.`)
     },
-    [currentYear, activeBundle, operationalSummary, saaWeights, effectiveParams]
+    [currentYear, activeBundle, operationalSummary, saaWeights, saaWorkspaceParams]
   )
 
   const handleNewTaaQuarter = useCallback(
@@ -845,8 +1146,83 @@ export default function AllocationStrategyPage() {
     [currentYear, currentQuarter, activeBundle, operationalSummary, taaWeights]
   )
 
+  const handleChangeSaaModel = useCallback(
+    async (nextId: number | null) => {
+      setSaaForm((prev) => ({ ...prev, parameterSetId: nextId }))
+      if (!nextId) return
+      try {
+        const bundle = await getParameterBundleForModels({ SAA: nextId })
+        if (bundle?.ltcma) {
+          setLtcmaDraft(bundle.ltcma)
+          const model = parameterSets.find((s) => s.id === nextId)
+          toast.info(
+            `${model ? formatModelCode(model) : `#${nextId}`} 모델의 세후 LTCMA를 반영했습니다.`
+          )
+        }
+      } catch {
+        // usePeriodBoundBundle still loads the bound bundle
+      }
+    },
+    [setSaaForm, parameterSets]
+  )
+
+  const handleSaveRefPolicy = async () => {
+    const paramsToUse = refWorkspaceParams ?? activeBundle
+    if (!paramsToUse) {
+      toast.error('활성화된 모델 파라미터 세트가 없어 저장할 수 없습니다.')
+      return
+    }
+    const weights = buildRefWeightsFromPolicy({
+      ...paramsToUse.refPolicy,
+      equityTotalPct: refAppliedEquityPct,
+    })
+    const refSum = sumWeights9(weights)
+    if (Math.abs(refSum - 100) > 0.05) {
+      toast.error(`Ref 비중 합계(${refSum.toFixed(2)}%)가 100.00%여야 저장할 수 있습니다.`)
+      return
+    }
+    setIsSaving(true)
+    const toastId = 'save-ref-policy'
+    toast.loading(`[${refForm.periodLabel}] Ref 기간 정책 저장 중...`, { id: toastId })
+    try {
+      const refSetId = refForm.parameterSetId ?? paramsToUse.domainSets.REF.id
+      const saved = await upsertAllocationPolicy({
+        id: refForm.id,
+        policyType: 'REF',
+        startDate: refForm.startDate,
+        endDate: refForm.endDate,
+        periodLabel: refForm.periodLabel,
+        parameterSetId: refSetId,
+        weights9: weights,
+        corridorRule,
+        betaEqMap: paramsToUse.betaEqMap,
+        rationale: refForm.rationale,
+        mirrorAlloTable: false,
+      })
+      toast.success(`[${saved.period_label}] Ref 정책이 저장되었습니다!`, { id: toastId })
+      setRefFormDraft({
+        id: saved.id ?? null,
+        startDate: saved.start_date.slice(0, 10),
+        endDate: saved.end_date.slice(0, 10),
+        periodLabel: saved.period_label,
+        parameterSetId: saved.parameter_set_id ?? null,
+        rationale: saved.rationale ?? '',
+      })
+      setRefEquityPctDraft(null)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['allocation-policies'] }),
+        queryClient.invalidateQueries({ queryKey: ['allo-table-rows'] }),
+      ])
+    } catch (err: unknown) {
+      toast.error(`Ref 저장 오류: ${err instanceof Error ? err.message : '실패'}`, { id: toastId })
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
   const handleSaveSaaPolicy = async () => {
-    if (!effectiveParams) {
+    const paramsToUse = saaWorkspaceParams ?? activeBundle
+    if (!paramsToUse) {
       toast.error('활성화된 모델 파라미터 세트가 없어 저장할 수 없습니다.')
       return
     }
@@ -888,11 +1264,11 @@ export default function AllocationStrategyPage() {
         startDate: saaForm.startDate,
         endDate: saaForm.endDate,
         periodLabel: saaForm.periodLabel,
-        parameterSetId: saaForm.parameterSetId ?? effectiveParams.domainSets.SAA.id,
+        parameterSetId: saaForm.parameterSetId ?? paramsToUse.domainSets.SAA.id,
         weights9: saaWeights,
         corridorRule,
-        betaEqMap: effectiveParams.betaEqMap,
-        ltcmaInputs: ltcmaInputs ?? effectiveParams.ltcma,
+        betaEqMap: paramsToUse.betaEqMap,
+        ltcmaInputs: ltcmaInputs ?? paramsToUse.ltcma,
         rationale: saaForm.rationale,
       })
       toast.success(`[${saved.period_label}] SAA 정책이 저장되었습니다!`, { id: toastId })
@@ -918,7 +1294,8 @@ export default function AllocationStrategyPage() {
   }
 
   const handleSaveTaaPolicy = async () => {
-    if (!effectiveParams) {
+    const paramsToUse = taaWorkspaceParams ?? activeBundle
+    if (!paramsToUse) {
       toast.error('활성화된 모델 파라미터 세트가 없어 저장할 수 없습니다.')
       return
     }
@@ -960,10 +1337,10 @@ export default function AllocationStrategyPage() {
         startDate: taaForm.startDate,
         endDate: taaForm.endDate,
         periodLabel: taaForm.periodLabel,
-        parameterSetId: taaForm.parameterSetId ?? effectiveParams.domainSets.TAA.id,
+        parameterSetId: taaForm.parameterSetId ?? paramsToUse.domainSets.TAA.id,
         weights9: taaWeights,
         corridorRule,
-        betaEqMap: effectiveParams.betaEqMap,
+        betaEqMap: paramsToUse.betaEqMap,
         taaScorecard: scorecard,
         rationale: taaForm.rationale,
       })
@@ -989,44 +1366,14 @@ export default function AllocationStrategyPage() {
     }
   }
 
-  const handleSaveRefOverride = async (form: PeriodFormState) => {
-    if (!activeBundle) return
-    setIsSaving(true)
-    const toastId = 'save-ref-policy'
-    toast.loading(`[${form.periodLabel}] Ref 기간 스냅샷 저장 중...`, { id: toastId })
-    try {
-      const refSetId = form.parameterSetId ?? activeBundle.domainSets.REF.id
-      const refBundle =
-        refSetId && refSetId !== activeBundle.domainSets.REF.id
-          ? await getParameterBundleForModels({ REF: refSetId })
-          : activeBundle
-      const weights = buildRefWeightsFromPolicy((refBundle ?? activeBundle).refPolicy)
-      await upsertAllocationPolicy({
-        id: form.id,
-        policyType: 'REF',
-        startDate: form.startDate,
-        endDate: form.endDate,
-        periodLabel: form.periodLabel,
-        parameterSetId: refSetId,
-        weights9: weights,
-        corridorRule,
-        betaEqMap: activeBundle.betaEqMap,
-        rationale: form.rationale,
-        mirrorAlloTable: false,
-      })
-      toast.success(`[${form.periodLabel}] Ref 기간 스냅샷이 저장되었습니다.`, { id: toastId })
-      await queryClient.invalidateQueries({ queryKey: ['allocation-policies'] })
-    } catch (err: unknown) {
-      toast.error(`Ref 저장 오류: ${err instanceof Error ? err.message : '실패'}`, { id: toastId })
-    } finally {
-      setIsSaving(false)
-    }
-  }
-
   const handleDeletePolicy = async (id: number) => {
     setIsSaving(true)
     try {
       await deleteAllocationPolicy(id)
+      if (refFormDraft?.id === id) {
+        setRefFormDraft(null)
+        setRefEquityPctDraft(null)
+      }
       if (saaFormDraft?.id === id) setSaaFormDraft(null)
       if (taaFormDraft?.id === id) setTaaFormDraft(null)
       toast.success('기간 정책을 삭제했습니다.')
@@ -1038,43 +1385,144 @@ export default function AllocationStrategyPage() {
     }
   }
 
-  // 4. Matrix & Solver state
-  const [matrixStrategy, setMatrixStrategy] = useState<'TAA' | 'SAA'>('TAA')
+  // Context 6: Matrix & Execution Summary (TAA-only + selectable TAA period, per-TAA overrides v2)
+  const taaPoliciesSorted = useMemo(
+    () =>
+      allocationPolicies
+        .filter((p) => p.policy_type === 'TAA')
+        .sort((a, b) => (b.start_date || '').localeCompare(a.start_date || '')),
+    [allocationPolicies]
+  )
+  const defaultOperationalTaaId =
+    operationalSummary?.taa.policyId ?? taaPoliciesSorted[0]?.id ?? null
+  const [selectedExecutionTaaIdState, setSelectedExecutionTaaIdState] = useState<number | null>(
+    null
+  )
+  const selectedExecutionTaaId = useMemo(() => {
+    if (
+      selectedExecutionTaaIdState !== null &&
+      taaPoliciesSorted.some((p) => p.id === selectedExecutionTaaIdState)
+    ) {
+      return selectedExecutionTaaIdState
+    }
+    return defaultOperationalTaaId
+  }, [selectedExecutionTaaIdState, taaPoliciesSorted, defaultOperationalTaaId])
+
+  const selectedExecutionTaaPolicy = useMemo(
+    () => taaPoliciesSorted.find((p) => p.id === selectedExecutionTaaId) ?? null,
+    [taaPoliciesSorted, selectedExecutionTaaId]
+  )
+  const executionTaaKey =
+    selectedExecutionTaaId !== null ? String(selectedExecutionTaaId) : 'fallback'
+  const defaultExecutionTaaKey =
+    defaultOperationalTaaId !== null ? String(defaultOperationalTaaId) : 'fallback'
+
+  const resolvedRefForExecTaa = useMemo(() => {
+    if (!activeBundle) return null
+    const mid = selectedExecutionTaaPolicy
+      ? midpointDate(
+          selectedExecutionTaaPolicy.start_date || selectedExecutionTaaPolicy.effective_date,
+          selectedExecutionTaaPolicy.end_date || selectedExecutionTaaPolicy.effective_date
+        )
+      : todayStr
+    return resolvePolicyForDate(
+      mid,
+      'REF',
+      {
+        policies: allocationPolicies,
+        almConfig,
+        refPolicy: activeBundle.refPolicy,
+        parameterSets,
+      },
+      'operational'
+    )
+  }, [
+    activeBundle,
+    selectedExecutionTaaPolicy,
+    todayStr,
+    allocationPolicies,
+    almConfig,
+    parameterSets,
+  ])
+
+  const { bundle: executionBoundBundle } = usePeriodBoundBundle(activeBundle, {
+    REF: resolvedRefForExecTaa?.parameterSetId,
+    TAA: selectedExecutionTaaPolicy?.parameter_set_id,
+  })
+  const executionParams = executionBoundBundle ?? activeBundle
+
+  const executionTargetWeights = useMemo(
+    () =>
+      selectedExecutionTaaPolicy
+        ? normalizeWeights9(selectedExecutionTaaPolicy.weights_9)
+        : operationalSummary?.taa.weights9 ?? taaWeights,
+    [selectedExecutionTaaPolicy, operationalSummary, taaWeights]
+  )
+
   const [solverMode, setSolverMode] = useState<'no_sell' | 'tax_min_full'>('tax_min_full')
-  const matrixOverrides = useSyncExternalStore(
+  const overridesByTaaMap = useSyncExternalStore(
     subscribeOverrides,
     getOverridesSnapshot,
     getOverridesServerSnapshot
   )
-  const [lastSolverResult, setLastSolverResult] = useState<AccountLocationResult | null>(null)
+  const matrixOverrides = useMemo(() => {
+    const direct = overridesByTaaMap[executionTaaKey]
+    if (direct) return direct
+    if (executionTaaKey === defaultExecutionTaaKey && overridesByTaaMap[LEGACY_V1_MIGRATION_SLOT]) {
+      return overridesByTaaMap[LEGACY_V1_MIGRATION_SLOT]
+    }
+    return EMPTY_OVERRIDES
+  }, [overridesByTaaMap, executionTaaKey, defaultExecutionTaaKey])
+
+  const overrideCountByTaaKey = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const [k, map] of Object.entries(overridesByTaaMap)) {
+      if (k === LEGACY_V1_MIGRATION_SLOT) {
+        if (!counts[defaultExecutionTaaKey]) {
+          counts[defaultExecutionTaaKey] = Object.keys(map || {}).length
+        }
+      } else {
+        counts[k] = Object.keys(map || {}).length
+      }
+    }
+    return counts
+  }, [overridesByTaaMap, defaultExecutionTaaKey])
+
+  const [lastSolverResultsByTaaKey, setLastSolverResultsByTaaKey] = useState<
+    Record<string, AccountLocationResult>
+  >({})
+  const lastSolverResult = lastSolverResultsByTaaKey[executionTaaKey] ?? null
 
   const updateMatrixOverride = (key: string, val: number, currentVal: number) => {
     const next = { ...matrixOverrides }
     if (Math.round(val) === Math.round(currentVal)) delete next[key]
     else next[key] = val
-    writeOverridesStorage(next)
+    writeOverridesStorage(executionTaaKey, next, defaultExecutionTaaKey)
   }
 
   const handleResetMatrix = () => {
-    if (!confirm('모든 셀의 조정 내역을 지우고 현재 보유현황으로 초기화하시겠습니까?')) return
-    writeOverridesStorage(EMPTY_OVERRIDES)
-    setLastSolverResult(null)
+    if (!confirm('선택된 TAA 기간의 매트릭스 조정 내역을 지우고 현재 보유현황으로 초기화하시겠습니까?')) {
+      return
+    }
+    writeOverridesStorage(executionTaaKey, EMPTY_OVERRIDES, defaultExecutionTaaKey)
+    setLastSolverResultsByTaaKey((prev) => {
+      const copy = { ...prev }
+      delete copy[executionTaaKey]
+      return copy
+    })
     toast.success('매트릭스가 현재 보유현황으로 초기화되었습니다.')
   }
 
   const handleRunAutoSolve = () => {
-    if (!activeBundle) {
+    const paramsToUse = executionParams ?? activeBundle
+    if (!paramsToUse) {
       toast.error('활성화된 모델 파라미터 세트가 없습니다. [1. Ref·공통] 또는 각 탭 파라미터를 확인하세요.')
       return
     }
-    const target9 =
-      matrixStrategy === 'TAA'
-        ? (operationalSummary?.taa.weights9 ?? taaWeights)
-        : (operationalSummary?.saa.weights9 ?? saaWeights)
     const result = solveAccountLocation({
       accountAllocation: accountAllo,
       holdings,
-      targetWeights9: target9,
+      targetWeights9: executionTargetWeights,
       expectedInflowKrw: expectedInflow,
       mode: solverMode,
       mortgageFloorKrw,
@@ -1087,19 +1535,69 @@ export default function AllocationStrategyPage() {
       eligibleHtmByAccountSub: maturityTracker.eligibleHtmByAccountSub,
       ineligibleHtmByAccountSub: maturityTracker.ineligibleHtmByAccountSub,
       strategyTags,
-      params: activeBundle,
+      params: paramsToUse,
     })
 
-    writeOverridesStorage(result.matrixOverrides)
-    setLastSolverResult(result)
+    writeOverridesStorage(executionTaaKey, result.matrixOverrides, defaultExecutionTaaKey)
+    setLastSolverResultsByTaaKey((prev) => ({ ...prev, [executionTaaKey]: result }))
     toast.success(
-      `${solverMode === 'no_sell' ? '무매도 단방향' : '절세 우선'} 자동배정 초안 생성 완료 (매수 ${Math.round(
+      `[${selectedExecutionTaaPolicy?.period_label ?? operationalSummary?.taa.periodLabel ?? 'TAA'}] ${
+        solverMode === 'no_sell' ? '무매도 단방향' : '절세 우선'
+      } 자동배정 초안 생성 완료 (매수 ${Math.round(
         result.totalBuyKrw / 10_000
       ).toLocaleString()}만 / 매도 ${Math.round(
         result.totalSellKrw / 10_000
       ).toLocaleString()}만 · 이체 ${result.transferPlan.length}건)`
     )
   }
+
+  const executionTaaSelectorProps: ExecutionTaaSelectorProps = useMemo(() => {
+    const modelMap = new Map<number, ParameterSetRow>()
+    for (const s of parameterSets) modelMap.set(s.id, s)
+    const pSetId = selectedExecutionTaaPolicy?.parameter_set_id ?? null
+    const boundModel = pSetId ? modelMap.get(pSetId) : undefined
+    const label =
+      selectedExecutionTaaPolicy?.period_label ??
+      operationalSummary?.taa.periodLabel ??
+      'TAA'
+    const range = selectedExecutionTaaPolicy
+      ? `${(selectedExecutionTaaPolicy.start_date || selectedExecutionTaaPolicy.effective_date).slice(0, 10)} ~ ${(selectedExecutionTaaPolicy.end_date || selectedExecutionTaaPolicy.effective_date).slice(0, 10)}`
+      : operationalSummary
+      ? `${operationalSummary.taa.startDate} ~ ${operationalSummary.taa.endDate}`
+      : '-'
+    const modelLabel = boundModel
+      ? formatModelCode(boundModel)
+      : operationalSummary?.taa.modelLabel ?? null
+    const betaPct = executionParams
+      ? computeEquityEqBeta(executionTargetWeights, executionParams.betaEqMap)
+      : 0
+
+    return {
+      taaPolicies: taaPoliciesSorted,
+      parameterSets,
+      selectedTaaId: selectedExecutionTaaId,
+      defaultOperationalTaaId,
+      selectedTaaLabel: label,
+      selectedTaaPeriodRange: range,
+      selectedTaaModelLabel: modelLabel,
+      selectedTaaBetaEqPct: betaPct,
+      isFallbackTaa: !selectedExecutionTaaPolicy,
+      overrideCount: Object.keys(matrixOverrides).length,
+      overrideCountByTaaKey,
+      onSelectTaaId: (id) => setSelectedExecutionTaaIdState(id),
+    }
+  }, [
+    taaPoliciesSorted,
+    parameterSets,
+    selectedExecutionTaaId,
+    defaultOperationalTaaId,
+    selectedExecutionTaaPolicy,
+    operationalSummary,
+    executionParams,
+    executionTargetWeights,
+    matrixOverrides,
+    overrideCountByTaaKey,
+  ])
 
   const executionAccountCount = useMemo(() => {
     const touched = new Set<string>()
@@ -1113,15 +1611,17 @@ export default function AllocationStrategyPage() {
 
   return (
     <div className="space-y-6">
-      {/* 상단 ALM · TPA 통합 거버넌스 배너 */}
-      {activeBundle && (
+      {/* Row 1: 최상단 4개 박스 — 앱 실행일(todayStr) 기준 현 상태 */}
+      {todayOperationalParams && operationalSummary && (
         <AlmTpaBanner
           currentTotalEval={currentTotalEval}
           almConfig={almConfig}
           liabilities={liabilities}
           currentWeights={currentWeights}
-          saaWeights={operationalSummary?.saa.weights9 ?? saaWeights}
-          taaWeights={operationalSummary?.taa.weights9 ?? taaWeights}
+          refWeights={operationalSummary.ref.weights9}
+          saaWeights={operationalSummary.saa.weights9}
+          taaWeights={operationalSummary.taa.weights9}
+          asOfDate={todayStr}
           nonPensionDebtBufferKrw={nonPensionDebtBufferKrw}
           targetBufferKrw={targetBufferKrw}
           carvedBufferKrw={carveOutInfo.carvedBufferKrw}
@@ -1132,51 +1632,69 @@ export default function AllocationStrategyPage() {
           totalExcludedHtmBondKrw={maturityTracker.totalExcludedHtmBondKrw}
           satelliteSummary={satelliteSummary}
           unitMode={unitMode}
-          activeParams={activeBundle}
-          activePeriodSummary={
-            operationalSummary
-              ? {
-                  refLabel: operationalSummary.ref.periodLabel,
-                  saaLabel: operationalSummary.saa.periodLabel,
-                  taaLabel: operationalSummary.taa.periodLabel,
-                }
-              : undefined
-          }
+          activeParams={todayOperationalParams}
+          activePeriodSummary={{
+            refLabel: operationalSummary.ref.periodLabel,
+            refModel: operationalSummary.ref.modelLabel ?? undefined,
+            saaLabel: operationalSummary.saa.periodLabel,
+            saaModel: operationalSummary.saa.modelLabel ?? undefined,
+            taaLabel: operationalSummary.taa.periodLabel,
+            taaModel: operationalSummary.taa.modelLabel ?? undefined,
+          }}
         />
       )}
 
-      {/* 상단 고정 Ref 기준 포트폴리오 & 계층별 TPA 리스크 프로필 비교 */}
-      {effectiveParams && ltcmaInputs && (
+      {/* Row 2: 독립 분기 선택 기반 1층 Ref & 계층별 TPA 리스크 프로필 비교 (DB 확정 전용) */}
+      {quarterParams && quarterSummary && quarterLtcma && (
         <PinnedRefAndRiskProfileSection
           currentWeights={effectiveWeightsForStrategy}
-          refWeights={refWeights}
-          refSourceLabel={refSourceLabel}
-          saaWeights={saaWeights}
-          taaWeights={taaWeights}
-          ltcmaInputs={ltcmaInputs}
-          activeParams={effectiveParams}
-          parameterSets={parameterSets}
-          onSaveRefOverride={handleSaveRefOverride}
-          isSaving={isSaving}
+          selectedQuarter={selectedComparisonQuarter}
+          currentQuarter={currentQuarterKey}
+          onSelectQuarter={(nextQ) => setSelectedQuarterOverride(nextQ)}
+          availableYears={availableComparisonYears}
+          quarterSummary={quarterSummary}
+          quarterBundle={quarterParams}
+          quarterLtcma={quarterLtcma}
+          isFetchingBoundParams={isQuarterBundleFetching}
         />
       )}
 
-      {/* 오늘 날짜 기준 미등록 기간 (Carry-forward) 경고 배너 */}
+      {/* 오늘 날짜 기준 미등록 기간 (Ref / SAA / TAA) 경고 배너 */}
       {!isViewingParams &&
         operationalSummary &&
-        (operationalSummary.hasUnregisteredSaa || operationalSummary.hasUnregisteredTaa) && (
+        (operationalSummary.hasUnregisteredRef ||
+          operationalSummary.hasUnregisteredSaa ||
+          operationalSummary.hasUnregisteredTaa) && (
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-amber-950/40 border border-amber-500/40 text-xs text-amber-200">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span>
                 오늘({todayStr}) 기준{' '}
-                {operationalSummary.hasUnregisteredSaa ? `${currentYear}년 SAA ` : ''}
-                {operationalSummary.hasUnregisteredSaa && operationalSummary.hasUnregisteredTaa ? '및 ' : ''}
-                {operationalSummary.hasUnregisteredTaa ? `${currentYear}Q${currentQuarter} TAA ` : ''}
-                정책이 미등록 상태라 직전 기간 정책을 이어쓰고 있습니다.
+                {[
+                  operationalSummary.hasUnregisteredRef ? `${currentYear}년 Ref` : null,
+                  operationalSummary.hasUnregisteredSaa ? `${currentYear}년 SAA` : null,
+                  operationalSummary.hasUnregisteredTaa
+                    ? `${currentYear}Q${currentQuarter} TAA`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}{' '}
+                정책이 미등록 상태라 자동 파생/직전 기간 폴백을 적용 중입니다.
               </span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {operationalSummary.hasUnregisteredRef && (
+                <button
+                  onClick={() => {
+                    handleNewRefPeriod(currentYear)
+                    setActiveTab('ref')
+                    setRefSubTab('main')
+                  }}
+                  className="px-3 py-1 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
+                >
+                  {currentYear} Ref 생성
+                </button>
+              )}
               {operationalSummary.hasUnregisteredSaa && (
                 <button
                   onClick={() => {
@@ -1255,27 +1773,77 @@ export default function AllocationStrategyPage() {
               </p>
             </div>
             <button
-              onClick={() => setActiveTab('ref')}
+              onClick={() => {
+                setActiveTab('ref')
+                setRefSubTab('params')
+              }}
               className="px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
             >
-              1. Ref·공통으로 이동
+              1. Ref 파라미터로 이동
             </button>
           </CardBody>
         </Card>
       )}
 
-      {/* 탭 1: 1층 Ref 기준 파라미터 (하위탭 없이 단독 표시) */}
+      {/* 탭 1: 1층 Ref 기준선 (하위탭: Ref 파라미터 / Ref 기준 포트폴리오) */}
       {activeTab === 'ref' && (
-        <ParameterManagerTab
-          parameterSets={parameterSets}
-          selectedSetId={effectiveSelectedSetId}
-          setSelectedSetId={handleSelectSetId}
-          selectedDetail={selectedDetail}
-          activeBundle={activeBundle}
-          almConfig={almConfig}
-          onInvalidateParameters={invalidateParameters}
-          fixedDomain="REF"
-        />
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'params' as const, label: 'Ref 파라미터' },
+              { id: 'main' as const, label: 'Ref 기준 포트폴리오' },
+            ].map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setRefSubTab(sub.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                  refSubTab === sub.id
+                    ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
+          </div>
+
+          {refSubTab === 'params' && (
+            <ParameterManagerTab
+              parameterSets={parameterSets}
+              selectedSetId={effectiveSelectedSetId}
+              setSelectedSetId={handleSelectSetId}
+              selectedDetail={selectedDetail}
+              activeBundle={activeBundle}
+              almConfig={almConfig}
+              onInvalidateParameters={invalidateParameters}
+              fixedDomain="REF"
+            />
+          )}
+
+          {refSubTab === 'main' && refWorkspaceParams && dbPolicyDefaults && (
+            <RefPortfolioTab
+              allocationPolicies={allocationPolicies}
+              parameterSets={parameterSets}
+              almConfig={almConfig}
+              refForm={refForm}
+              setRefForm={setRefForm}
+              appliedEquityPct={refAppliedEquityPct}
+              setAppliedEquityPct={(next) => setRefEquityPctDraft(next)}
+              activeParams={refWorkspaceParams}
+              onSelectPolicyForEdit={handleSelectPolicyForEdit}
+              onNewRefPeriod={handleNewRefPeriod}
+              onSaveRefPolicy={handleSaveRefPolicy}
+              onDeletePolicy={handleDeletePolicy}
+              onChangeRefModel={(nextId) =>
+                setRefForm((prev) => ({ ...prev, parameterSetId: nextId }))
+              }
+              onGoToParameters={() => setRefSubTab('params')}
+              isSaving={isSaving}
+              isFetchingBoundParams={isRefBundleFetching}
+            />
+          )}
+        </div>
       )}
 
       {/* 탭 2: 2층 SAA 최적화 (하위탭: SAA 파라미터 / SAA 최적화) */}
@@ -1314,13 +1882,14 @@ export default function AllocationStrategyPage() {
             />
           )}
 
-          {saaSubTab === 'main' && effectiveParams && dbPolicyDefaults && ltcmaInputs && (
+          {saaSubTab === 'main' && saaWorkspaceParams && dbPolicyDefaults && ltcmaInputs && (
             <SaaDesignerTab
               currentTotalEval={effectiveTotalEvalForStrategy}
               currentAmounts={effectiveAmountsForStrategy}
               currentWeights={effectiveWeightsForStrategy}
               carveOutSummary={carveOutSummaryProps}
-              refWeights={refWeights}
+              refWeights={refWeightsForSaa}
+              matchedRefLabel={resolvedRefForSaaPeriod?.periodLabel}
               saaWeights={saaWeights}
               setSaaWeights={setSaaWeights}
               ltcmaInputs={ltcmaInputs}
@@ -1343,11 +1912,13 @@ export default function AllocationStrategyPage() {
               onNewSaaPeriod={handleNewSaaPeriod}
               onSaveSaaPolicy={handleSaveSaaPolicy}
               onDeletePolicy={handleDeletePolicy}
+              onChangeSaaModel={handleChangeSaaModel}
               alloRows={alloRows}
               unitMode={unitMode}
               isSaving={isSaving}
-              activeParams={effectiveParams}
+              activeParams={saaWorkspaceParams}
               onGoToParameters={() => setSaaSubTab('params')}
+              isFetchingBoundParams={isSaaBundleFetching}
             />
           )}
         </div>
@@ -1389,13 +1960,14 @@ export default function AllocationStrategyPage() {
             />
           )}
 
-          {taaSubTab === 'main' && effectiveParams && dbPolicyDefaults && ltcmaInputs && (
+          {taaSubTab === 'main' && taaWorkspaceParams && dbPolicyDefaults && ltcmaInputsForTaa && (
             <TaaScorecardTab
               currentTotalEval={effectiveTotalEvalForStrategy}
               currentAmounts={effectiveAmountsForStrategy}
               currentWeights={effectiveWeightsForStrategy}
               carveOutSummary={carveOutSummaryProps}
-              refWeights={refWeights}
+              refWeights={refWeightsForTaa}
+              matchedRefLabel={resolvedRefForTaaPeriod?.periodLabel}
               saaWeights={taaBaselineSaaWeights}
               matchedSaaLabel={resolvedSaaForTaaPeriod?.periodLabel ?? 'SAA'}
               taaWeights={taaWeights}
@@ -1403,7 +1975,7 @@ export default function AllocationStrategyPage() {
               scorecard={scorecard}
               setScorecard={setScorecard}
               corridorRule={corridorRule}
-              ltcmaInputs={ltcmaInputs}
+              ltcmaInputs={ltcmaInputsForTaa}
               minNonPensionDebtFloorPct={minNonPensionDebtFloorPct}
               allocationPolicies={allocationPolicies}
               parameterSets={parameterSets}
@@ -1415,6 +1987,8 @@ export default function AllocationStrategyPage() {
               onDeletePolicy={handleDeletePolicy}
               unitMode={unitMode}
               onResetFromDb={() => {
+                setRefFormDraft(null)
+                setRefEquityPctDraft(null)
                 setSaaFormDraft(null)
                 setTaaFormDraft(null)
                 setSaaDraft(null)
@@ -1424,7 +1998,8 @@ export default function AllocationStrategyPage() {
                 toast.success('DB에 저장된 현행 기간 정책 비중으로 복원했습니다.')
               }}
               isSaving={isSaving}
-              activeParams={effectiveParams}
+              activeParams={taaWorkspaceParams}
+              isFetchingBoundParams={isTaaBundleFetching}
             />
           )}
         </div>
@@ -1466,7 +2041,7 @@ export default function AllocationStrategyPage() {
             />
           )}
 
-          {matrixSubTab === 'main' && activeBundle && (
+          {matrixSubTab === 'main' && executionParams && (
             <AccountMatrixTab
               accountAllo={accountAllo}
               currentTotalEval={currentTotalEval}
@@ -1475,10 +2050,8 @@ export default function AllocationStrategyPage() {
               setExpectedInflow={setExpectedInflow}
               cashflowSchedules={cashflowSchedules}
               currentAmounts={currentAmounts}
-              saaWeights={operationalSummary?.saa.weights9 ?? saaWeights}
-              taaWeights={operationalSummary?.taa.weights9 ?? taaWeights}
-              matrixStrategy={matrixStrategy}
-              setMatrixStrategy={setMatrixStrategy}
+              taaWeights={executionTargetWeights}
+              executionTaaSelector={executionTaaSelectorProps}
               matrixOverrides={matrixOverrides}
               updateMatrixOverride={updateMatrixOverride}
               onResetMatrix={handleResetMatrix}
@@ -1497,20 +2070,21 @@ export default function AllocationStrategyPage() {
               eligibleHtmByAccountSub={maturityTracker.eligibleHtmByAccountSub}
               ineligibleHtmByAccountSub={maturityTracker.ineligibleHtmByAccountSub}
               unitMode={unitMode}
-              activeParams={activeBundle}
+              activeParams={executionParams}
             />
           )}
         </div>
       )}
 
       {/* 탭 5: 허브 이체 & 매매 실행 요약 */}
-      {activeTab === 'execution' && activeBundle && (
+      {activeTab === 'execution' && executionParams && (
         <ExecutionSummaryTab
           accountAllo={accountAllo}
           holdings={holdings}
           strategyTags={strategyTags}
           riskFactors={riskFactors}
           assetFactorWeights={assetFactorWeights}
+          executionTaaSelector={executionTaaSelectorProps}
           matrixOverrides={matrixOverrides}
           expectedInflow={expectedInflow}
           lastSolverResult={lastSolverResult}
@@ -1519,7 +2093,7 @@ export default function AllocationStrategyPage() {
             setMatrixSubTab('main')
           }}
           unitMode={unitMode}
-          activeParams={activeBundle}
+          activeParams={executionParams}
         />
       )}
     </div>

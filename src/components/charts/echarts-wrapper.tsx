@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
 
 const ReactECharts = dynamic(() => import('echarts-for-react'), { ssr: false })
@@ -15,10 +15,25 @@ export function EChartsWrapper({
   className?: string
 }) {
   const [mounted, setMounted] = useState(false)
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const chartInstanceRef = useRef<{ resize?: () => void } | null>(null)
 
   useEffect(() => {
     setMounted(true)
   }, [])
+
+  useEffect(() => {
+    if (!mounted || !containerRef.current || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      try {
+        chartInstanceRef.current?.resize?.()
+      } catch {
+        // ignore resize errors before chart init
+      }
+    })
+    ro.observe(containerRef.current)
+    return () => ro.disconnect()
+  }, [mounted])
 
   // Process option to force dual y-axis mirroring
   let processedOption = option
@@ -76,12 +91,15 @@ export function EChartsWrapper({
   }
 
   return (
-    <div style={{ height }} className={`w-full ${className || ''}`}>
+    <div ref={containerRef} style={{ height }} className={`w-full ${className || ''}`}>
       <ReactECharts
         option={processedOption}
         style={{ height: '100%', width: '100%' }}
         theme="dark"
         opts={{ renderer: 'svg' }}
+        onChartReady={(instance: { resize?: () => void }) => {
+          chartInstanceRef.current = instance
+        }}
       />
     </div>
   )

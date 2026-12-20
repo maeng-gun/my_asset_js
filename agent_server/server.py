@@ -3,9 +3,13 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import json
 import os
+import re
 import secrets
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -40,6 +44,86 @@ class ApproveReq(BaseModel):
 
 class AbortReq(BaseModel):
     session_id: str
+
+
+class RevealFileReq(BaseModel):
+    target: str
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _resolve_workspace_target(raw_target: str, cfg: AgentRuntimeConfig) -> Path | None:
+    cleaned = raw_target.strip()
+    if not cleaned:
+        return None
+
+    cleaned = cleaned.split("#", 1)[0].split("?", 1)[0].strip()
+
+    if cleaned.lower().startswith("file://"):
+        parsed = urlparse(cleaned)
+        path_str = unquote(parsed.path or "")
+        if os.name == "nt" or re.match(r"^/[A-Za-z]:/", path_str):
+            path_str = path_str.lstrip("/")
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            path_str = f"//{parsed.netloc}/{path_str.lstrip('/')}"
+        cleaned = path_str
+    else:
+        cleaned = unquote(cleaned)
+
+    if not cleaned:
+        return None
+
+    allowed_roots: list[Path] = [cfg.project_root.resolve()]
+    if cfg.obsidian_vault_path:
+        allowed_roots.append(cfg.obsidian_vault_path.resolve())
+
+    candidate = Path(cleaned)
+
+    if not candidate.is_absolute():
+        for root in allowed_roots:
+            resolved = (root / candidate).resolve()
+            if _is_within(resolved, root) and resolved.exists():
+                return resolved
+    else:
+        resolved = candidate.resolve()
+        for root in allowed_roots:
+            if _is_within(resolved, root) and resolved.exists():
+                return resolved
+
+    norm_posix = cleaned.replace("\\", "/")
+    for root in allowed_roots:
+        marker = f"/{root.name}/"
+        idx = norm_posix.lower().rfind(marker.lower())
+        if idx != -1:
+            rel = norm_posix[idx + len(marker):].lstrip("/")
+            if rel:
+                resolved = (root / rel).resolve()
+                if _is_within(resolved, root) and resolved.exists():
+                    return resolved
+
+    return None
+
+
+def _reveal_in_explorer(target_path: Path) -> None:
+    target_str = str(target_path)
+    if any(ch in target_str for ch in ('"', "\r", "\n", "\x00")):
+        raise ValueError("Invalid characters in target path")
+    if os.name == "nt":
+        if target_path.is_dir():
+            subprocess.Popen(f'explorer.exe "{target_str}"')
+        else:
+            subprocess.Popen(f'explorer.exe /select,"{target_str}"')
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", target_str])
+    else:
+        open_target = target_str if target_path.is_dir() else str(target_path.parent)
+        subprocess.Popen(["xdg-open", open_target])
 
 
 def create_app(
@@ -186,6 +270,20 @@ def create_app(
     async def abort_chat(req: AbortReq) -> dict[str, bool]:
         aborted = await manager.abort_session(req.session_id)
         return {"aborted": aborted}
+
+    @app.post("/files/reveal")
+    async def reveal_file(req: RevealFileReq) -> dict[str, Any]:
+        resolved = _resolve_workspace_target(req.target, runtime_cfg)
+        if resolved is None:
+            raise HTTPException(
+                status_code=404,
+                detail="로컬 워크스페이스에서 해당 파일을 찾을 수 없습니다.",
+            )
+        try:
+            _reveal_in_explorer(resolved)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"탐색기 실행 실패: {exc}")
+        return {"revealed": True, "path": str(resolved)}
 
     return app
 

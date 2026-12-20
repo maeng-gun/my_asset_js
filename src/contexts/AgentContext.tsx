@@ -40,6 +40,10 @@ interface AgentContextValue {
   alertsSummary: AgentAlertsSummary | null
   isOpen: boolean
   setIsOpen: (open: boolean) => void
+  drawerWidth: number
+  setDrawerWidth: (width: number) => void
+  isExpanded: boolean
+  setIsExpanded: (expanded: boolean) => void
   sessions: AgentSession[]
   activeSessionId: string | null
   selectSession: (sessionId: string) => Promise<void>
@@ -94,7 +98,16 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
   const [desktopCfg, setDesktopCfg] = useState<DesktopAgentConfig | null>(null)
   const [health, setHealth] = useState<AgentHealthResponse | null>(null)
   const [alertsSummary, setAlertsSummary] = useState<AgentAlertsSummary | null>(null)
-  const [isOpen, setIsOpen] = useState(false)
+  const [isOpen, setIsOpenState] = useState(false)
+  const [drawerWidth, setDrawerWidth] = useState(460)
+  const [isExpanded, setIsExpanded] = useState(false)
+
+  const setIsOpen = useCallback((open: boolean) => {
+    setIsOpenState(open)
+    if (!open) {
+      setIsExpanded(false)
+    }
+  }, [])
   const [sessions, setSessions] = useState<AgentSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<AgentMessage[]>([])
@@ -492,7 +505,7 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         forceContext: payload.includeScreenContext ?? false,
       })
     },
-    [desktopCfg, isStreaming, abortActiveStream, selectedModel, activeSessionId, startNewSession, sendMessage]
+    [desktopCfg, isStreaming, abortActiveStream, selectedModel, activeSessionId, startNewSession, sendMessage, setIsOpen]
   )
 
   const prefillPrompt = useCallback(
@@ -502,7 +515,7 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
       setComposerText(text)
       setComposerFocusSeq((seq) => seq + 1)
     },
-    [desktopCfg]
+    [desktopCfg, setIsOpen]
   )
 
   return (
@@ -513,6 +526,10 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         alertsSummary,
         isOpen,
         setIsOpen,
+        drawerWidth,
+        setDrawerWidth,
+        isExpanded,
+        setIsExpanded,
         sessions,
         activeSessionId,
         selectSession,

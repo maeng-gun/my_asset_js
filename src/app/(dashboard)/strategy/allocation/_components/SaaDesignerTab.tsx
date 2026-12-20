@@ -102,7 +102,10 @@ interface SaaDesignerTabProps {
   unitMode: 'won' | 'man'
   isSaving: boolean
   activeParams: AllocationParameterBundle
+  matchedRefLabel?: string
+  onChangeSaaModel?: (paramSetId: number | null) => void
   onGoToParameters?: () => void
+  isFetchingBoundParams?: boolean
 }
 
 export function SaaDesignerTab({
@@ -130,16 +133,16 @@ export function SaaDesignerTab({
   unitMode,
   isSaving,
   activeParams,
+  matchedRefLabel,
+  onChangeSaaModel,
   onGoToParameters,
+  isFetchingBoundParams = false,
 }: SaaDesignerTabProps) {
   const [showLtcmaEditor, setShowLtcmaEditor] = useState(false)
-  const [blResult, setBlResult] = useState(() =>
-    computeBlackLittermanSAA(activeParams, {
-      ltcmaOverride: ltcmaInputs,
-      refWeightsOverride: refWeights,
-      minNonPensionDebtFloorPct,
-    })
-  )
+  const [manualBlState, setManualBlState] = useState<{
+    signature: string
+    result: ReturnType<typeof computeBlackLittermanSAA>
+  } | null>(null)
 
   const saaPolicies = useMemo(
     () =>
@@ -176,6 +179,48 @@ export function SaaDesignerTab({
     [refWeights, activeParams.betaEqMap]
   )
 
+  const blSignature = useMemo(
+    () =>
+      JSON.stringify([
+        saaForm.id ?? 'new',
+        saaForm.startDate,
+        saaForm.parameterSetId ?? null,
+        activeParams.domainSets?.REF?.id ?? null,
+        activeParams.domainSets?.SAA?.id ?? null,
+        refBetaEqPct,
+        minNonPensionDebtFloorPct,
+        ltcmaInputs,
+        refWeights,
+      ]),
+    [
+      saaForm.id,
+      saaForm.startDate,
+      saaForm.parameterSetId,
+      activeParams.domainSets?.REF?.id,
+      activeParams.domainSets?.SAA?.id,
+      refBetaEqPct,
+      minNonPensionDebtFloorPct,
+      ltcmaInputs,
+      refWeights,
+    ]
+  )
+
+  const baselineBlResult = useMemo(
+    () =>
+      computeBlackLittermanSAA(activeParams, {
+        ltcmaOverride: ltcmaInputs,
+        refWeightsOverride: refWeights,
+        targetBetaEqPct: refBetaEqPct,
+        minNonPensionDebtFloorPct,
+      }),
+    [activeParams, ltcmaInputs, refWeights, refBetaEqPct, minNonPensionDebtFloorPct]
+  )
+
+  const blResult =
+    manualBlState && manualBlState.signature === blSignature
+      ? manualBlState.result
+      : baselineBlResult
+
   const saaRisk = useMemo(
     () =>
       evaluateTpaRiskMetrics(saaWeights, refWeights, activeParams, {
@@ -200,7 +245,7 @@ export function SaaDesignerTab({
       targetBetaEqPct: refBetaEqPct,
       minNonPensionDebtFloorPct,
     })
-    setBlResult(res)
+    setManualBlState({ signature: blSignature, result: res })
     toast.success(
       `블랙-리터만 SAA 최적화 완료 (E[R] ${res.riskMetrics.expectedReturnPct}%, Vol ${res.riskMetrics.volatilityPct}%, β_eq ${res.riskMetrics.equityEqBetaPct}%)`
     )
@@ -357,11 +402,11 @@ export function SaaDesignerTab({
                 <button
                   onClick={() => {
                     setLtcmaInputs(activeParams.ltcma)
-                    toast.success('현재 Active 파라미터 세트의 세후 LTCMA로 복원했습니다.')
+                    toast.success('귀속 SAA 모델 파라미터 세트의 세후 LTCMA로 복원했습니다.')
                   }}
                   className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                 >
-                  <RotateCcw className="w-3 h-3" /> 현재 active 파라미터 복원
+                  <RotateCcw className="w-3 h-3" /> 귀속 모델 LTCMA 복원
                 </button>
                 {onGoToParameters && (
                   <button
@@ -545,6 +590,16 @@ export function SaaDesignerTab({
                 >
                   <Plus className="w-3 h-3" /> 신규 연도
                 </button>
+                {matchedRefLabel && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-950/60 border border-emerald-700/40 text-emerald-300 font-mono">
+                    대조 기준 Ref: {matchedRefLabel}
+                  </span>
+                )}
+                {isFetchingBoundParams && (
+                  <span className="px-2 py-0.5 rounded bg-slate-800 text-sky-300 border border-sky-700/40 text-[11px]">
+                    귀속 모델 로드 중...
+                  </span>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -616,12 +671,17 @@ export function SaaDesignerTab({
                 <label className="text-[11px] text-slate-400 block mb-1">귀속 SAA 모델</label>
                 <select
                   value={saaForm.parameterSetId ?? ''}
-                  onChange={(e) =>
-                    setSaaForm((prev) => ({
-                      ...prev,
-                      parameterSetId: Number(e.target.value) || null,
-                    }))
-                  }
+                  onChange={(e) => {
+                    const nextId = Number(e.target.value) || null
+                    if (onChangeSaaModel) {
+                      onChangeSaaModel(nextId)
+                    } else {
+                      setSaaForm((prev) => ({
+                        ...prev,
+                        parameterSetId: nextId,
+                      }))
+                    }
+                  }}
                   className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-100"
                 >
                   {saaModelSets.map((s) => (

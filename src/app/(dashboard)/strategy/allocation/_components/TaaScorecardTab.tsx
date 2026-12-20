@@ -48,6 +48,7 @@ interface TaaScorecardTabProps {
   currentWeights: Weights9
   carveOutSummary?: CarveOutSummaryInfo
   refWeights: Weights9
+  matchedRefLabel?: string
   saaWeights: Weights9
   matchedSaaLabel: string
   taaWeights: Weights9
@@ -69,6 +70,7 @@ interface TaaScorecardTabProps {
   onResetFromDb: () => void
   isSaving: boolean
   activeParams: AllocationParameterBundle
+  isFetchingBoundParams?: boolean
 }
 
 const AXIS_DEFS: Array<{
@@ -88,6 +90,7 @@ export function TaaScorecardTab({
   currentWeights,
   carveOutSummary,
   refWeights,
+  matchedRefLabel,
   saaWeights,
   matchedSaaLabel,
   taaWeights,
@@ -109,6 +112,7 @@ export function TaaScorecardTab({
   onResetFromDb,
   isSaving,
   activeParams,
+  isFetchingBoundParams = false,
 }: TaaScorecardTabProps) {
   const taaPolicies = useMemo(
     () =>
@@ -351,9 +355,19 @@ export function TaaScorecardTab({
               >
                 <Plus className="w-3 h-3" /> 신규 분기
               </button>
+              {matchedRefLabel && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-950/60 border border-emerald-700/40 text-emerald-300 font-mono">
+                  대조 기준 Ref: {matchedRefLabel}
+                </span>
+              )}
               <span className="px-2 py-0.5 rounded-full bg-sky-950/60 border border-sky-700/40 text-sky-300 font-mono">
                 대조 기준 SAA: {matchedSaaLabel}
               </span>
+              {isFetchingBoundParams && (
+                <span className="px-2 py-0.5 rounded bg-slate-800 text-sky-300 border border-sky-700/40 text-[11px]">
+                  귀속 모델 로드 중...
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">

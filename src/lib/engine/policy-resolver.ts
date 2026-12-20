@@ -6,6 +6,7 @@ import {
   resolveGlidePathEquityPct,
 } from './alm-tpa-types'
 import {
+  ParameterDomain,
   ParameterSetRow,
   RefPolicyConfig,
   buildRefWeightsFromPolicy,
@@ -197,6 +198,7 @@ export interface OperationalPoliciesSummary {
   ref: ResolvedPolicyPoint
   saa: ResolvedPolicyPoint
   taa: ResolvedPolicyPoint
+  hasUnregisteredRef: boolean
   hasUnregisteredSaa: boolean
   hasUnregisteredTaa: boolean
 }
@@ -214,9 +216,84 @@ export function resolveOperationalPoliciesAsOf(
     ref,
     saa,
     taa,
+    hasUnregisteredRef: ref.source !== 'explicit',
     hasUnregisteredSaa: saa.source !== 'explicit',
     hasUnregisteredTaa: taa.source !== 'explicit',
   }
+}
+
+export function extractBoundModelOverrides(
+  summary: Pick<OperationalPoliciesSummary, 'ref' | 'saa' | 'taa'> | null | undefined
+): Partial<Record<ParameterDomain, number>> {
+  if (!summary) return {}
+  const out: Partial<Record<ParameterDomain, number>> = {}
+  if (summary.ref.parameterSetId) out.REF = summary.ref.parameterSetId
+  if (summary.saa.parameterSetId) out.SAA = summary.saa.parameterSetId
+  if (summary.taa.parameterSetId) out.TAA = summary.taa.parameterSetId
+  return out
+}
+
+export interface QuarterKey {
+  year: number
+  quarter: 1 | 2 | 3 | 4
+}
+
+export function formatQuarterKey(q: QuarterKey): string {
+  return `${q.year}Q${q.quarter}`
+}
+
+export function parseQuarterKey(str: string): QuarterKey | null {
+  const m = /^(\d{4})Q([1-4])$/.exec((str || '').trim().toUpperCase())
+  if (!m) return null
+  return {
+    year: Number(m[1]),
+    quarter: Number(m[2]) as 1 | 2 | 3 | 4,
+  }
+}
+
+export function getQuarterFromDate(dateStr: string): QuarterKey {
+  const d = (dateStr || '').slice(0, 10)
+  const m = /^(\d{4})-(\d{2})/.exec(d)
+  const year = m ? Number(m[1]) : new Date().getFullYear()
+  const month = m ? Number(m[2]) : new Date().getMonth() + 1
+  const q = Math.min(4, Math.max(1, Math.floor((month - 1) / 3) + 1)) as 1 | 2 | 3 | 4
+  return { year, quarter: q }
+}
+
+export function shiftQuarter(q: QuarterKey, delta: number): QuarterKey {
+  const zeroIndexed = q.year * 4 + (q.quarter - 1) + Math.trunc(delta)
+  const year = Math.floor(zeroIndexed / 4)
+  const rem = ((zeroIndexed % 4) + 4) % 4
+  return {
+    year,
+    quarter: (rem + 1) as 1 | 2 | 3 | 4,
+  }
+}
+
+export function getQuarterMidpointDate(year: number, quarter: 1 | 2 | 3 | 4): string {
+  const month = quarter === 1 ? '02' : quarter === 2 ? '05' : quarter === 3 ? '08' : '11'
+  return `${year}-${month}-15`
+}
+
+export function getQuarterDateRange(
+  year: number,
+  quarter: 1 | 2 | 3 | 4
+): { startDate: string; endDate: string } {
+  const startMonth = (quarter - 1) * 3 + 1
+  const endMonth = quarter * 3
+  const endDay = new Date(Date.UTC(year, endMonth, 0)).getUTCDate()
+  return {
+    startDate: `${year}-${String(startMonth).padStart(2, '0')}-01`,
+    endDate: `${year}-${String(endMonth).padStart(2, '0')}-${String(endDay).padStart(2, '0')}`,
+  }
+}
+
+export function resolvePoliciesForQuarter(
+  year: number,
+  quarter: 1 | 2 | 3 | 4,
+  ctx: PolicyResolveContext
+): OperationalPoliciesSummary {
+  return resolveOperationalPoliciesAsOf(getQuarterMidpointDate(year, quarter), ctx)
 }
 
 /**

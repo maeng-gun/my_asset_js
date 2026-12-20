@@ -30,8 +30,10 @@ interface AlmTpaBannerProps {
   almConfig: AlmConfigRow | null
   liabilities?: LiabilityWithSummary[]
   currentWeights: Weights9
+  refWeights: Weights9
   saaWeights: Weights9
   taaWeights: Weights9
+  asOfDate?: string
   nonPensionDebtBufferKrw: number
   targetBufferKrw?: number
   carvedBufferKrw?: number
@@ -45,8 +47,11 @@ interface AlmTpaBannerProps {
   activeParams: AllocationParameterBundle
   activePeriodSummary?: {
     refLabel?: string
+    refModel?: string
     saaLabel?: string
+    saaModel?: string
     taaLabel?: string
+    taaModel?: string
   }
 }
 
@@ -55,8 +60,10 @@ export function AlmTpaBanner({
   almConfig,
   liabilities = [],
   currentWeights,
+  refWeights,
   saaWeights,
   taaWeights,
+  asOfDate,
   nonPensionDebtBufferKrw,
   targetBufferKrw,
   carvedBufferKrw,
@@ -119,9 +126,9 @@ export function AlmTpaBanner({
   const curBeta = computeEquityEqBeta(currentWeights, activeParams.betaEqMap)
   const saaBeta = computeEquityEqBeta(saaWeights, activeParams.betaEqMap)
   const taaBeta = computeEquityEqBeta(taaWeights, activeParams.betaEqMap)
-  const refBeta = computeEquityEqBeta(activeParams.refWeights, activeParams.betaEqMap)
+  const refBeta = computeEquityEqBeta(refWeights, activeParams.betaEqMap)
 
-  const refEqPct = activeParams.refPolicy.equityTotalPct
+  const refEqPct = Number(((refWeights.선진국주식 ?? 0) + (refWeights.신흥국주식 ?? 0)).toFixed(1))
   const saaTol = activeParams.guardrails.saaBetaTolPct
   const taaTol = activeParams.guardrails.taaBetaTolPct
   const satMax = activeParams.guardrails.satelliteMaxPct
@@ -226,7 +233,8 @@ export function AlmTpaBanner({
             1층 Ref 주식등가 펀딩비율 (β_eq)
           </span>
           <span className="text-[11px] text-slate-400 font-mono shrink-0">
-            기준 {refBeta.toFixed(2)}% (명목 {refEqPct.toFixed(0)}%)
+            기준 {refBeta.toFixed(2)}% (명목{' '}
+            {Number.isInteger(refEqPct) ? refEqPct.toFixed(0) : refEqPct.toFixed(1)}%)
           </span>
         </div>
         <div className="grid grid-cols-3 gap-2 pt-0.5 font-mono text-center">
@@ -266,9 +274,17 @@ export function AlmTpaBanner({
           </div>
         </div>
         <div className="text-[10px] text-slate-500 flex items-center justify-between gap-2 font-mono">
-          <span className="truncate text-sky-400/90">
+          <span
+            className="truncate text-sky-400/90"
+            title={
+              activePeriodSummary
+                ? `Ref ${activePeriodSummary.refLabel ?? '-'} (${activePeriodSummary.refModel ?? '-'}) · SAA ${activePeriodSummary.saaLabel ?? '-'} (${activePeriodSummary.saaModel ?? '-'}) · TAA ${activePeriodSummary.taaLabel ?? '-'} (${activePeriodSummary.taaModel ?? '-'})`
+                : undefined
+            }
+          >
+            {asOfDate ? `현 상태 (${asOfDate}) · ` : ''}
             {activePeriodSummary
-              ? `SAA ${activePeriodSummary.saaLabel ?? '-'} · TAA ${activePeriodSummary.taaLabel ?? '-'}`
+              ? `Ref ${activePeriodSummary.refLabel ?? '-'} · SAA ${activePeriodSummary.saaLabel ?? '-'} · TAA ${activePeriodSummary.taaLabel ?? '-'}`
               : ''}
           </span>
           <span className="shrink-0">TAA 합계 {taaSum.toFixed(2)}%</span>

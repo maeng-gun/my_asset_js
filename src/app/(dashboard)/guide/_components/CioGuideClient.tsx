@@ -13,6 +13,7 @@ import {
   getAllocationPolicies,
   getAlmConfig,
   getAssetStrategyTags,
+  getParameterSets,
   getRiskFactors,
 } from '@/lib/actions/db'
 import {
@@ -24,9 +25,14 @@ import {
 import {
   ALL_PARAMETER_DOMAINS,
   AllocationParameterBundle,
+  ParameterSetRow,
   formatModelCode,
 } from '@/lib/engine/parameter-types'
-import { resolveOperationalPoliciesAsOf } from '@/lib/engine/policy-resolver'
+import {
+  extractBoundModelOverrides,
+  resolveOperationalPoliciesAsOf,
+} from '@/lib/engine/policy-resolver'
+import { usePeriodBoundBundle } from '@/hooks/usePeriodBoundBundle'
 import type { LocalGuidePayload } from '@/lib/local-guide'
 import { GuidePromptDirectoryTab } from './GuidePromptDirectoryTab'
 import { GuideIpsReferenceTab } from './GuideIpsReferenceTab'
@@ -72,22 +78,46 @@ export function CioGuideClient({ payload }: { payload: LocalGuidePayload }) {
     enabled: isDesktop,
   })
 
+  const { data: parameterSets = [] } = useQuery({
+    queryKey: ['parameter-sets'],
+    queryFn: async () => (await getParameterSets()) as ParameterSetRow[],
+    enabled: isDesktop,
+  })
+
   const { data: strategyTags = [] } = useQuery({
     queryKey: ['asset-strategy-tags'],
     queryFn: async () => (await getAssetStrategyTags()) as AssetStrategyTagRow[],
     enabled: isDesktop,
   })
 
-  const resolvedPolicies = useMemo(() => {
+  const resolvedPoliciesPre = useMemo(() => {
     if (!activeBundle) return null
     const todayStr = new Date().toISOString().slice(0, 10)
     return resolveOperationalPoliciesAsOf(todayStr, {
       policies,
       almConfig,
       refPolicy: activeBundle.refPolicy,
-      parameterSets: Object.values(activeBundle.domainSets || {}),
+      parameterSets,
     })
-  }, [activeBundle, policies, almConfig])
+  }, [activeBundle, policies, almConfig, parameterSets])
+
+  const boundOverrides = useMemo(
+    () => extractBoundModelOverrides(resolvedPoliciesPre),
+    [resolvedPoliciesPre]
+  )
+  const { bundle: boundBundle } = usePeriodBoundBundle(activeBundle, boundOverrides)
+  const effectiveBundle = boundBundle ?? activeBundle
+
+  const resolvedPolicies = useMemo(() => {
+    if (!effectiveBundle) return null
+    const todayStr = new Date().toISOString().slice(0, 10)
+    return resolveOperationalPoliciesAsOf(todayStr, {
+      policies,
+      almConfig,
+      refPolicy: effectiveBundle.refPolicy,
+      parameterSets,
+    })
+  }, [effectiveBundle, policies, almConfig, parameterSets])
 
   if (!isDesktop) {
     return (
@@ -118,9 +148,9 @@ export function CioGuideClient({ payload }: { payload: LocalGuidePayload }) {
     )
   }
 
-  const domainBadges = activeBundle
+  const domainBadges = effectiveBundle
     ? ALL_PARAMETER_DOMAINS.map((d) => {
-        const s = activeBundle.domainSets?.[d]
+        const s = effectiveBundle.domainSets?.[d]
         return s ? formatModelCode(s) : d
       })
     : []
@@ -162,7 +192,7 @@ export function CioGuideClient({ payload }: { payload: LocalGuidePayload }) {
 
       {activeTab === 'ips' && (
         <GuideIpsReferenceTab
-          activeBundle={activeBundle}
+          activeBundle={effectiveBundle ?? null}
           saaWeights={resolvedPolicies?.saa.weights9 ?? null}
           taaWeights={resolvedPolicies?.taa.weights9 ?? null}
           saaLabel={resolvedPolicies?.saa.periodLabel ?? null}
@@ -175,7 +205,7 @@ export function CioGuideClient({ payload }: { payload: LocalGuidePayload }) {
       {activeTab === 'principles' && (
         <GuidePrinciplesTab
           catalog={payload.catalog}
-          activeBundle={activeBundle}
+          activeBundle={effectiveBundle ?? null}
           almConfig={almConfig}
           riskFactors={riskFactors}
           alertRules={payload.alertRules}

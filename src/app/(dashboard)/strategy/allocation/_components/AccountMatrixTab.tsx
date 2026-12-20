@@ -17,6 +17,10 @@ import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { formatKRW } from '@/lib/utils'
 import { toast } from 'sonner'
 import {
+  ExecutionTaaSelectorBar,
+  ExecutionTaaSelectorProps,
+} from './ExecutionTaaSelectorBar'
+import {
   AlertCircle,
   CalendarPlus,
   Check,
@@ -40,10 +44,8 @@ interface AccountMatrixTabProps {
   setExpectedInflow: (next: number | ((prev: number) => number)) => void
   cashflowSchedules: AlmCashflowScheduleRow[]
   currentAmounts: Record<Major9Key, number>
-  saaWeights: Weights9
   taaWeights: Weights9
-  matrixStrategy: 'TAA' | 'SAA'
-  setMatrixStrategy: (s: 'TAA' | 'SAA') => void
+  executionTaaSelector: ExecutionTaaSelectorProps
   matrixOverrides: Record<string, number>
   updateMatrixOverride: (key: string, val: number, currentVal: number) => void
   onResetMatrix: () => void
@@ -73,10 +75,8 @@ export function AccountMatrixTab({
   setExpectedInflow,
   cashflowSchedules,
   currentAmounts,
-  saaWeights,
   taaWeights,
-  matrixStrategy,
-  setMatrixStrategy,
+  executionTaaSelector,
   matrixOverrides,
   updateMatrixOverride,
   onResetMatrix,
@@ -130,18 +130,17 @@ export function AccountMatrixTab({
   const carveOutHtm = carveOutTargetKrw > 0 && useHtmCarveOut ? carveOutTargetKrw : 0
   const carveOutCash = carveOutTargetKrw > 0 && !useHtmCarveOut ? carveOutTargetKrw : 0
 
-  // Target trade amounts per 9 major assets (with LDI Carve-Out buffer addition)
+  // Target trade amounts per 9 major assets (TAA-only, with LDI Carve-Out buffer addition)
   const targetTradeByMajor9 = useMemo(() => {
     const out = {} as Record<Major9Key, number>
-    const activeWeights = matrixStrategy === 'TAA' ? taaWeights : saaWeights
     for (const m of MAJOR_9_ASSETS) {
-      let targetAmt = invTargetTotal * ((activeWeights[m.key] || 0) / 100)
+      let targetAmt = invTargetTotal * ((taaWeights[m.key] || 0) / 100)
       if (m.key === '만기보유채권') targetAmt += carveOutHtm
       if (m.key === '현금성자산') targetAmt += carveOutCash
       out[m.key] = targetAmt - (currentAmounts[m.key] || 0)
     }
     return out
-  }, [matrixStrategy, taaWeights, saaWeights, invTargetTotal, carveOutHtm, carveOutCash, currentAmounts])
+  }, [taaWeights, invTargetTotal, carveOutHtm, carveOutCash, currentAmounts])
 
   // Allocated deltas per 9 major assets
   const majorAllocatedDeltas = useMemo(() => {
@@ -307,6 +306,8 @@ export function AccountMatrixTab({
 
   return (
     <div className="space-y-4">
+      <ExecutionTaaSelectorBar {...executionTaaSelector} />
+
       {/* 실행용 총자산 목표금액 & 자금 유출입 컨트롤 바 (TWR 정책 비중·성과분석과 분리된 매매실행 시뮬레이터) */}
       <Card className="border-emerald-500/20 bg-gradient-to-r from-slate-900 via-slate-900 to-slate-900/90 shadow-lg">
         <CardBody className="p-4 sm:p-5">
@@ -453,25 +454,6 @@ export function AccountMatrixTab({
             <Wand2 className="w-3.5 h-3.5" />
             11계좌 자동배정 초안 생성
           </button>
-
-          <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
-            <button
-              onClick={() => setMatrixStrategy('TAA')}
-              className={`px-2.5 py-1 rounded-lg font-semibold ${
-                matrixStrategy === 'TAA' ? 'bg-emerald-600 text-white' : 'text-slate-400'
-              }`}
-            >
-              TAA 기준
-            </button>
-            <button
-              onClick={() => setMatrixStrategy('SAA')}
-              className={`px-2.5 py-1 rounded-lg font-semibold ${
-                matrixStrategy === 'SAA' ? 'bg-sky-600 text-white' : 'text-slate-400'
-              }`}
-            >
-              SAA 기준
-            </button>
-          </div>
 
           <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
             <button

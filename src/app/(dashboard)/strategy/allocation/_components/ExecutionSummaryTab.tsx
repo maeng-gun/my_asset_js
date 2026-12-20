@@ -17,6 +17,10 @@ import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { formatKRW, formatPercent } from '@/lib/utils'
 import { AlertTriangle, ArrowRight, CheckCircle2, Grid, Landmark } from 'lucide-react'
+import {
+  ExecutionTaaSelectorBar,
+  ExecutionTaaSelectorProps,
+} from './ExecutionTaaSelectorBar'
 
 interface ExecutionSummaryTabProps {
   accountAllo: AccountAllocationLike[]
@@ -24,6 +28,7 @@ interface ExecutionSummaryTabProps {
   strategyTags: AssetStrategyTagRow[]
   riskFactors?: RiskFactorRow[]
   assetFactorWeights?: AssetFactorWeightRow[]
+  executionTaaSelector: ExecutionTaaSelectorProps
   matrixOverrides: Record<string, number>
   expectedInflow: number
   lastSolverResult: AccountLocationResult | null
@@ -38,6 +43,7 @@ export function ExecutionSummaryTab({
   strategyTags,
   riskFactors = [],
   assetFactorWeights = [],
+  executionTaaSelector,
   matrixOverrides,
   expectedInflow,
   lastSolverResult,
@@ -232,6 +238,8 @@ export function ExecutionSummaryTab({
 
   return (
     <div className="space-y-6">
+      <ExecutionTaaSelectorBar {...executionTaaSelector} />
+
       {/* 상단 요약 KPI */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <Card>
@@ -338,10 +346,12 @@ export function ExecutionSummaryTab({
             <div className="w-12 h-12 rounded-2xl bg-slate-800 text-slate-400 flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-6 h-6" />
             </div>
-            <h3 className="text-lg font-bold text-slate-200">아직 리밸런싱 매매 내역이 없습니다</h3>
+            <h3 className="text-lg font-bold text-slate-200">
+              [{executionTaaSelector.selectedTaaLabel}] 리밸런싱 매매 내역이 없습니다
+            </h3>
             <p className="text-xs text-slate-400 max-w-md mx-auto">
-              [탭 3: 11계좌 절세 자동배정 매트릭스]에서 &ldquo;11계좌 자동배정 초안 생성&rdquo;을
-              클릭하거나 개별 셀을 수정하시면 계좌별 주문표와 이체 동선이 이곳에 표시됩니다.
+              [4. 계좌 배정·실행]에서 &ldquo;11계좌 자동배정 초안 생성&rdquo;을
+              클릭하거나 개별 셀을 수정하시면 선택된 TAA 기간({executionTaaSelector.selectedTaaLabel}) 기준 계좌별 주문표와 이체 동선이 이곳에 표시됩니다.
             </p>
             <button
               onClick={onBackToMatrix}

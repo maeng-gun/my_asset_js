@@ -11,6 +11,7 @@ import {
   getAssetFactorWeights,
   getAssetStrategyTags,
   getLatestPortfolioSummary,
+  getParameterSets,
   getRiskFactors,
 } from '@/lib/actions/db'
 import {
@@ -20,8 +21,12 @@ import {
   MAJOR_9_KEYS,
 } from '@/lib/engine/alm-tpa-types'
 import { computeCoreSatelliteXRay } from '@/lib/engine/attribution-engine'
-import { AllocationParameterBundle } from '@/lib/engine/parameter-types'
-import { resolveOperationalPoliciesAsOf } from '@/lib/engine/policy-resolver'
+import { AllocationParameterBundle, ParameterSetRow } from '@/lib/engine/parameter-types'
+import {
+  extractBoundModelOverrides,
+  resolveOperationalPoliciesAsOf,
+} from '@/lib/engine/policy-resolver'
+import { usePeriodBoundBundle } from '@/hooks/usePeriodBoundBundle'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
 import { formatKRW, formatPercent } from '@/lib/utils'
 import { AlertTriangle, Layers, ShieldAlert, ShieldCheck, Sliders } from 'lucide-react'
@@ -67,14 +72,37 @@ export function TpaRiskXRayTab() {
     queryFn: async () => (await getActiveParameterBundle()) as AllocationParameterBundle | null,
   })
 
-  const xray = useMemo(() => {
+  const { data: parameterSets = [] } = useQuery({
+    queryKey: ['parameter-sets'],
+    queryFn: async () => (await getParameterSets()) as ParameterSetRow[],
+  })
+
+  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), [])
+  const resolvedToday = useMemo(() => {
     if (!activeBundle) return null
-    const holdings = ((summary?.t_comm2 || []) as unknown) as HoldingLike[]
-    const todayStr = new Date().toISOString().slice(0, 10)
-    const resolved = resolveOperationalPoliciesAsOf(todayStr, {
+    return resolveOperationalPoliciesAsOf(todayStr, {
       policies,
       almConfig,
       refPolicy: activeBundle.refPolicy,
+      parameterSets,
+    })
+  }, [todayStr, policies, almConfig, activeBundle, parameterSets])
+
+  const boundOverrides = useMemo(
+    () => extractBoundModelOverrides(resolvedToday),
+    [resolvedToday]
+  )
+  const { bundle: todayBoundBundle } = usePeriodBoundBundle(activeBundle, boundOverrides)
+  const effectiveBundle = todayBoundBundle ?? activeBundle
+
+  const xray = useMemo(() => {
+    if (!effectiveBundle) return null
+    const holdings = ((summary?.t_comm2 || []) as unknown) as HoldingLike[]
+    const resolved = resolveOperationalPoliciesAsOf(todayStr, {
+      policies,
+      almConfig,
+      refPolicy: effectiveBundle.refPolicy,
+      parameterSets,
     })
 
     return computeCoreSatelliteXRay({
@@ -82,12 +110,22 @@ export function TpaRiskXRayTab() {
       strategyTags,
       riskFactors,
       assetFactorWeights,
-      params: activeBundle,
+      params: effectiveBundle,
       refWeights: resolved.ref.weights9,
       saaWeights: resolved.saa.weights9,
       taaWeights: resolved.taa.weights9,
     })
-  }, [summary, policies, almConfig, strategyTags, riskFactors, assetFactorWeights, activeBundle])
+  }, [
+    summary,
+    todayStr,
+    policies,
+    almConfig,
+    parameterSets,
+    strategyTags,
+    riskFactors,
+    assetFactorWeights,
+    effectiveBundle,
+  ])
 
   const filteredHoldings = useMemo(() => {
     if (!xray) return []
@@ -273,7 +311,7 @@ export function TpaRiskXRayTab() {
     )
   }
 
-  const g = activeBundle.guardrails
+  const g = (effectiveBundle ?? activeBundle)!.guardrails
 
   return (
     <div className="space-y-6">

@@ -233,3 +233,79 @@ def test_load_agent_config_sessions_save_dir(tmp_path: Path):
     )
     cfg_default = load_agent_config(proj)
     assert cfg_default.sessions_save_dir == (secret / "agent_sessions").resolve()
+
+
+def test_files_reveal_resolution_and_security(sample_cfg: AgentRuntimeConfig, monkeypatch):
+    from agent_server import server as srv
+
+    target_ts = sample_cfg.project_root / "src" / "market-estimator.ts"
+    target_ts.write_text("// test", encoding="utf-8")
+    route_group_tsx = sample_cfg.project_root / "src" / "app" / "(dashboard)" / "FiveStageAttributionTab.tsx"
+    route_group_tsx.parent.mkdir(parents=True, exist_ok=True)
+    route_group_tsx.write_text("// route group test", encoding="utf-8")
+    vault_note = sample_cfg.obsidian_vault_path / "000. Inbox" / "test note.md"
+    vault_note.write_text("# test", encoding="utf-8")
+
+    revealed_calls: list[Path] = []
+    monkeypatch.setattr(srv, "_reveal_in_explorer", lambda p: revealed_calls.append(p))
+
+    app = create_app(cfg=sample_cfg, token="secret-token-123")
+    client = TestClient(app)
+    headers = {"X-Agent-Token": "secret-token-123"}
+
+    # Requires token
+    assert client.post("/files/reveal", json={"target": str(target_ts)}).status_code == 401
+
+    # Direct file:// URI with line fragment
+    res_direct = client.post(
+        "/files/reveal",
+        json={"target": f"{target_ts.as_uri()}#L10-L20"},
+        headers=headers,
+    )
+    assert res_direct.status_code == 200
+    assert Path(res_direct.json()["path"]) == target_ts.resolve()
+
+    # Cross-PC path fallback matching /my_asset_js/
+    res_cross = client.post(
+        "/files/reveal",
+        json={"target": "file:///C:/Users/other-pc/Desktop/my_asset_js/src/market-estimator.ts#L646-L679"},
+        headers=headers,
+    )
+    assert res_cross.status_code == 200
+    assert Path(res_cross.json()["path"]) == target_ts.resolve()
+
+    # Vault path with URL-encoded space
+    res_vault = client.post(
+        "/files/reveal",
+        json={"target": f"file:///D:/SomeDrive/My-Wiki/000.%20Inbox/test%20note.md"},
+        headers=headers,
+    )
+    assert res_vault.status_code == 200
+    assert Path(res_vault.json()["path"]) == vault_note.resolve()
+
+    # Direct file:// URI with Next.js route group parentheses (dashboard) and line fragment
+    res_parens = client.post(
+        "/files/reveal",
+        json={"target": f"{route_group_tsx.as_uri()}#L98-L150"},
+        headers=headers,
+    )
+    assert res_parens.status_code == 200
+    assert Path(res_parens.json()["path"]) == route_group_tsx.resolve()
+
+    # Reject outside paths & traversal
+    outside = sample_cfg.project_root.parent / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    res_outside = client.post(
+        "/files/reveal",
+        json={"target": outside.as_uri()},
+        headers=headers,
+    )
+    assert res_outside.status_code == 404
+
+    res_traversal = client.post(
+        "/files/reveal",
+        json={"target": f"{sample_cfg.project_root.as_uri()}/../outside.txt"},
+        headers=headers,
+    )
+    assert res_traversal.status_code == 404
+    assert len(revealed_calls) == 4

@@ -4,7 +4,15 @@ import { TABLES } from '@/lib/supabase/tables'
 import { fetchAll } from '@/lib/supabase/utils'
 import { AlloTableLikeRow, runAllocationBacktest } from '@/lib/engine/backtest'
 import { AllocationPolicyRow } from '@/lib/engine/alm-tpa-types'
-import { getActiveParameterBundle, getAlmConfig } from '@/lib/actions/db'
+import {
+  getActiveParameterBundle,
+  getAlmConfig,
+  getParameterBundleForModels,
+} from '@/lib/actions/db'
+import {
+  extractBoundModelOverrides,
+  resolveOperationalPoliciesAsOf,
+} from '@/lib/engine/policy-resolver'
 
 export async function GET(req: NextRequest) {
   try {
@@ -34,10 +42,25 @@ export async function GET(req: NextRequest) {
       )
     }
 
+    const policies = (policyRows || []) as AllocationPolicyRow[]
+    const todayStr = new Date().toISOString().slice(0, 10)
+    const resolvedToday = resolveOperationalPoliciesAsOf(todayStr, {
+      policies,
+      almConfig,
+      refPolicy: activeBundle.refPolicy,
+    })
+    const overrides = extractBoundModelOverrides(resolvedToday)
+    const hasOverrides = (['REF', 'SAA', 'TAA'] as const).some(
+      (dom) => overrides[dom] && overrides[dom] !== activeBundle.domainSets?.[dom]?.id
+    )
+    const effectiveBundle = hasOverrides
+      ? (await getParameterBundleForModels(overrides)) ?? activeBundle
+      : activeBundle
+
     const strategies = await runAllocationBacktest(
       (alloRows || []) as AlloTableLikeRow[],
-      (policyRows || []) as AllocationPolicyRow[],
-      activeBundle,
+      policies,
+      effectiveBundle,
       almConfig
     )
 
