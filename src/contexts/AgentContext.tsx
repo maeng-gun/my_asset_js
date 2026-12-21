@@ -8,6 +8,7 @@ import {
   createAgentSession,
   deleteAgentSession,
   fetchAgentHealth,
+  fetchAgentUsage,
   fetchAlertsSummary,
   getDesktopAgentConfig,
   getSessionMessages,
@@ -21,6 +22,7 @@ import type {
   AgentModelOption,
   AgentSession,
   AgentStreamState,
+  AgentUsageResponse,
   DesktopAgentConfig,
   OutputEnvelope,
   ScreenContextSnapshot,
@@ -38,6 +40,9 @@ interface AgentContextValue {
   isDesktopAvailable: boolean
   health: AgentHealthResponse | null
   alertsSummary: AgentAlertsSummary | null
+  usage: AgentUsageResponse | null
+  isLoadingUsage: boolean
+  refreshUsage: (force?: boolean) => Promise<void>
   isOpen: boolean
   setIsOpen: (open: boolean) => void
   drawerWidth: number
@@ -98,6 +103,8 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
   const [desktopCfg, setDesktopCfg] = useState<DesktopAgentConfig | null>(null)
   const [health, setHealth] = useState<AgentHealthResponse | null>(null)
   const [alertsSummary, setAlertsSummary] = useState<AgentAlertsSummary | null>(null)
+  const [usage, setUsage] = useState<AgentUsageResponse | null>(null)
+  const [isLoadingUsage, setIsLoadingUsage] = useState<boolean>(false)
   const [isOpen, setIsOpenState] = useState(false)
   const [drawerWidth, setDrawerWidth] = useState(460)
   const [isExpanded, setIsExpanded] = useState(false)
@@ -173,7 +180,23 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  // Bootstrap health, alerts badge, and sessions once desktop config is ready
+  const refreshUsage = useCallback(
+    async (force = false) => {
+      if (!desktopCfg) return
+      setIsLoadingUsage(true)
+      try {
+        const res = await fetchAgentUsage(desktopCfg, { refresh: force })
+        setUsage(res)
+      } catch {
+        setUsage((prev) => prev ?? { available: false, error: '사용량 조회 실패' })
+      } finally {
+        setIsLoadingUsage(false)
+      }
+    },
+    [desktopCfg]
+  )
+
+  // Bootstrap health, alerts badge, usage, and sessions once desktop config is ready
   useEffect(() => {
     if (!desktopCfg) return
     let cancelled = false
@@ -186,12 +209,22 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
           setSelectedModel(h.config.default_model)
         }
 
-        // Fetch alerts independently so slow engine runs never block session history
+        // Fetch alerts & usage independently so slow calls never block session history
         void fetchAlertsSummary(desktopCfg)
           .then((alerts) => {
             if (!cancelled && alerts) setAlertsSummary(alerts)
           })
           .catch(() => {})
+
+        setIsLoadingUsage(true)
+        void fetchAgentUsage(desktopCfg)
+          .then((u) => {
+            if (!cancelled && u) setUsage(u)
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (!cancelled) setIsLoadingUsage(false)
+          })
 
         const sessList = await listAgentSessions(desktopCfg)
         if (cancelled) return
@@ -452,13 +485,14 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
               listAgentSessions(desktopCfg)
                 .then(setSessions)
                 .catch(() => {})
+              void refreshUsage(true)
             }
           },
         },
         ctrl.signal
       )
     },
-    [desktopCfg, activeSessionId, selectedModel, contextEnabled, pathname, startNewSession]
+    [desktopCfg, activeSessionId, selectedModel, contextEnabled, pathname, startNewSession, refreshUsage]
   )
 
   const respondApproval = useCallback(
@@ -524,6 +558,9 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         isDesktopAvailable,
         health,
         alertsSummary,
+        usage,
+        isLoadingUsage,
+        refreshUsage,
         isOpen,
         setIsOpen,
         drawerWidth,

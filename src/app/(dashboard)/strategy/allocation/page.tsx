@@ -2001,17 +2001,12 @@ export default function AllocationStrategyPage() {
 
   return (
     <div className="space-y-6">
-      {/* Row 1: 최상단 4개 박스 — 앱 실행일(todayStr) 기준 현 상태 */}
+      {/* Row 1: 최상단 3개(또는 2개) 박스 — 앱 실행일(todayStr) 기준 현 상태 */}
       {todayOperationalParams && operationalSummary && (
         <AlmTpaBanner
           currentTotalEval={currentTotalEval}
           almConfig={almConfig}
           liabilities={liabilities}
-          currentWeights={currentWeights}
-          refWeights={operationalSummary.ref.weights9}
-          saaWeights={operationalSummary.saa.weights9}
-          taaWeights={operationalSummary.taa.weights9}
-          asOfDate={todayStr}
           nonPensionDebtBufferKrw={nonPensionDebtBufferKrw}
           targetBufferKrw={targetBufferKrw}
           carvedBufferKrw={carveOutInfo.carvedBufferKrw}
@@ -2023,14 +2018,6 @@ export default function AllocationStrategyPage() {
           satelliteSummary={satelliteSummary}
           unitMode={unitMode}
           activeParams={todayOperationalParams}
-          activePeriodSummary={{
-            refLabel: operationalSummary.ref.periodLabel,
-            refModel: operationalSummary.ref.modelLabel ?? undefined,
-            saaLabel: operationalSummary.saa.periodLabel,
-            saaModel: operationalSummary.saa.modelLabel ?? undefined,
-            taaLabel: operationalSummary.taa.periodLabel,
-            taaModel: operationalSummary.taa.modelLabel ?? undefined,
-          }}
         />
       )}
 

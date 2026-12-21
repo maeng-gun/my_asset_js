@@ -245,6 +245,34 @@ export interface RefPolicyConfig {
   bondAssetKey: Major9Key
 }
 
+export const DEFAULT_ASSET_BUY_ORDER: readonly Major9Key[] = [
+  '만기보유채권',
+  '시장형채권',
+  '선진국주식',
+  '국내주식',
+  '신흥국주식',
+  '인컴자산',
+  '귀금속',
+  '원자재',
+]
+
+export function normalizeAssetBuyOrder(raw: unknown): Major9Key[] {
+  const valid = new Set<string>(DEFAULT_ASSET_BUY_ORDER)
+  const out: Major9Key[] = []
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const s = String(item ?? '').trim()
+      if (valid.has(s) && !out.includes(s as Major9Key)) {
+        out.push(s as Major9Key)
+      }
+    }
+  }
+  for (const k of DEFAULT_ASSET_BUY_ORDER) {
+    if (!out.includes(k)) out.push(k)
+  }
+  return out
+}
+
 export interface AllocationParameterBundle {
   set: ParameterSetRow
   domainSets: Record<ParameterDomain, ParameterSetRow>
@@ -278,6 +306,7 @@ export interface AllocationParameterBundle {
   pensionAccounts: string[]
   nonPensionMortgageAccounts: string[]
   solver: {
+    assetBuyOrder: Major9Key[]
     buyPriority: Record<Major9Key, string[]>
     hubCashReserveRatio: number
     pensionSafeCodes: string[]
@@ -569,11 +598,14 @@ export function hydrateParameterBundle(
   }
 
   // 11. Solver
+  const rawAssetBuyOrder = byKey.get(makeProvenanceKey('solver', 'asset_buy_order', '_GLOBAL'))?.value_json
+  const assetBuyOrder = normalizeAssetBuyOrder(rawAssetBuyOrder)
   const buyPriority = {} as Record<Major9Key, string[]>
   for (const k of MAJOR_9_KEYS) {
     buyPriority[k] = requireRow('solver', 'buy_priority', k).value_json as string[]
   }
   const solver = {
+    assetBuyOrder,
     buyPriority,
     hubCashReserveRatio: requireNum('solver', 'hub_cash_reserve_ratio'),
     pensionSafeCodes: requireRow('solver', 'pension_safe_codes').value_json as string[],

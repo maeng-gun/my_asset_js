@@ -3,6 +3,7 @@ import type {
   AgentHealthResponse,
   AgentMessage,
   AgentSession,
+  AgentUsageResponse,
   DesktopAgentConfig,
   ScreenContextSnapshot,
 } from './types'
@@ -43,6 +44,14 @@ export async function fetchAgentHealth(cfg: DesktopAgentConfig): Promise<AgentHe
 
 export async function fetchAlertsSummary(cfg: DesktopAgentConfig): Promise<AgentAlertsSummary> {
   return fetchWithToken<AgentAlertsSummary>(cfg, '/alerts/summary')
+}
+
+export async function fetchAgentUsage(
+  cfg: DesktopAgentConfig,
+  opts?: { refresh?: boolean }
+): Promise<AgentUsageResponse> {
+  const query = opts?.refresh ? '?refresh=1' : ''
+  return fetchWithToken<AgentUsageResponse>(cfg, `/usage${query}`)
 }
 
 export async function listAgentSessions(cfg: DesktopAgentConfig): Promise<AgentSession[]> {

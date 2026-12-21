@@ -7,19 +7,30 @@ import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import {
   getActiveParameterBundle,
   getAllocationPolicies,
+  getAlmCashflowSchedules,
   getAlmConfig,
   getAssetFactorWeights,
   getAssetStrategyTags,
+  getBondMaturityMap,
   getLatestPortfolioSummary,
   getParameterSets,
   getRiskFactors,
 } from '@/lib/actions/db'
 import {
+  AccountAllocationLike,
+  AlmCashflowScheduleRow,
   AlmConfigRow,
   HoldingLike,
+  LiabilityWithSummary,
   MAJOR_9_ASSETS,
   MAJOR_9_KEYS,
+  createZeroWeights9,
+  normalizeMaturityBufferPolicy,
 } from '@/lib/engine/alm-tpa-types'
+import {
+  computeCarveOutInvestmentAmounts,
+  computeMaturityDebtTracker,
+} from '@/lib/engine/alm-projection'
 import { computeCoreSatelliteXRay } from '@/lib/engine/attribution-engine'
 import { AllocationParameterBundle, ParameterSetRow } from '@/lib/engine/parameter-types'
 import {
@@ -77,6 +88,26 @@ export function TpaRiskXRayTab() {
     queryFn: async () => (await getParameterSets()) as ParameterSetRow[],
   })
 
+  const { data: liabilitiesRes } = useQuery({
+    queryKey: ['liabilities'],
+    queryFn: async () => {
+      const res = await fetch('/api/liabilities')
+      if (!res.ok) throw new Error('부채 목록 조회 실패')
+      return (await res.json()) as { liabilities: LiabilityWithSummary[] }
+    },
+  })
+  const liabilities = useMemo(() => liabilitiesRes?.liabilities ?? [], [liabilitiesRes])
+
+  const { data: cashflowSchedules = [] } = useQuery({
+    queryKey: ['alm-cashflow-schedules'],
+    queryFn: async () => (await getAlmCashflowSchedules()) as AlmCashflowScheduleRow[],
+  })
+
+  const { data: bondMaturityMap = {} } = useQuery({
+    queryKey: ['bond-maturity-map'],
+    queryFn: async () => await getBondMaturityMap(),
+  })
+
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), [])
   const resolvedToday = useMemo(() => {
     if (!activeBundle) return null
@@ -98,12 +129,58 @@ export function TpaRiskXRayTab() {
   const xray = useMemo(() => {
     if (!effectiveBundle) return null
     const holdings = ((summary?.t_comm2 || []) as unknown) as HoldingLike[]
+    const accountAllo = ((summary?.account_allocation || []) as unknown) as AccountAllocationLike[]
     const resolved = resolveOperationalPoliciesAsOf(todayStr, {
       policies,
       almConfig,
       refPolicy: effectiveBundle.refPolicy,
       parameterSets,
     })
+
+    const bufferPolicy = normalizeMaturityBufferPolicy(almConfig?.maturity_buffer_policy)
+    const nonPensionAccounts = effectiveBundle.nonPensionMortgageAccounts ?? []
+    const currentAmounts = createZeroWeights9()
+    for (const major of MAJOR_9_ASSETS) {
+      let amt = 0
+      for (const sub of major.subRows) {
+        const found = accountAllo.find(
+          (r) =>
+            r.자산군 === sub.자산군 &&
+            r.세부자산군 === sub.세부자산군 &&
+            r.세부자산군2 === sub.세부자산군2
+        )
+        if (found) amt += Number(found.합계) || 0
+      }
+      currentAmounts[major.key] = amt
+    }
+
+    const maturityTracker = computeMaturityDebtTracker(
+      accountAllo,
+      liabilities,
+      cashflowSchedules,
+      nonPensionAccounts,
+      todayStr,
+      holdings,
+      bufferPolicy,
+      bondMaturityMap
+    )
+    const carveOutInfo = computeCarveOutInvestmentAmounts(
+      currentAmounts,
+      {
+        totalBufferKrw: maturityTracker.currentBufferKrw,
+        totalHtmBondKrw: maturityTracker.totalHtmBondKrw,
+        totalCashKrw: maturityTracker.totalCashKrw,
+      },
+      maturityTracker.targetFloorNowKrw,
+      bufferPolicy.carve_out_enabled,
+      maturityTracker.hasMaturityDebt
+        ? {
+            totalMatchedKrw: maturityTracker.matchedTargetBufferKrw,
+            htmMatchedKrw: maturityTracker.matchedTargetHtmKrw,
+            cashMatchedKrw: maturityTracker.matchedTargetCashKrw,
+          }
+        : undefined
+    )
 
     return computeCoreSatelliteXRay({
       holdings,
@@ -114,6 +191,16 @@ export function TpaRiskXRayTab() {
       refWeights: resolved.ref.weights9,
       saaWeights: resolved.saa.weights9,
       taaWeights: resolved.taa.weights9,
+      carveOut: {
+        enabled: bufferPolicy.carve_out_enabled,
+        carvedBufferKrw: carveOutInfo.carvedBufferKrw,
+        deductedHtmKrw: carveOutInfo.deductedHtmKrw,
+        deductedCashKrw: carveOutInfo.deductedCashKrw,
+        currentWeightsInv: carveOutInfo.currentWeightsInv,
+        pureInvestmentAssetsKrw: carveOutInfo.pureInvestmentAssetsActualKrw,
+        eligibleHtmLots: maturityTracker.eligibleHtmLots,
+        nonPensionMortgageAccounts: nonPensionAccounts,
+      },
     })
   }, [
     summary,
@@ -125,6 +212,9 @@ export function TpaRiskXRayTab() {
     riskFactors,
     assetFactorWeights,
     effectiveBundle,
+    liabilities,
+    cashflowSchedules,
+    bondMaturityMap,
   ])
 
   const filteredHoldings = useMemo(() => {
@@ -538,9 +628,19 @@ export function TpaRiskXRayTab() {
 
         <Card className={xray.unmappedFactorCount > 0 || xray.betaComparison.isActualBandBreached ? 'border-amber-500/40' : ''}>
           <CardBody className="p-4">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>실제 β_eq (상품가중)</span>
-              <span className="text-[10px] font-mono text-sky-300">
+            <div className="flex items-center justify-between text-xs text-slate-400 mb-1 gap-1">
+              <span className="flex items-center gap-1.5 min-w-0">
+                <span className="truncate">실제 β_eq (상품가중)</span>
+                {xray.carveOutApplied && (
+                  <span
+                    className="shrink-0 text-[9px] px-1.5 py-0.5 rounded bg-sky-950/70 text-sky-300 border border-sky-700/40 font-mono"
+                    title={`LDI 버퍼 ${formatKRW(xray.carvedBufferKrw)}원 차감 · A_inv ${formatKRW(xray.pureInvestmentAssetsKrw)}원 기준`}
+                  >
+                    A_inv
+                  </span>
+                )}
+              </span>
+              <span className="text-[10px] font-mono text-sky-300 shrink-0">
                 입력 {xray.betaComparison.overrideCoverageCount}/{xray.betaComparison.totalHoldingCount} ({xray.betaComparison.overrideWeightPct.toFixed(0)}%)
               </span>
             </div>
@@ -630,10 +730,21 @@ export function TpaRiskXRayTab() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
           <CardHeader
-            title="5단계 주식등가 베타 (β_eq) 비교"
+            title={
+              <span className="flex items-center gap-2 flex-wrap">
+                <span>5단계 주식등가 베타 (β_eq) 비교</span>
+                {xray.carveOutApplied && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-950/70 text-sky-300 border border-sky-700/40 font-mono font-normal">
+                    LDI Carve-Out A_inv 기준
+                  </span>
+                )}
+              </span>
+            }
             subtitle={`Ref 목표 ${xray.betaComparison.refBetaEqPct.toFixed(2)}% ± ${xray.betaComparison.taaTolerancePct.toFixed(1)}%p · 오버라이드 효과 ${
               xray.betaComparison.overrideVsBmGapPctp >= 0 ? '+' : ''
-            }${xray.betaComparison.overrideVsBmGapPctp.toFixed(2)}%p`}
+            }${xray.betaComparison.overrideVsBmGapPctp.toFixed(2)}%p${
+              xray.carveOutApplied ? ` · 버퍼 ${formatKRW(xray.carvedBufferKrw)}원 차감` : ''
+            }`}
           />
           <CardBody className="space-y-3">
             <EChartsWrapper option={betaStageChartOption} height="220px" />
@@ -668,7 +779,16 @@ export function TpaRiskXRayTab() {
 
         <Card>
           <CardHeader
-            title="9대 자산군 BM vs 실제 상품가중 β_eq"
+            title={
+              <span className="flex items-center gap-2 flex-wrap">
+                <span>9대 자산군 BM vs 실제 상품가중 β_eq</span>
+                {xray.carveOutApplied && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-950/70 text-sky-300 border border-sky-700/40 font-mono font-normal">
+                    LDI Carve-Out A_inv 기준
+                  </span>
+                )}
+              </span>
+            }
             subtitle={`유의차(|Δ| ≥ 0.05) 강조 표시 · 개별상품 유의차 ${xray.betaComparison.significantDiffCount}건`}
           />
           <CardBody className="space-y-3">
@@ -738,7 +858,19 @@ export function TpaRiskXRayTab() {
         </Card>
 
         <Card>
-          <CardHeader title="자본비중(W%) vs 리스크기여도(RC%)" subtitle="공분산 기반 리스크 편중 진단" />
+          <CardHeader
+            title={
+              <span className="flex items-center gap-2 flex-wrap">
+                <span>자본비중(W%) vs 리스크기여도(RC%)</span>
+                {xray.carveOutApplied && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-950/70 text-sky-300 border border-sky-700/40 font-mono font-normal">
+                    A_inv
+                  </span>
+                )}
+              </span>
+            }
+            subtitle={xray.carveOutApplied ? '공분산 기반 리스크 편중 진단 (LDI Carve-Out A_inv 기준)' : '공분산 기반 리스크 편중 진단'}
+          />
           <CardBody>
             <EChartsWrapper option={rcChartOption} height="280px" />
           </CardBody>

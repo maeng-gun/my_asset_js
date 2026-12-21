@@ -19,6 +19,9 @@ export function AgentWingDrawer() {
   const {
     health,
     alertsSummary,
+    usage,
+    isLoadingUsage,
+    refreshUsage,
     isOpen,
     setIsOpen,
     drawerWidth,
@@ -363,6 +366,11 @@ export function AgentWingDrawer() {
             isStreaming={isStreaming}
             contextEnabled={contextEnabled}
             onToggleContext={setContextEnabled}
+            usage={usage}
+            isLoadingUsage={isLoadingUsage}
+            onRefreshUsage={() => {
+              void refreshUsage(true)
+            }}
             onSend={(txt, shot) => sendMessage(txt, { screenshotBase64: shot })}
             onAbort={abortActiveStream}
           />

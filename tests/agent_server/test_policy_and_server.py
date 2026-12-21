@@ -309,3 +309,152 @@ def test_files_reveal_resolution_and_security(sample_cfg: AgentRuntimeConfig, mo
     )
     assert res_traversal.status_code == 404
     assert len(revealed_calls) == 4
+
+
+def test_parse_agy_usage_json():
+    from agent_server.server import _parse_agy_usage_json
+
+    payload = {
+        "command": {
+            "data": {
+                "groups": [
+                    {
+                        "name": "Other Models",
+                        "buckets": [{"id": "other-5h", "window": "5h", "remaining_fraction": 0.1}],
+                    },
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {
+                                "id": "gemini-weekly",
+                                "window": "weekly",
+                                "remaining_fraction": 0.72,
+                                "reset_time": "2026-12-28T00:00:00Z",
+                                "description": "Weekly Gemini quota",
+                            },
+                            {
+                                "id": "gemini-5h",
+                                "window": "5h",
+                                "remaining_fraction": 0.35,
+                                "reset_time": "2026-12-21T18:00:00Z",
+                                "description": "5h Gemini quota",
+                            },
+                        ],
+                    },
+                ]
+            }
+        }
+    }
+
+    parsed = _parse_agy_usage_json(payload, fetched_at="2026-12-21T14:00:00+00:00")
+    assert parsed["available"] is True
+    assert parsed["group_name"] == "Gemini Models"
+    assert parsed["five_hour"]["used_pct"] == 65.0
+    assert parsed["five_hour"]["remaining_pct"] == 35.0
+    assert parsed["five_hour"]["reset_time"] == "2026-12-21T18:00:00Z"
+    assert parsed["weekly"]["used_pct"] == 28.0
+    assert parsed["weekly"]["remaining_pct"] == 72.0
+
+    missing = _parse_agy_usage_json({"command": {"data": {"groups": []}}})
+    assert missing["available"] is False
+
+
+def test_usage_endpoint_cache_refresh_and_fallback(sample_cfg: AgentRuntimeConfig, monkeypatch):
+    import json as _json
+    from agent_server import server as srv
+
+    cfg_with_cli = AgentRuntimeConfig(
+        project_root=sample_cfg.project_root,
+        obsidian_vault_path=sample_cfg.obsidian_vault_path,
+        skills_paths=sample_cfg.skills_paths,
+        sessions_save_dir=sample_cfg.sessions_save_dir,
+        default_model=sample_cfg.default_model,
+        fast_model=sample_cfg.fast_model,
+        portfolio_cio_cli_prefix=sample_cfg.portfolio_cio_cli_prefix,
+        allowed_write_globs=sample_cfg.allowed_write_globs,
+        agy_cli_path="agy",
+    )
+
+    calls: list[tuple] = []
+    mode = {"fail": False, "rem_5h": 0.6}
+
+    class _FakeProc:
+        def __init__(self, rc: int, out: bytes, err: bytes = b""):
+            self.returncode = rc
+            self._out = out
+            self._err = err
+
+        async def communicate(self):
+            return self._out, self._err
+
+        def kill(self):
+            pass
+
+        async def wait(self):
+            return self.returncode
+
+    async def _fake_exec(*args, **kwargs):
+        calls.append(args)
+        if mode["fail"]:
+            return _FakeProc(1, b"", b"CLI error")
+        body = _json.dumps(
+            {
+                "command": {
+                    "data": {
+                        "groups": [
+                            {
+                                "name": "Gemini Models",
+                                "buckets": [
+                                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": mode["rem_5h"]},
+                                    {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.8},
+                                ],
+                            }
+                        ]
+                    }
+                }
+            }
+        ).encode("utf-8")
+        return _FakeProc(0, body)
+
+    monkeypatch.setattr(srv.asyncio, "create_subprocess_exec", _fake_exec)
+
+    app = create_app(cfg=cfg_with_cli, token="secret-token-123")
+    client = TestClient(app)
+    headers = {"X-Agent-Token": "secret-token-123"}
+
+    # Auth required
+    assert client.get("/usage").status_code == 401
+
+    # First call populates cache
+    r1 = client.get("/usage", headers=headers)
+    assert r1.status_code == 200
+    assert r1.json()["available"] is True
+    assert r1.json()["five_hour"]["used_pct"] == 40.0
+    assert len(calls) == 1
+
+    # Second call hits 30s TTL cache
+    mode["rem_5h"] = 0.2
+    r2 = client.get("/usage", headers=headers)
+    assert r2.status_code == 200
+    assert r2.json()["five_hour"]["used_pct"] == 40.0
+    assert len(calls) == 1
+
+    # refresh=1 bypasses cache
+    r3 = client.get("/usage?refresh=1", headers=headers)
+    assert r3.status_code == 200
+    assert r3.json()["five_hour"]["used_pct"] == 80.0
+    assert len(calls) == 2
+
+    # Failure falls back safely with HTTP 200 available=false
+    mode["fail"] = True
+    r4 = client.get("/usage?refresh=1", headers=headers)
+    assert r4.status_code == 200
+    assert r4.json()["available"] is False
+    assert "CLI error" in (r4.json().get("error") or "")
+
+    # Missing agy_cli_path safe fallback
+    app_no_cli = create_app(cfg=sample_cfg, token="secret-token-123")
+    client_no_cli = TestClient(app_no_cli)
+    r5 = client_no_cli.get("/usage", headers=headers)
+    assert r5.status_code == 200
+    assert r5.json()["available"] is False

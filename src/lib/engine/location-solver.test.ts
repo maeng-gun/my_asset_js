@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createZeroWeights9, MAJOR_9_KEYS, type AccountIpsRule } from './alm-tpa-types'
+import { DEFAULT_ASSET_BUY_ORDER } from './parameter-types'
 import { solveAccountLocation } from './location-solver'
 
 function makeIps(account: string, overrides: Partial<AccountIpsRule> = {}): AccountIpsRule {
@@ -65,6 +66,7 @@ function makeMockParams() {
     accountIpsRules,
     nonPensionMortgageAccounts: ['한투'],
     solver: {
+      assetBuyOrder: [...DEFAULT_ASSET_BUY_ORDER],
       buyPriority,
       hubCashReserveRatio: 0,
       pensionSafeCodes: [],
@@ -201,4 +203,51 @@ test('legacy mode (no preCashTransferDeltas): still performs hub deployment', ()
 
   // Legacy mode routes expected inflow from hub to 금현물 automatically
   assert.equal(res.accountDeltas9.금현물.귀금속, 5_000_000)
+})
+
+test('custom solver.assetBuyOrder changes scarce cash deployment priority', () => {
+  const accountAllocation = [
+    { 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 한투: 3_000_000 },
+  ]
+  const td = createZeroWeights9()
+  td.선진국주식 = 3_000_000
+  td.시장형채권 = 3_000_000
+  td.현금성자산 = -6_000_000
+
+  // Default order: 시장형채권 before 선진국주식 -> 시장형채권 gets the 3M cash
+  const resDefault = solveAccountLocation({
+    accountAllocation,
+    targetWeights9: createZeroWeights9(),
+    targetDeltas9: td,
+    preCashTransferDeltas: {},
+    expectedInflowKrw: 0,
+    mode: 'no_sell',
+    params: makeMockParams(),
+  })
+  assert.equal(resDefault.accountDeltas9.한투.시장형채권, 3_000_000)
+  assert.equal(resDefault.accountDeltas9.한투.선진국주식, 0)
+
+  // Custom order: 선진국주식 before 시장형채권 -> 선진국주식 gets the 3M cash
+  const customParams = makeMockParams()
+  customParams.solver.assetBuyOrder = [
+    '선진국주식',
+    '시장형채권',
+    '만기보유채권',
+    '국내주식',
+    '신흥국주식',
+    '인컴자산',
+    '귀금속',
+    '원자재',
+  ]
+  const resCustom = solveAccountLocation({
+    accountAllocation,
+    targetWeights9: createZeroWeights9(),
+    targetDeltas9: td,
+    preCashTransferDeltas: {},
+    expectedInflowKrw: 0,
+    mode: 'no_sell',
+    params: customParams,
+  })
+  assert.equal(resCustom.accountDeltas9.한투.선진국주식, 3_000_000)
+  assert.equal(resCustom.accountDeltas9.한투.시장형채권, 0)
 })

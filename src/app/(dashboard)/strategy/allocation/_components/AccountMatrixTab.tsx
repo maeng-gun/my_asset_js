@@ -165,6 +165,11 @@ export function AccountMatrixTab({
     return `${sign}${fmtMoney(val, withUnit)}`
   }
 
+  const fmtPct1 = (part: number, total: number): string => {
+    if (!Number.isFinite(part) || !Number.isFinite(total) || total <= 0) return '0.0%'
+    return `${((part / total) * 100).toFixed(1)}%`
+  }
+
   const invTargetTotal = Math.max(0, targetTotalEval - carveOutTargetKrw)
   const useHtmCarveOut = (nearestMaturityMonths ?? 24) > 12
   const carveOutHtm = carveOutTargetKrw > 0 && useHtmCarveOut ? carveOutTargetKrw : 0
@@ -292,6 +297,15 @@ export function AccountMatrixTab({
     }
     return { curMap, targetMap, deltaMap }
   }, [accountAllo, matrixOverrides])
+
+  const allocatedTotalEval = useMemo(
+    () => Object.values(accountDeltas.targetMap).reduce((a, b) => a + b, 0),
+    [accountDeltas.targetMap]
+  )
+  const totalNetDelta = useMemo(
+    () => Object.values(accountDeltas.deltaMap).reduce((a, b) => a + b, 0),
+    [accountDeltas.deltaMap]
+  )
 
   // Live non-pension KRW mortgage buffer after matrix edits: B_cur(원화) + Δ(원화 적격 세부행, 부적격 채권 우선 매도)
   const nonPensionBufferAfter = useMemo(() => {
@@ -924,9 +938,18 @@ export function AccountMatrixTab({
                 <th className="py-3 px-3 text-right font-bold text-slate-100 border-l border-slate-800 bg-slate-900 min-w-[90px]">
                   합계
                 </th>
+                <th className="py-3 px-3 text-right font-bold text-slate-300 min-w-[64px]">
+                  비중
+                </th>
                 <th className="py-3 px-3 text-right font-bold text-sky-400 min-w-[85px]">목표 증감</th>
                 <th className="py-3 px-3 text-right font-bold text-emerald-400 min-w-[85px]">
                   배분 증감
+                </th>
+                <th className="py-3 px-3 text-right font-bold text-slate-100 min-w-[90px]">
+                  배분 잔액
+                </th>
+                <th className="py-3 px-3 text-right font-bold text-emerald-300 min-w-[70px]">
+                  배분 비중
                 </th>
                 <th className="py-3 px-3 text-right font-bold text-amber-400 min-w-[95px]">
                   미배분 잔액
@@ -1000,7 +1023,10 @@ export function AccountMatrixTab({
                       })}
 
                       <td className="py-2 px-3 text-right font-bold border-l border-slate-800 text-slate-100">
-                        {fmtMoney((currentAmounts[major.key] || 0) + allocatedDelta)}
+                        {fmtMoney(currentAmounts[major.key] || 0)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-semibold text-slate-300">
+                        {fmtPct1(currentAmounts[major.key] || 0, currentTotalEval)}
                       </td>
                       <td className="py-2 px-3 text-right font-bold text-sky-400">
                         {major.key === '현금성자산' ? (
@@ -1091,6 +1117,15 @@ export function AccountMatrixTab({
                       >
                         {fmtDelta(allocatedDelta)}
                       </td>
+                      <td className="py-2 px-3 text-right font-bold text-slate-100">
+                        {fmtMoney((currentAmounts[major.key] || 0) + allocatedDelta)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-semibold text-emerald-300">
+                        {fmtPct1(
+                          (currentAmounts[major.key] || 0) + allocatedDelta,
+                          allocatedTotalEval
+                        )}
+                      </td>
                       <td className="py-2 px-3 text-right font-bold">
                         {isCompleted ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] border border-emerald-500/30">
@@ -1120,7 +1155,8 @@ export function AccountMatrixTab({
                           r.세부자산군2 === sub.세부자산군2
                       )
 
-                      let rowTotal = 0
+                      let rowCurTotal = 0
+                      let rowTargetTotal = 0
                       let rowDelta = 0
                       for (const acct of ALLOCATION_ACCOUNTS) {
                         const cur = Number(found?.[acct] ?? 0) || 0
@@ -1128,7 +1164,8 @@ export function AccountMatrixTab({
                           matrixOverrides[`${rowKey}_${acct}`] !== undefined
                             ? matrixOverrides[`${rowKey}_${acct}`]
                             : cur
-                        rowTotal += target
+                        rowCurTotal += cur
+                        rowTargetTotal += target
                         rowDelta += target - cur
                       }
 
@@ -1201,7 +1238,10 @@ export function AccountMatrixTab({
                             )
                           })}
                           <td className="py-2 px-3 text-right font-semibold border-l border-slate-800 text-slate-200 bg-slate-900/40">
-                            {fmtMoney(rowTotal)}
+                            {fmtMoney(rowCurTotal)}
+                          </td>
+                          <td className="py-2 px-3 text-right text-slate-400 bg-slate-900/30">
+                            {fmtPct1(rowCurTotal, currentTotalEval)}
                           </td>
                           <td className="py-2 px-3 text-right text-slate-600">-</td>
                           <td
@@ -1214,6 +1254,12 @@ export function AccountMatrixTab({
                             }`}
                           >
                             {rowDelta !== 0 ? fmtDelta(rowDelta) : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-semibold text-slate-200 bg-slate-900/40">
+                            {fmtMoney(rowTargetTotal)}
+                          </td>
+                          <td className="py-2 px-3 text-right text-emerald-300/90 bg-slate-900/30">
+                            {fmtPct1(rowTargetTotal, allocatedTotalEval)}
                           </td>
                           <td className="py-2 px-3 text-right text-slate-600">-</td>
                         </tr>
@@ -1237,7 +1283,10 @@ export function AccountMatrixTab({
                 <td className="py-2.5 px-3 text-right font-bold border-l border-slate-800 text-slate-300">
                   {fmtMoney(currentTotalEval)}
                 </td>
-                <td colSpan={3} className="text-slate-600 px-3 text-center">
+                <td className="py-2.5 px-3 text-right font-semibold text-slate-300">
+                  {currentTotalEval > 0 ? '100.0%' : '0.0%'}
+                </td>
+                <td colSpan={5} className="text-slate-600 px-3 text-center">
                   (현재 총자산)
                 </td>
               </tr>
@@ -1251,11 +1300,32 @@ export function AccountMatrixTab({
                     {fmtMoney(accountDeltas.targetMap[acct])}
                   </td>
                 ))}
-                <td className="py-2.5 px-3 text-right font-bold border-l border-slate-800 text-emerald-400">
-                  {fmtMoney(Object.values(accountDeltas.targetMap).reduce((a, b) => a + b, 0))}
+                <td className="py-2.5 px-3 text-right text-slate-600 border-l border-slate-800">
+                  -
                 </td>
-                <td colSpan={3} className="text-slate-400 px-3 text-right font-mono text-xs">
-                  목표 총자산: {fmtMoney(targetTotalEval)}
+                <td className="py-2.5 px-3 text-right text-slate-600">-</td>
+                <td className="py-2.5 px-3 text-right text-sky-400 font-mono">
+                  {fmtDelta(expectedInflow)}
+                </td>
+                <td
+                  className={`py-2.5 px-3 text-right font-mono ${
+                    totalNetDelta > 0
+                      ? 'text-emerald-400'
+                      : totalNetDelta < 0
+                      ? 'text-rose-400'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {fmtDelta(totalNetDelta)}
+                </td>
+                <td className="py-2.5 px-3 text-right font-bold text-emerald-400">
+                  {fmtMoney(allocatedTotalEval)}
+                </td>
+                <td className="py-2.5 px-3 text-right font-semibold text-emerald-300">
+                  {allocatedTotalEval > 0 ? '100.0%' : '0.0%'}
+                </td>
+                <td className="text-slate-400 px-3 text-right font-mono text-xs">
+                  목표: {fmtMoney(targetTotalEval)}
                 </td>
               </tr>
 
@@ -1291,13 +1361,16 @@ export function AccountMatrixTab({
                     </td>
                   )
                 })}
-                <td className="py-3 px-3 text-right font-bold border-l border-slate-800 text-sky-400">
-                  {fmtDelta(Object.values(accountDeltas.deltaMap).reduce((a, b) => a + b, 0))}
+                <td className="py-3 px-3 text-right text-slate-600 border-l border-slate-800">-</td>
+                <td className="py-3 px-3 text-right text-slate-600">-</td>
+                <td className="py-3 px-3 text-right font-bold text-sky-400">
+                  {fmtDelta(expectedInflow)}
+                </td>
+                <td className="py-3 px-3 text-right font-bold text-sky-400">
+                  {fmtDelta(totalNetDelta)}
                 </td>
                 <td colSpan={3} className="px-3 text-right text-xs font-mono">
-                  {Math.abs(
-                    Object.values(accountDeltas.deltaMap).reduce((a, b) => a + b, 0) - expectedInflow
-                  ) < 50_000 ? (
+                  {Math.abs(totalNetDelta - expectedInflow) < 50_000 ? (
                     <span className="text-emerald-400 font-semibold flex items-center justify-end gap-1">
                       <Check className="w-4 h-4" /> 목표 유출입과 일치
                     </span>

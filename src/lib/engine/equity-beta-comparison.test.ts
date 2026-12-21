@@ -8,7 +8,7 @@ import {
   type HoldingLike,
   type Major9Key,
 } from './alm-tpa-types'
-import type { AllocationParameterBundle } from './parameter-types'
+import { DEFAULT_ASSET_BUY_ORDER, type AllocationParameterBundle } from './parameter-types'
 
 function makeTestBundle(): AllocationParameterBundle {
   const betaEqMap = Object.fromEntries(MAJOR_9_KEYS.map((k) => [k, 0])) as Record<Major9Key, number>
@@ -60,6 +60,7 @@ function makeTestBundle(): AllocationParameterBundle {
       singleStockMaxPct: 10,
     },
     solver: {
+      assetBuyOrder: [...DEFAULT_ASSET_BUY_ORDER],
       pensionSafeCodes: [],
       buyPriority: {},
       hubCashReserveRatio: 0,
@@ -145,4 +146,102 @@ test('computeCoreSatelliteXRay emits NO ACTUAL_BETA_EQ_BAND_BREACH when within b
     xray.riskComparison.current.alerts.some((a) => a.code === 'ACTUAL_BETA_EQ_BAND_BREACH'),
     false
   )
+})
+
+test('computeCoreSatelliteXRay applies LDI carve-out A_inv to β_eq while keeping Core/Satellite on Gross', () => {
+  const bundle = makeTestBundle()
+  const holdings: HoldingLike[] = [
+    {
+      계좌: '한투',
+      종목코드: 'EQ_US',
+      상품명: '미국 S&P500',
+      자산군: '주식',
+      세부자산군: '선진국',
+      세부자산군2: '인덱스',
+      통화: '원화',
+      평가금액: 60_000_000,
+    },
+    {
+      계좌: '한투',
+      종목코드: 'HTM_KR_1',
+      상품명: '국고채 만기보유',
+      자산군: '채권',
+      세부자산군: '만기보유',
+      세부자산군2: '안전자산',
+      통화: '원화',
+      평가금액: 30_000_000,
+    },
+    {
+      계좌: '한투',
+      종목코드: 'CASH_KRW',
+      상품명: '원화 예수금',
+      자산군: '현금성',
+      세부자산군: '현금',
+      세부자산군2: '원화',
+      통화: '원화',
+      평가금액: 10_000_000,
+    },
+  ]
+
+  // Gross total = 100M, carve-out = 30M HTM + 10M cash = 40M -> A_inv = 60M (100% 선진국주식)
+  const currentWeightsInv = createZeroWeights9()
+  currentWeightsInv.선진국주식 = 100
+
+  const xray = computeCoreSatelliteXRay({
+    holdings,
+    strategyTags: [
+      {
+        ticker_code: 'EQ_US',
+        strategy_role: 'core',
+        factor_cluster: '미국 대형주',
+        economic_currency: 'USD',
+        is_pension_safe_override: false,
+        equity_beta_override: 0.9,
+      } as AssetStrategyTagRow,
+    ],
+    params: bundle,
+    refWeights: bundle.refWeights, // β_eq target 60% (±5%p)
+    saaWeights: bundle.refWeights,
+    taaWeights: bundle.refWeights,
+    carveOut: {
+      enabled: true,
+      carvedBufferKrw: 40_000_000,
+      deductedHtmKrw: 30_000_000,
+      deductedCashKrw: 10_000_000,
+      currentWeightsInv,
+      pureInvestmentAssetsKrw: 60_000_000,
+      eligibleHtmLots: [
+        {
+          account: '한투',
+          tickerCode: 'HTM_KR_1',
+          name: '국고채 만기보유',
+          subClass2: '안전자산',
+          amountKrw: 30_000_000,
+          maturityDate: '2027-06-30',
+        },
+      ],
+      nonPensionMortgageAccounts: ['한투'],
+    },
+  })
+
+  assert.equal(xray.carveOutApplied, true)
+  assert.equal(xray.carvedBufferKrw, 40_000_000)
+  assert.equal(xray.pureInvestmentAssetsKrw, 60_000_000)
+  // On A_inv basis: BM β_eq = 100%, actual β_eq = 90% (override 0.9 on EQ_US)
+  assert.equal(xray.betaComparison.currentBmBetaEqPct, 100)
+  assert.equal(xray.betaComparison.actualHoldingsBetaEqPct, 90)
+  assert.equal(xray.betaComparison.overrideWeightPct, 100)
+  assert.equal(xray.betaComparison.isActualBandBreached, true)
+  assert.equal(
+    xray.riskComparison.current.alerts.some((a) => a.code === 'ACTUAL_BETA_EQ_BAND_BREACH'),
+    true
+  )
+  // Core/Satellite/Cash remain on Gross (100M) basis
+  assert.equal(xray.corePct, 90)
+  assert.equal(xray.cashPct, 10)
+  assert.equal(xray.totalEvalKrw, 100_000_000)
+  // Asset class table uses A_inv weights
+  const eqRow = xray.betaComparison.assetClasses.find((a) => a.major9 === '선진국주식')
+  assert.equal(eqRow?.weightPct, 100)
+  assert.equal(eqRow?.actualWeightedBetaEq, 0.9)
 })

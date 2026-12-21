@@ -42,6 +42,23 @@ export interface AgentAlertsSummary {
   error?: string
 }
 
+export interface AgentUsageBucket {
+  window: string
+  used_pct: number
+  remaining_pct: number
+  reset_time?: string | null
+  description?: string | null
+}
+
+export interface AgentUsageResponse {
+  available: boolean
+  group_name?: string | null
+  five_hour?: AgentUsageBucket | null
+  weekly?: AgentUsageBucket | null
+  fetched_at?: string | null
+  error?: string | null
+}
+
 export interface AgentSession {
   id: string
   title: string

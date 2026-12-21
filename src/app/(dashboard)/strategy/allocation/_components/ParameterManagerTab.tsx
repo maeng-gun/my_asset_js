@@ -17,6 +17,7 @@ import {
   AllocationParameterBundle,
   BmAssetConfig,
   BmCurrency,
+  DEFAULT_ASSET_BUY_ORDER,
   LatestAutoScorecard,
   MarketEstimationConfig,
   PARAMETER_DOMAIN_META,
@@ -31,7 +32,9 @@ import {
   formatModelCode,
   getDomainForParam,
   makeProvenanceKey,
+  normalizeAssetBuyOrder,
 } from '@/lib/engine/parameter-types'
+import { ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import {
   approveParameterSet,
   createManualProposedSet,
@@ -44,13 +47,17 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Database,
   Info,
   RefreshCw,
+  RotateCcw,
   Save,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react'
 
 export type ParameterSubTabKey = 'ref' | 'saa' | 'taa' | 'common'
@@ -268,13 +275,24 @@ export function ParameterManagerTab({
       return { diffCountVsActive: 0, subTabDiffCounts: emptyCounts }
     }
     let count = 0
+    const seenKeys = new Set<string>()
     for (const row of selectedDetail?.values ?? []) {
       const pk = makeProvenanceKey(row.param_group, row.param_key, row.asset_scope)
+      seenKeys.add(pk)
       const val = pk in currentDrafts ? currentDrafts[pk].value_json : row.value_json
       const act = activeRowMap.get(pk)?.value_json
       if (stableJson(val) !== stableJson(act)) {
         count++
         const tab = getSubTabForParam(row.param_group, row.param_key)
+        emptyCounts[tab]++
+      }
+    }
+    for (const [pk, draft] of Object.entries(currentDrafts)) {
+      if (seenKeys.has(pk)) continue
+      const act = activeRowMap.get(pk)?.value_json
+      if (stableJson(draft.value_json) !== stableJson(act)) {
+        count++
+        const tab = getSubTabForParam(draft.param_group, draft.param_key)
         emptyCounts[tab]++
       }
     }
@@ -2088,7 +2106,7 @@ export function ParameterManagerTab({
               <Card>
                 <CardHeader
                   title="솔버 공통 설정 & 자산군별 계좌 매수 우선순위 (solver)"
-                  subtitle="허브 현금 유보율, 최소 리밸런싱 단위, 연금 안전자산 코드, 자산군별 절세 계좌 매수 순서(쉼표 구분)"
+                  subtitle="허브 현금 유보율, 최소 리밸런싱 단위, 연금 안전자산 코드, 9대 자산군 및 자산군별 계좌 매수 우선순위(순위칩 편집)"
                 />
                 <CardBody className="space-y-4 text-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2191,16 +2209,149 @@ export function ParameterManagerTab({
                     })()}
                   </div>
 
+                  <div className="space-y-2.5 pt-3 border-t border-slate-800/70">
+                    {(() => {
+                      const rawBuyOrder = getVal<string[]>('solver', 'asset_buy_order')
+                      const assetBuyOrder = normalizeAssetBuyOrder(rawBuyOrder)
+                      const activeOrder = normalizeAssetBuyOrder(
+                        getActiveVal<string[]>('solver', 'asset_buy_order')
+                      )
+                      const orderRow = getRow('solver', 'asset_buy_order')
+                      const orderDiff =
+                        Boolean(activeBundle && currentSet && currentSet.id !== activeDomainSet?.id) &&
+                        stableJson(assetBuyOrder) !== stableJson(activeOrder)
+                      const isDefaultOrder =
+                        stableJson(assetBuyOrder) === stableJson(DEFAULT_ASSET_BUY_ORDER)
+
+                      const moveAssetOrder = (idx: number, dir: -1 | 1) => {
+                        const target = idx + dir
+                        if (target < 0 || target >= assetBuyOrder.length) return
+                        const next = [...assetBuyOrder]
+                        const tmp = next[idx]
+                        next[idx] = next[target]
+                        next[target] = tmp
+                        setVal('solver', 'asset_buy_order', '_GLOBAL', next, 'manual')
+                      }
+
+                      return (
+                        <div
+                          className={`p-3 rounded-xl border ${
+                            orderDiff
+                              ? 'bg-amber-950/20 border-amber-500/40'
+                              : 'bg-slate-950/60 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-semibold text-slate-200">
+                                9대 자산군 계좌 매수 우선순위 (solver.asset_buy_order)
+                              </span>
+                              <ProvenancePill row={orderRow} />
+                              {!orderRow && (
+                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                                  기본 순서 적용 중
+                                </span>
+                              )}
+                            </div>
+                            {isEditable && !isDefaultOrder && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setVal(
+                                    'solver',
+                                    'asset_buy_order',
+                                    '_GLOBAL',
+                                    [...DEFAULT_ASSET_BUY_ORDER],
+                                    'manual'
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] border border-slate-700 cursor-pointer"
+                              >
+                                <RotateCcw className="w-2.5 h-2.5" />
+                                기본 순서 복원
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {assetBuyOrder.map((assetKey, idx) => {
+                              const meta = MAJOR_9_ASSETS.find((m) => m.key === assetKey)
+                              return (
+                                <div
+                                  key={assetKey}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700/80 text-[11px] text-slate-200"
+                                >
+                                  <span className="w-4 h-4 rounded-full bg-sky-500/20 text-sky-300 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                                    {idx + 1}
+                                  </span>
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: meta?.color ?? '#64748b' }}
+                                  />
+                                  <span className="font-medium whitespace-nowrap">{assetKey}</span>
+                                  {isEditable && (
+                                    <span className="inline-flex items-center ml-0.5 border-l border-slate-700 pl-0.5">
+                                      <button
+                                        type="button"
+                                        title="앞으로 이동"
+                                        disabled={idx === 0}
+                                        onClick={() => moveAssetOrder(idx, -1)}
+                                        className="p-0.5 text-slate-400 hover:text-sky-300 disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed"
+                                      >
+                                        <ChevronLeft className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="뒤로 이동"
+                                        disabled={idx === assetBuyOrder.length - 1}
+                                        onClick={() => moveAssetOrder(idx, 1)}
+                                        className="p-0.5 text-slate-400 hover:text-sky-300 disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed"
+                                      >
+                                        <ChevronRight className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  )}
+                                </div>
+                              )
+                            })}
+                          </div>
+                          <div className="mt-2 font-mono text-[10px] text-slate-400">
+                            현금성자산 제외 8개 자산군 · ◀/▶ 버튼으로 매수 우선순위 재배치 ({assetBuyOrder.join(' → ')})
+                          </div>
+                        </div>
+                      )
+                    })()}
+                  </div>
+
                   <div className="space-y-2 pt-3 border-t border-slate-800/70">
                     <div className="text-[11px] font-semibold text-slate-300">
-                      자산군별 계좌 매수 우선순위 (solver.buy_priority · 쉼표(,) 구분 편집)
+                      자산군별 계좌 매수 우선순위 (solver.buy_priority)
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       {MAJOR_9_KEYS.map((k) => {
                         const list = (getVal<string[]>('solver', 'buy_priority', k) ?? []) as string[]
                         const row = getRow('solver', 'buy_priority', k)
                         const diff = isDiffFromActive('solver', 'buy_priority', k)
-                        const prioKey = `solver:buy_priority:${k}`
+                        const missingAccounts = ALLOCATION_ACCOUNTS.filter(
+                          (acct) => !list.includes(acct)
+                        )
+                        const moveAccount = (idx: number, dir: -1 | 1) => {
+                          const target = idx + dir
+                          if (target < 0 || target >= list.length) return
+                          const next = [...list]
+                          const tmp = next[idx]
+                          next[idx] = next[target]
+                          next[target] = tmp
+                          setVal('solver', 'buy_priority', k, next, 'manual')
+                        }
+                        const removeAccount = (idx: number) => {
+                          const next = list.filter((_, i) => i !== idx)
+                          setVal('solver', 'buy_priority', k, next, 'manual')
+                        }
+                        const addAccount = (acct: string) => {
+                          if (!acct || list.includes(acct)) return
+                          setVal('solver', 'buy_priority', k, [...list, acct], 'manual')
+                        }
+                        const meta = MAJOR_9_ASSETS.find((m) => m.key === k)
                         return (
                           <div
                             key={k}
@@ -2210,32 +2361,86 @@ export function ParameterManagerTab({
                                 : 'bg-slate-950/60 border-slate-800'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-1 mb-1.5">
-                              <span className="font-semibold text-slate-200">{k}</span>
+                            <div className="flex items-center justify-between gap-1 mb-2">
+                              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: meta?.color ?? '#64748b' }}
+                                />
+                                {k}
+                              </span>
                               <ProvenancePill row={row} />
                             </div>
-                            <input
-                              type="text"
-                              disabled={!isEditable}
-                              value={listTextDrafts[prioKey] ?? list.join(', ')}
-                              onChange={(e) => {
-                                const raw = e.target.value
-                                setListTextDrafts((prev) => ({ ...prev, [prioKey]: raw }))
-                                setVal(
-                                  'solver',
-                                  'buy_priority',
-                                  k,
-                                  raw
-                                    .split(',')
-                                    .map((s) => s.trim())
-                                    .filter(Boolean)
-                                )
-                              }}
-                              className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-[11px] text-slate-200 disabled:opacity-60"
-                            />
-                            <div className="mt-1 font-mono text-[10px] text-slate-400 truncate">
-                              순서: {list.join(' → ')}
+                            <div className="flex flex-wrap gap-1.5 min-h-[28px]">
+                              {list.length === 0 ? (
+                                <span className="text-[10px] text-slate-500 italic">
+                                  배정된 계좌 없음
+                                </span>
+                              ) : (
+                                list.map((acct, idx) => (
+                                  <div
+                                    key={`${k}_${acct}`}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-900 border border-slate-700/80 text-[10px] text-slate-200"
+                                  >
+                                    <span className="w-3.5 h-3.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono text-[9px] font-bold flex items-center justify-center shrink-0">
+                                      {idx + 1}
+                                    </span>
+                                    <span className="font-medium whitespace-nowrap">{acct}</span>
+                                    {isEditable && (
+                                      <span className="inline-flex items-center border-l border-slate-700 pl-0.5">
+                                        <button
+                                          type="button"
+                                          title="앞으로 이동"
+                                          disabled={idx === 0}
+                                          onClick={() => moveAccount(idx, -1)}
+                                          className="p-0.5 text-slate-400 hover:text-sky-300 disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed"
+                                        >
+                                          <ChevronLeft className="w-2.5 h-2.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="뒤로 이동"
+                                          disabled={idx === list.length - 1}
+                                          onClick={() => moveAccount(idx, 1)}
+                                          className="p-0.5 text-slate-400 hover:text-sky-300 disabled:opacity-25 cursor-pointer disabled:cursor-not-allowed"
+                                        >
+                                          <ChevronRight className="w-2.5 h-2.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="목록에서 제거"
+                                          onClick={() => removeAccount(idx)}
+                                          className="p-0.5 text-slate-500 hover:text-rose-400 cursor-pointer"
+                                        >
+                                          <X className="w-2.5 h-2.5" />
+                                        </button>
+                                      </span>
+                                    )}
+                                  </div>
+                                ))
+                              )}
                             </div>
+                            {isEditable && missingAccounts.length > 0 && (
+                              <div className="mt-2">
+                                <select
+                                  value=""
+                                  onChange={(e) => addAccount(e.target.value)}
+                                  className="w-full bg-slate-900 border border-slate-700/80 rounded-md px-2 py-1 text-[10px] text-slate-300 focus:border-sky-500 outline-none"
+                                >
+                                  <option value="">+ 계좌 추가...</option>
+                                  {missingAccounts.map((acct) => (
+                                    <option key={acct} value={acct}>
+                                      {acct}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                            {!isEditable && list.length > 0 && (
+                              <div className="mt-1.5 font-mono text-[10px] text-slate-400 truncate">
+                                {list.map((acct, i) => `${i + 1}. ${acct}`).join(' → ')}
+                              </div>
+                            )}
                           </div>
                         )
                       })}

@@ -19,6 +19,7 @@ import {
   createZeroWeights9,
   isPensionSafeName,
 } from './alm-tpa-types'
+import { normalizeAssetBuyOrder } from './parameter-types'
 import { ALLOCATION_ACCOUNTS } from './types'
 
 const KRW_CASH_SUBROW_TYPES = new Set(['원화상품', '단기ETF', '원화'])
@@ -64,12 +65,14 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     accountIpsRules,
     nonPensionMortgageAccounts,
     solver: {
+      assetBuyOrder: rawAssetBuyOrder,
       buyPriority,
       hubCashReserveRatio,
       pensionSafeCodes,
       minRebalanceUnitKrw,
     },
   } = req.params
+  const assetBuyOrder = normalizeAssetBuyOrder(rawAssetBuyOrder)
 
   const accounts = [...ALLOCATION_ACCOUNTS]
   const holdings = req.holdings ?? []
@@ -284,17 +287,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
 
     // Step D: Deploy each account's own available cash (NO auto hub sweep)
     // Sort eligible accounts by available cash descending, tie-broken by buyPriority
-    const buyOrder5: Major9Key[] = [
-      '만기보유채권',
-      '시장형채권',
-      '선진국주식',
-      '국내주식',
-      '신흥국주식',
-      '인컴자산',
-      '귀금속',
-      '원자재',
-    ]
-    for (const m of buyOrder5) {
+    for (const m of assetBuyOrder) {
       let need = workingGap[m]
       if (need < minRebalanceUnitKrw) continue
       const prio = buyPriority[m] ?? []
@@ -348,18 +341,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     const hubDeployableCash = Math.max(0, internalCashPool[hubAcct] - hubCashReserve)
     internalCashPool[hubAcct] = hubDeployableCash
 
-    const buyOrder: Major9Key[] = [
-      '만기보유채권',
-      '시장형채권',
-      '선진국주식',
-      '국내주식',
-      '신흥국주식',
-      '인컴자산',
-      '귀금속',
-      '원자재',
-    ]
-
-    for (const m of buyOrder) {
+    for (const m of assetBuyOrder) {
       let need = remainingPositiveGap[m] ?? 0
       if (need < minRebalanceUnitKrw) continue
 
@@ -489,21 +471,11 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
       return r && !r.withdrawalAllowed
     })
 
-    const buyOrderLocked: Major9Key[] = [
-      '만기보유채권',
-      '시장형채권',
-      '선진국주식',
-      '국내주식',
-      '신흥국주식',
-      '인컴자산',
-      '원자재',
-    ]
-
     for (const acct of lockedInternalAccts) {
       let availCash = Math.max(0, projectedVal(acct, '현금성자산'))
       if (availCash < minRebalanceUnitKrw) continue
 
-      for (const m of buyOrderLocked) {
+      for (const m of assetBuyOrder) {
         if (availCash < minRebalanceUnitKrw) break
         const need = workingGap[m]
         if (need < minRebalanceUnitKrw) continue
@@ -533,18 +505,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     }
 
     // Deploy hubPoolKrw into remaining positive non-cash gaps
-    const buyOrderHub: Major9Key[] = [
-      '만기보유채권',
-      '시장형채권',
-      '국내주식',
-      '선진국주식',
-      '신흥국주식',
-      '귀금속',
-      '인컴자산',
-      '원자재',
-    ]
-
-    for (const m of buyOrderHub) {
+    for (const m of assetBuyOrder) {
       let need = workingGap[m]
       if (need < minRebalanceUnitKrw || hubPoolKrw < minRebalanceUnitKrw) continue
 

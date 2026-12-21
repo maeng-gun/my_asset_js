@@ -78,6 +78,8 @@ export interface NonPensionKrwBufferResult {
 
 export interface CarveOutInvestmentResult {
   carvedBufferKrw: number
+  deductedHtmKrw: number
+  deductedCashKrw: number
   pureInvestmentAssetsActualKrw: number
   currentAmountsInv: Weights9
   currentWeightsInv: Weights9
@@ -138,6 +140,7 @@ export interface MaturityDebtTracker {
   matchedTargetCashKrw: number
   totalExcludedHtmBondKrw: number
   excludedHtmBonds: ExcludedHtmBondItem[]
+  eligibleHtmLots?: EligibleHtmBondLot[]
   eligibleHtmByAccountSub: Record<string, number>
   ineligibleHtmByAccountSub: Record<string, number>
   shortfallKrw: number
@@ -819,22 +822,24 @@ export function computeCarveOutInvestmentAmounts(
     : 0
 
   const currentAmountsInv: Weights9 = { ...currentAmounts }
+  let deductedHtmKrw = 0
+  let deductedCashKrw = 0
 
   if (carvedBufferKrw > 0) {
     const htmCap = waterfallMatch
       ? Math.max(0, Math.round(waterfallMatch.htmMatchedKrw))
       : Math.max(0, krwBufferBreakdown.totalHtmBondKrw)
     const maxDeductHtm = Math.min(Math.max(0, currentAmountsInv.만기보유채권), htmCap)
-    const deductHtm = Math.min(carvedBufferKrw, maxDeductHtm)
-    currentAmountsInv.만기보유채권 = Math.max(0, currentAmountsInv.만기보유채권 - deductHtm)
+    deductedHtmKrw = Math.min(carvedBufferKrw, maxDeductHtm)
+    currentAmountsInv.만기보유채권 = Math.max(0, currentAmountsInv.만기보유채권 - deductedHtmKrw)
 
-    const rem = carvedBufferKrw - deductHtm
+    const rem = carvedBufferKrw - deductedHtmKrw
     const maxDeductCash = Math.min(
       Math.max(0, currentAmountsInv.현금성자산),
       Math.max(0, krwBufferBreakdown.totalCashKrw)
     )
-    const deductCash = Math.min(rem, maxDeductCash)
-    currentAmountsInv.현금성자산 = Math.max(0, currentAmountsInv.현금성자산 - deductCash)
+    deductedCashKrw = Math.min(rem, maxDeductCash)
+    currentAmountsInv.현금성자산 = Math.max(0, currentAmountsInv.현금성자산 - deductedCashKrw)
   }
 
   const pureInvestmentAssetsActualKrw = MAJOR_9_KEYS.reduce(
@@ -853,10 +858,115 @@ export function computeCarveOutInvestmentAmounts(
 
   return {
     carvedBufferKrw,
+    deductedHtmKrw,
+    deductedCashKrw,
     pureInvestmentAssetsActualKrw,
     currentAmountsInv,
     currentWeightsInv,
   }
+}
+
+/**
+ * 보유종목별 LDI Carve-Out 차감 후 순수 투자평가액(invEvalKrw) 산출
+ * - 만기 오름차순 eligibleHtmLots 우선 차감 (lot 미매칭 잔여는 비연금 원화 만기보유채권에서 순차 차감)
+ * - deductedCashKrw는 비연금 원화 현금성자산에서 순차 차감
+ */
+export function computeCarveOutHoldingInvAmounts(params: {
+  holdings: HoldingLike[]
+  eligibleHtmLots?: EligibleHtmBondLot[]
+  nonPensionMortgageAccounts?: string[]
+  deductedHtmKrw: number
+  deductedCashKrw: number
+}): { invEvalKrw: number[]; pureInvestmentAssetsKrw: number } {
+  const {
+    holdings,
+    eligibleHtmLots = [],
+    nonPensionMortgageAccounts = [],
+    deductedHtmKrw,
+    deductedCashKrw,
+  } = params
+
+  const invEvalKrw = holdings.map((h) => Math.max(0, Number(h.평가금액) || 0))
+  const nonPensionSet = new Set<string>(nonPensionMortgageAccounts)
+  const isNonPensionAcct = (acct: string) =>
+    nonPensionSet.size === 0 ? true : nonPensionSet.has(acct)
+
+  // 1. Deduct HTM bond buffer in maturity-ascending lot order
+  let remHtm = Math.max(0, Math.round(deductedHtmKrw))
+  if (remHtm > 0) {
+    const sortedLots = [...eligibleHtmLots].sort((a, b) =>
+      a.maturityDate.localeCompare(b.maturityDate)
+    )
+    for (const lot of sortedLots) {
+      if (remHtm <= 0) break
+      let lotRem = Math.max(0, Math.round(lot.amountKrw))
+      for (let i = 0; i < holdings.length && remHtm > 0 && lotRem > 0; i++) {
+        const h = holdings[i]
+        if (
+          h.계좌 === lot.account &&
+          h.종목코드 === lot.tickerCode &&
+          h.자산군 === '채권' &&
+          h.세부자산군 === '만기보유' &&
+          (h.통화 || '원화') === '원화' &&
+          invEvalKrw[i] > 0
+        ) {
+          const take = Math.min(invEvalKrw[i], lotRem, remHtm)
+          invEvalKrw[i] -= take
+          lotRem -= take
+          remHtm -= take
+        }
+      }
+    }
+    // Fallback for aggregated/synthetic lots or residual HTM deduction
+    if (remHtm > 0) {
+      for (let i = 0; i < holdings.length && remHtm > 0; i++) {
+        const h = holdings[i]
+        if (
+          isNonPensionAcct(h.계좌) &&
+          h.자산군 === '채권' &&
+          h.세부자산군 === '만기보유' &&
+          (h.통화 || '원화') === '원화' &&
+          invEvalKrw[i] > 0
+        ) {
+          const take = Math.min(invEvalKrw[i], remHtm)
+          invEvalKrw[i] -= take
+          remHtm -= take
+        }
+      }
+    }
+  }
+
+  // 2. Deduct cash buffer from eligible non-pension KRW cash holdings
+  let remCash = Math.max(0, Math.round(deductedCashKrw))
+  if (remCash > 0) {
+    for (let i = 0; i < holdings.length && remCash > 0; i++) {
+      const h = holdings[i]
+      if (
+        isNonPensionAcct(h.계좌) &&
+        h.자산군 === '현금성' &&
+        (h.통화 || '원화') === '원화' &&
+        invEvalKrw[i] > 0
+      ) {
+        const take = Math.min(invEvalKrw[i], remCash)
+        invEvalKrw[i] -= take
+        remCash -= take
+      }
+    }
+    // Fallback if non-pension set mismatch left residual cash deduction
+    if (remCash > 0) {
+      for (let i = 0; i < holdings.length && remCash > 0; i++) {
+        const h = holdings[i]
+        if (h.자산군 === '현금성' && (h.통화 || '원화') === '원화' && invEvalKrw[i] > 0) {
+          const take = Math.min(invEvalKrw[i], remCash)
+          invEvalKrw[i] -= take
+          remCash -= take
+        }
+      }
+    }
+  }
+
+  const pureInvestmentAssetsKrw = invEvalKrw.reduce((acc, v) => acc + Math.max(0, v), 0)
+  return { invEvalKrw, pureInvestmentAssetsKrw }
 }
 
 /**
@@ -1155,6 +1265,7 @@ export function computeMaturityDebtTracker(
       matchedTargetCashKrw: 0,
       totalExcludedHtmBondKrw,
       excludedHtmBonds,
+      eligibleHtmLots,
       eligibleHtmByAccountSub,
       ineligibleHtmByAccountSub,
       shortfallKrw: 0,
@@ -1292,6 +1403,7 @@ export function computeMaturityDebtTracker(
     matchedTargetCashKrw,
     totalExcludedHtmBondKrw,
     excludedHtmBonds,
+    eligibleHtmLots,
     eligibleHtmByAccountSub,
     ineligibleHtmByAccountSub,
     shortfallKrw,

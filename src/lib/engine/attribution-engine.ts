@@ -15,6 +15,10 @@ import {
   createZeroWeights9,
   isPensionSafeName,
 } from './alm-tpa-types'
+import {
+  type EligibleHtmBondLot,
+  computeCarveOutHoldingInvAmounts,
+} from './alm-projection'
 import type { AllocationParameterBundle } from './parameter-types'
 import type { ResolvedPolicyPoint } from './policy-resolver'
 import { evaluateTpaRiskMetrics } from './saa-taa-optimizer'
@@ -724,6 +728,9 @@ export interface CoreSatelliteXRayResult {
   clusters: ClusterExposureItem[]
   currencies: CurrencyExposureItem[]
   currentWeights9: Weights9
+  carveOutApplied: boolean
+  carvedBufferKrw: number
+  pureInvestmentAssetsKrw: number
   betaComparison: EquityBetaComparisonSummary
   riskComparison: {
     current: TpaRiskMetrics
@@ -988,6 +995,17 @@ export function computeLookThroughFactorExposure(input: {
   }
 }
 
+export interface XRayCarveOutInput {
+  enabled: boolean
+  carvedBufferKrw: number
+  deductedHtmKrw: number
+  deductedCashKrw: number
+  currentWeightsInv: Weights9
+  pureInvestmentAssetsKrw: number
+  eligibleHtmLots?: EligibleHtmBondLot[]
+  nonPensionMortgageAccounts?: string[]
+}
+
 export function computeCoreSatelliteXRay(input: {
   holdings: HoldingLike[]
   strategyTags: AssetStrategyTagRow[]
@@ -997,6 +1015,7 @@ export function computeCoreSatelliteXRay(input: {
   refWeights?: Weights9
   saaWeights?: Weights9
   taaWeights?: Weights9
+  carveOut?: XRayCarveOutInput
 }): CoreSatelliteXRayResult {
   const { params } = input
   const safeCodeSet = new Set<string>(params.solver.pensionSafeCodes)
@@ -1028,12 +1047,39 @@ export function computeCoreSatelliteXRay(input: {
   let maxSingleStockKrw = 0
   let maxSingleStockName = ''
 
+  const carveOut = input.carveOut
+  const carveOutApplied = Boolean(
+    carveOut &&
+      carveOut.enabled &&
+      carveOut.carvedBufferKrw > 0 &&
+      carveOut.pureInvestmentAssetsKrw > 0
+  )
+
+  const holdingInvMap = carveOutApplied
+    ? computeCarveOutHoldingInvAmounts({
+        holdings: validHoldings,
+        eligibleHtmLots: carveOut!.eligibleHtmLots,
+        nonPensionMortgageAccounts:
+          carveOut!.nonPensionMortgageAccounts ?? params.nonPensionMortgageAccounts,
+        deductedHtmKrw: carveOut!.deductedHtmKrw,
+        deductedCashKrw: carveOut!.deductedCashKrw,
+      })
+    : null
+
+  const betaDenom =
+    carveOutApplied && holdingInvMap && holdingInvMap.pureInvestmentAssetsKrw > 0
+      ? holdingInvMap.pureInvestmentAssetsKrw
+      : denom
+
   const clusterSums: Record<string, number> = {}
   const currencySums: Record<string, number> = {}
   const items: CoreSatelliteHoldingItem[] = []
+  const invEvalByItem = new Map<CoreSatelliteHoldingItem, number>()
 
-  for (const h of validHoldings) {
+  for (let hIdx = 0; hIdx < validHoldings.length; hIdx++) {
+    const h = validHoldings[hIdx]
     const evalKrw = Number(h.평가금액) || 0
+    const invEval = holdingInvMap ? holdingInvMap.invEvalKrw[hIdx] ?? evalKrw : evalKrw
     const weightPct = Number(((evalKrw / denom) * 100).toFixed(2))
     const major9 = classifyLeafToMajor9(h.자산군, h.세부자산군, h.세부자산군2)
     currentWeights9[major9] += (evalKrw / denom) * 100
@@ -1088,7 +1134,7 @@ export function computeCoreSatelliteXRay(input: {
 
     const ltHolding = lookThrough?.holdingBreakdowns.get(h.종목코드)
 
-    items.push({
+    const item: CoreSatelliteHoldingItem = {
       account: h.계좌,
       tickerCode: h.종목코드,
       name: h.상품명 || h.종목명 || h.종목코드,
@@ -1108,12 +1154,17 @@ export function computeCoreSatelliteXRay(input: {
       evalKrw: Math.round(evalKrw),
       weightPct,
       returnPct: Number((Number(h.평가수익률) || 0).toFixed(2)),
-    })
+    }
+    items.push(item)
+    invEvalByItem.set(item, invEval)
   }
 
   for (const k of MAJOR_9_KEYS) {
     currentWeights9[k] = Number(currentWeights9[k].toFixed(2))
   }
+  const effectiveWeights9: Weights9 = carveOutApplied
+    ? { ...carveOut!.currentWeightsInv }
+    : currentWeights9
   items.sort((a, b) => b.evalKrw - a.evalKrw)
 
   const clusterCap = params.guardrails.singleClusterMaxPct
@@ -1146,14 +1197,14 @@ export function computeCoreSatelliteXRay(input: {
   const maxClusterPct = clusters[0]?.weightPct ?? 0
 
   const refW = input.refWeights ?? params.refWeights
-  const saaW = input.saaWeights ?? currentWeights9
-  const taaW = input.taaWeights ?? currentWeights9
+  const saaW = input.saaWeights ?? effectiveWeights9
+  const taaW = input.taaWeights ?? effectiveWeights9
   const targetBeta = computeEquityEqBeta(refW, params.betaEqMap)
   const saaBeta = computeEquityEqBeta(saaW, params.betaEqMap)
   const taaBeta = computeEquityEqBeta(taaW, params.betaEqMap)
-  const currentBmBeta = computeEquityEqBeta(currentWeights9, params.betaEqMap)
+  const currentBmBeta = computeEquityEqBeta(effectiveWeights9, params.betaEqMap)
 
-  // Realized holdings-weighted β_eq (with asset_strategy_tags.equity_beta_override applied)
+  // Realized holdings-weighted β_eq (with asset_strategy_tags.equity_beta_override applied, A_inv carve-out when enabled)
   let actualBetaSum = 0
   let overrideEvalKrw = 0
   let overrideCoverageCount = 0
@@ -1164,18 +1215,19 @@ export function computeCoreSatelliteXRay(input: {
   const byMajorOverrideCount = new Map<Major9Key, number>()
 
   for (const it of items) {
-    actualBetaSum += (it.evalKrw / denom) * 100 * it.effectiveBetaEq
+    const betaEval = invEvalByItem.get(it) ?? it.evalKrw
+    actualBetaSum += (betaEval / betaDenom) * 100 * it.effectiveBetaEq
     if (it.hasBetaOverride) {
       overrideCoverageCount++
-      overrideEvalKrw += it.evalKrw
+      overrideEvalKrw += betaEval
     }
     if (it.hasSignificantBetaDiff) {
       significantDiffCount++
     }
-    byMajorEval.set(it.major9, (byMajorEval.get(it.major9) ?? 0) + it.evalKrw)
+    byMajorEval.set(it.major9, (byMajorEval.get(it.major9) ?? 0) + betaEval)
     byMajorBetaEval.set(
       it.major9,
-      (byMajorBetaEval.get(it.major9) ?? 0) + it.evalKrw * it.effectiveBetaEq
+      (byMajorBetaEval.get(it.major9) ?? 0) + betaEval * it.effectiveBetaEq
     )
     byMajorCount.set(it.major9, (byMajorCount.get(it.major9) ?? 0) + 1)
     if (it.hasBetaOverride) {
@@ -1229,7 +1281,7 @@ export function computeCoreSatelliteXRay(input: {
 
   const assetClassesBeta: AssetClassBetaComparisonItem[] = MAJOR_9_KEYS.map((k) => {
     const evalSum = byMajorEval.get(k) ?? 0
-    const weightPct = Number((currentWeights9[k] ?? 0).toFixed(2))
+    const weightPct = Number((effectiveWeights9[k] ?? 0).toFixed(2))
     const bmBetaEq = Number(params.betaEqMap[k] ?? 0)
     const actualWeightedBetaEq =
       evalSum > 0 ? Number(((byMajorBetaEval.get(k) ?? 0) / evalSum).toFixed(2)) : bmBetaEq
@@ -1262,13 +1314,13 @@ export function computeCoreSatelliteXRay(input: {
     isActualBandBreached,
     overrideCoverageCount,
     totalHoldingCount: items.length,
-    overrideWeightPct: Number(((overrideEvalKrw / denom) * 100).toFixed(2)),
+    overrideWeightPct: Number(((overrideEvalKrw / betaDenom) * 100).toFixed(2)),
     significantDiffCount,
     stages: betaStages,
     assetClasses: assetClassesBeta,
   }
 
-  const currentRiskMetrics = evaluateTpaRiskMetrics(currentWeights9, refW, params, {
+  const currentRiskMetrics = evaluateTpaRiskMetrics(effectiveWeights9, refW, params, {
     satelliteWeightPct: satellitePct,
     maxSingleClusterPct: maxClusterPct,
     factorCapBreaches: lookThrough ? lookThrough.factorCapBreaches : undefined,
@@ -1312,7 +1364,12 @@ export function computeCoreSatelliteXRay(input: {
     holdings: items,
     clusters,
     currencies,
-    currentWeights9,
+    currentWeights9: effectiveWeights9,
+    carveOutApplied,
+    carvedBufferKrw: carveOutApplied ? Math.round(carveOut!.carvedBufferKrw) : 0,
+    pureInvestmentAssetsKrw: carveOutApplied
+      ? Math.round(carveOut!.pureInvestmentAssetsKrw)
+      : Math.round(totalEvalKrw),
     betaComparison,
     riskComparison: {
       current: currentRiskMetrics,

@@ -1,8 +1,30 @@
 'use client'
 
 import React, { useEffect, useRef, useState } from 'react'
-import { Camera, Eye, EyeOff, Send, Square, X } from 'lucide-react'
+import { Camera, Eye, EyeOff, RefreshCw, Send, Square, X } from 'lucide-react'
 import { toast } from 'sonner'
+import type { AgentUsageResponse } from '@/lib/agent/types'
+
+function formatKstTime(iso?: string | null): string {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  try {
+    const parts = new Intl.DateTimeFormat('ko-KR', {
+      timeZone: 'Asia/Seoul',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(d)
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? ''
+    return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')} KST`
+  } catch {
+    return d.toISOString()
+  }
+}
 
 async function captureMainViewportPng(): Promise<string | null> {
   if (typeof document === 'undefined') return null
@@ -68,6 +90,9 @@ export function AgentComposer({
   isStreaming,
   contextEnabled,
   onToggleContext,
+  usage,
+  isLoadingUsage,
+  onRefreshUsage,
   onSend,
   onAbort,
 }: {
@@ -77,6 +102,9 @@ export function AgentComposer({
   isStreaming: boolean
   contextEnabled: boolean
   onToggleContext: (next: boolean) => void
+  usage?: AgentUsageResponse | null
+  isLoadingUsage?: boolean
+  onRefreshUsage?: () => void
   onSend: (text: string, screenshotBase64?: string | null) => Promise<void>
   onAbort: () => Promise<void>
 }) {
@@ -121,25 +149,76 @@ export function AgentComposer({
     <div className="border-t border-slate-800 bg-slate-950/90 p-3 space-y-2">
       {/* Toolbar */}
       <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => onToggleContext(!contextEnabled)}
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
-            contextEnabled
-              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-              : 'bg-slate-900 border-slate-700 text-slate-400'
-          }`}
-          title="켜면 현재 보고 있는 페이지의 계좌·필터·요약 지표를 함께 전달합니다."
-        >
-          {contextEnabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-          <span>화면 컨텍스트 {contextEnabled ? 'ON' : 'OFF'}</span>
-        </button>
+        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+          <button
+            type="button"
+            onClick={() => onToggleContext(!contextEnabled)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+              contextEnabled
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-slate-900 border-slate-700 text-slate-400'
+            }`}
+            title="켜면 현재 보고 있는 페이지의 계좌·필터·요약 지표를 함께 전달합니다."
+          >
+            {contextEnabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+            <span>화면 컨텍스트 {contextEnabled ? 'ON' : 'OFF'}</span>
+          </button>
+
+          {(() => {
+            const five = usage?.five_hour
+            const week = usage?.weekly
+            const hasData = Boolean(usage?.available && (five || week))
+            const maxUsed = Math.max(five?.used_pct ?? 0, week?.used_pct ?? 0)
+            const toneClass = !hasData
+              ? 'bg-slate-900 border-slate-700 text-slate-400'
+              : maxUsed >= 90
+              ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+              : maxUsed >= 70
+              ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+
+            const tooltip = hasData
+              ? [
+                  `Gemini 모델 한도 소진율 (클릭하여 새로고침)`,
+                  five
+                    ? `• 5시간: 소진 ${five.used_pct.toFixed(1)}% (잔여 ${five.remaining_pct.toFixed(1)}% · 초기화 ${formatKstTime(five.reset_time)})`
+                    : null,
+                  week
+                    ? `• 주간: 소진 ${week.used_pct.toFixed(1)}% (잔여 ${week.remaining_pct.toFixed(1)}% · 초기화 ${formatKstTime(week.reset_time)})`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join('\n')
+              : usage?.error
+              ? `Gemini 사용량 조회 불가: ${usage.error} (클릭하여 재시도)`
+              : 'Gemini 모델 사용량 조회 (클릭하여 새로고침)'
+
+            return (
+              <button
+                type="button"
+                onClick={() => onRefreshUsage?.()}
+                disabled={isLoadingUsage}
+                title={tooltip}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-mono border transition-colors hover:brightness-110 disabled:opacity-70 ${toneClass}`}
+              >
+                <RefreshCw className={`w-2.5 h-2.5 shrink-0 ${isLoadingUsage ? 'animate-spin' : ''}`} />
+                <span className="whitespace-nowrap">
+                  {hasData
+                    ? `5h ${Math.round(five?.used_pct ?? 0)}% · 주간 ${Math.round(week?.used_pct ?? 0)}%`
+                    : isLoadingUsage
+                    ? '한도...'
+                    : '한도 -'}
+                </span>
+              </button>
+            )
+          })()}
+        </div>
 
         <button
           type="button"
           onClick={handleCapture}
           disabled={capturing || isStreaming}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-50"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-50 shrink-0"
           title="현재 메인 화면 스크린샷을 멀티모달 이미지로 첨부합니다."
         >
           <Camera className="w-3 h-3 text-sky-400" />

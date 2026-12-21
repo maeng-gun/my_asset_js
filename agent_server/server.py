@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import asyncio
+from datetime import datetime, timezone
 import json
 import os
 import re
 import secrets
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -110,6 +113,84 @@ def _resolve_workspace_target(raw_target: str, cfg: AgentRuntimeConfig) -> Path 
     return None
 
 
+def _parse_agy_usage_json(payload: dict[str, Any], fetched_at: str | None = None) -> dict[str, Any]:
+    """Parse `agy usage --json` output and return normalized Gemini 5h/weekly usage percentages."""
+    groups = (
+        (payload.get("command") or {}).get("data", {}).get("groups")
+        or (payload.get("data") or {}).get("groups")
+        or payload.get("groups")
+        or []
+    )
+    if not isinstance(groups, list):
+        groups = []
+
+    target_group: dict[str, Any] | None = None
+    for g in groups:
+        if not isinstance(g, dict):
+            continue
+        name = str(g.get("name") or g.get("label") or g.get("id") or "")
+        if "gemini" in name.lower():
+            target_group = g
+            break
+
+    if target_group is None:
+        return {
+            "available": False,
+            "group_name": None,
+            "five_hour": None,
+            "weekly": None,
+            "fetched_at": fetched_at or datetime.now(timezone.utc).isoformat(),
+            "error": "Gemini model usage group not found",
+        }
+
+    buckets = target_group.get("buckets") or []
+    five_hour: dict[str, Any] | None = None
+    weekly: dict[str, Any] | None = None
+
+    for b in buckets:
+        if not isinstance(b, dict):
+            continue
+        win = str(b.get("window") or "").strip().lower()
+        bid = str(b.get("id") or "").strip().lower()
+        rem_raw = b.get("remaining_fraction")
+        if rem_raw is None:
+            continue
+        try:
+            rem_frac = max(0.0, min(1.0, float(rem_raw)))
+        except (TypeError, ValueError):
+            continue
+        norm = {
+            "window": win or bid,
+            "used_pct": round(max(0.0, min(100.0, (1.0 - rem_frac) * 100.0)), 1),
+            "remaining_pct": round(max(0.0, min(100.0, rem_frac * 100.0)), 1),
+            "reset_time": b.get("reset_time"),
+            "description": b.get("description"),
+        }
+        if win == "5h" or "5h" in bid:
+            five_hour = norm
+        elif win == "weekly" or "weekly" in bid:
+            weekly = norm
+
+    if five_hour is None and weekly is None:
+        return {
+            "available": False,
+            "group_name": str(target_group.get("name") or "Gemini Models"),
+            "five_hour": None,
+            "weekly": None,
+            "fetched_at": fetched_at or datetime.now(timezone.utc).isoformat(),
+            "error": "Gemini usage buckets (5h/weekly) not found",
+        }
+
+    return {
+        "available": True,
+        "group_name": str(target_group.get("name") or "Gemini Models"),
+        "five_hour": five_hour,
+        "weekly": weekly,
+        "fetched_at": fetched_at or datetime.now(timezone.utc).isoformat(),
+        "error": None,
+    }
+
+
 def _reveal_in_explorer(target_path: Path) -> None:
     target_str = str(target_path)
     if any(ch in target_str for ch in ('"', "\r", "\n", "\x00")):
@@ -186,6 +267,81 @@ def create_app(
             "models": models,
             "config": runtime_cfg.to_health_dict(),
         }
+
+    usage_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+    usage_lock = asyncio.Lock()
+    usage_ttl_sec = 30.0
+
+    @app.get("/usage")
+    async def get_usage(refresh: int = 0) -> dict[str, Any]:
+        async with usage_lock:
+            now = time.monotonic()
+            if not refresh and usage_cache["data"] is not None and (now - usage_cache["ts"]) < usage_ttl_sec:
+                return usage_cache["data"]
+
+            fetched_at = datetime.now(timezone.utc).isoformat()
+            cli_path = runtime_cfg.agy_cli_path
+            if not cli_path:
+                return {
+                    "available": False,
+                    "group_name": None,
+                    "five_hour": None,
+                    "weekly": None,
+                    "fetched_at": fetched_at,
+                    "error": "agy CLI path is not configured",
+                }
+
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    cli_path,
+                    "usage",
+                    "--json",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    creationflags=creationflags,
+                )
+                try:
+                    stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+                    return {
+                        "available": False,
+                        "group_name": None,
+                        "five_hour": None,
+                        "weekly": None,
+                        "fetched_at": fetched_at,
+                        "error": "agy usage command timed out",
+                    }
+
+                if proc.returncode != 0:
+                    err_txt = stderr.decode("utf-8", errors="replace").strip() or f"exit code {proc.returncode}"
+                    return {
+                        "available": False,
+                        "group_name": None,
+                        "five_hour": None,
+                        "weekly": None,
+                        "fetched_at": fetched_at,
+                        "error": err_txt[:300],
+                    }
+
+                raw_text = stdout.decode("utf-8", errors="replace").strip()
+                parsed_json = json.loads(raw_text)
+                result = _parse_agy_usage_json(parsed_json, fetched_at=fetched_at)
+                if result.get("available"):
+                    usage_cache["ts"] = time.monotonic()
+                    usage_cache["data"] = result
+                return result
+            except Exception as exc:
+                return {
+                    "available": False,
+                    "group_name": None,
+                    "five_hour": None,
+                    "weekly": None,
+                    "fetched_at": fetched_at,
+                    "error": str(exc)[:300],
+                }
 
     @app.get("/alerts/summary")
     def alerts_summary() -> dict[str, Any]:
