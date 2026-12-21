@@ -13,13 +13,11 @@ export interface GuidePromptItem {
   prompt: string
   placeholder_hint?: string
   cli_hint?: string
-  tags: string[]
 }
 
 export interface GuideSubtab {
   id: string
   label: string
-  tags: string[]
   description: string
   prompts: GuidePromptItem[]
 }

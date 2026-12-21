@@ -43,8 +43,8 @@ export function GuidePrinciplesTab({
     {
       area: 'TPA 리스크 가드레일 (β_eq · 하드캡)',
       value: gr
-        ? `β_eq ${refEq}%±${gr.taaBetaTolPct}%p · Satellite ≤ ${gr.satelliteMaxPct}% · 개별주 ≤ ${gr.individualStockTotalMaxPct}% (단일 ${gr.singleStockMaxPct}%) · TE ≤ ${gr.teWarnPct}%`
-        : 'active_bundle 기준 적용',
+        ? `BM 기준 + 실제 상품가중 β_eq(ACTUAL_BETA_EQ_BAND_BREACH) 이중 점검 (${refEq}%±${gr.taaBetaTolPct}%p) · Satellite ≤ ${gr.satelliteMaxPct}% · 개별주 ≤ ${gr.individualStockTotalMaxPct}% (단일 ${gr.singleStockMaxPct}%) · TE ≤ ${gr.teWarnPct}%`
+        : 'active_bundle 기준 BM·실제 상품가중 β_eq(ACTUAL_BETA_EQ_BAND_BREACH) 이중 점검 적용',
     },
     {
       area: '2-Tier 15개 직교 리스크 팩터 상한',

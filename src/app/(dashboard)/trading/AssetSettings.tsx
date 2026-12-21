@@ -17,10 +17,28 @@ import {
 } from '@/lib/actions/db'
 import { formatKRW } from '@/lib/utils'
 import { toast } from 'sonner'
-import { useMemo, useState } from 'react'
-import { PlusCircle, Trash2, Check, X, Tags } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  PlusCircle,
+  Trash2,
+  Check,
+  X,
+  Tags,
+  History,
+  ChevronDown,
+  ChevronRight,
+  Lock,
+  Sparkles,
+  MessageSquarePlus,
+  ExternalLink,
+  AlertTriangle,
+} from 'lucide-react'
 import { format } from 'date-fns'
 import { ACCOUNT_ORDER } from '@/lib/engine/types'
+import {
+  AssetClassificationHistoryRow,
+  isYearBoundaryDate,
+} from '@/lib/engine/classification-resolver'
 import {
   AssetFactorWeightRow,
   AssetStrategyTagRow,
@@ -33,11 +51,42 @@ import {
   formatPrimaryFactorSummary,
   validateMeceFactorWeights,
 } from '@/lib/engine/alm-tpa-types'
+import {
+  getAssetClassificationHistory,
+  getTickerTradeCounts,
+  scheduleAssetClassificationChange,
+  deleteScheduledClassificationChange,
+} from '@/lib/actions/db'
 import { useAssetSettingsStore, resetAssetSettingsForm } from '@/lib/stores/navigation-state'
+import { useAgent } from '@/contexts/AgentContext'
+import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
+import type { AssetStrategyTagDraftPayload } from '@/lib/agent/types'
+
+const STRATEGY_TAG_DRAFT_STORAGE_KEY = 'myasset_strategy_tag_draft_v1'
+const STRATEGY_TAG_DRAFT_EVENT = 'myasset-strategy-tag-draft'
+
+function getKstTodayStrLocal(): string {
+  const now = new Date()
+  const kst = new Date(now.getTime() + 9 * 60 * 60 * 1000)
+  return kst.toISOString().slice(0, 10)
+}
+
+function getNextYearJan1(todayStr: string): string {
+  const y = Number(todayStr.slice(0, 4)) || new Date().getFullYear()
+  return `${y + 1}-01-01`
+}
+
+function formatYyMm(dateStr: string): string {
+  if (!dateStr || dateStr.length < 7) return dateStr
+  return `${dateStr.slice(2, 4)}.${dateStr.slice(5, 7)}`
+}
 
 export default function AssetSettingsPage() {
   const queryClient = useQueryClient()
+  const { isDesktopAvailable, launchModule, prefillPrompt } = useAgent()
   const [form, setAssetSettingsForm] = useAssetSettingsStore()
+  const todayStr = useMemo(() => getKstTodayStrLocal(), [])
+  const scdCardRef = useRef<HTMLDivElement | null>(null)
   const {
     tradeType,
     isEditing,
@@ -54,6 +103,16 @@ export default function AssetSettingsPage() {
     maturityDate,
   } = form
 
+  // SCD Type 2 분류 이력·예약 상태 (기본 접힘)
+  const [scdExpanded, setScdExpanded] = useState(false)
+  const [scdTicker, setScdTicker] = useState('')
+  const [scdEffectiveFrom, setScdEffectiveFrom] = useState(() => getNextYearJan1(getKstTodayStrLocal()))
+  const [scdClass, setScdClass] = useState('')
+  const [scdClass1, setScdClass1] = useState('')
+  const [scdClass2, setScdClass2] = useState('')
+  const [scdReason, setScdReason] = useState('')
+  const [scdConfirmMidYear, setScdConfirmMidYear] = useState(false)
+
   // 비파괴 보조 태그 편집 상태 (asset_strategy_tags)
   const [tagTicker, setTagTicker] = useState('')
   const [tagAssetName, setTagAssetName] = useState('')
@@ -62,6 +121,12 @@ export default function AssetSettingsPage() {
   const [economicCurrency, setEconomicCurrency] = useState('KRW')
   const [isPensionSafeOverride, setIsPensionSafeOverride] = useState(false)
   const [equityBetaOverride, setEquityBetaOverride] = useState('')
+  const [draftSourceType, setDraftSourceType] = useState<'manual' | 'agent_research'>('manual')
+  const [draftBanner, setDraftBanner] = useState<{
+    tickerCode: string
+    summaryNote: string | null
+    sources: string[]
+  } | null>(null)
 
   const setAccount = (val: string) => setAssetSettingsForm({ account: val })
   const setTicker = (val: string) => setAssetSettingsForm({ ticker: val })
@@ -99,7 +164,54 @@ export default function AssetSettingsPage() {
     queryFn: async () => (await getAssetFactorWeights()) as AssetFactorWeightRow[],
   })
 
+  const { data: classificationHistory = [] } = useQuery({
+    queryKey: ['asset-classification-history'],
+    queryFn: async () => (await getAssetClassificationHistory()) as AssetClassificationHistoryRow[],
+  })
+
+  const { data: tradeCounts = {} } = useQuery({
+    queryKey: ['ticker-trade-counts'],
+    queryFn: async () => (await getTickerTradeCounts()) as Record<string, number>,
+  })
+
   const [factorDrafts, setFactorDrafts] = useState<FactorWeightDraft[]>([])
+
+  const historyByTicker = useMemo(() => {
+    const map = new Map<string, AssetClassificationHistoryRow[]>()
+    for (const row of classificationHistory) {
+      const code = String(row.ticker_code || '').trim()
+      if (!code) continue
+      const list = map.get(code) ?? []
+      list.push(row)
+      map.set(code, list)
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.effective_from.localeCompare(b.effective_from))
+    }
+    return map
+  }, [classificationHistory])
+
+  const futureTransitionByTicker = useMemo(() => {
+    const map = new Map<string, AssetClassificationHistoryRow>()
+    for (const [code, rows] of historyByTicker.entries()) {
+      const next = rows.find((r) => r.effective_from > todayStr)
+      if (next) map.set(code, next)
+    }
+    return map
+  }, [historyByTicker, todayStr])
+
+  const totalScheduledCount = futureTransitionByTicker.size
+  const selectedTickerTradeCount = (ticker && tradeCounts[ticker.trim()]) || 0
+  const isClassificationLocked = isEditing && selectedTickerTradeCount > 0
+  const scdTargetTicker = (scdTicker || ticker || tagTicker).trim()
+  const scdTargetHistory = useMemo(
+    () => (scdTargetTicker ? historyByTicker.get(scdTargetTicker) ?? [] : []),
+    [historyByTicker, scdTargetTicker]
+  )
+  const scdTargetNextTransition = scdTargetTicker ? futureTransitionByTicker.get(scdTargetTicker) ?? null : null
+  const scdTargetTradeCount = (scdTargetTicker && tradeCounts[scdTargetTicker]) || 0
+  const scdNeedsMidYearConfirm =
+    scdTargetTradeCount > 0 && Boolean(scdEffectiveFrom) && !isYearBoundaryDate(scdEffectiveFrom)
 
   const factorMetaMap = useMemo(
     () => new Map(riskFactors.map((rf) => [rf.factor_code, rf])),
@@ -140,6 +252,162 @@ export default function AssetSettingsPage() {
     return map
   }, [strategyTags])
 
+  const applyStrategyTagDraft = useCallback(
+    (raw: AssetStrategyTagDraftPayload | null | undefined) => {
+      if (!raw || !raw.ticker_code) return
+      const code = String(raw.ticker_code).trim()
+      setTagTicker(code)
+      if (raw.asset_name) setTagAssetName(String(raw.asset_name))
+      if (raw.strategy_role === 'core' || raw.strategy_role === 'satellite' || raw.strategy_role === 'cash') {
+        setStrategyRole(raw.strategy_role)
+      }
+      if (raw.economic_currency) setEconomicCurrency(String(raw.economic_currency).toUpperCase())
+      setIsPensionSafeOverride(Boolean(raw.is_pension_safe_override))
+      setEquityBetaOverride(
+        raw.equity_beta_override !== null && raw.equity_beta_override !== undefined
+          ? String(raw.equity_beta_override)
+          : ''
+      )
+      if (Array.isArray(raw.factor_weights) && raw.factor_weights.length > 0) {
+        setFactorDrafts(
+          raw.factor_weights.map((w) => ({
+            factor_code: String(w.factor_code),
+            weight_pct: Number(w.weight_pct),
+            rationale: w.rationale ?? '',
+          }))
+        )
+      }
+      setDraftSourceType('agent_research')
+      setDraftBanner({
+        tickerCode: code,
+        summaryNote: raw.summary_note ?? null,
+        sources: Array.isArray(raw.research_sources) ? raw.research_sources : [],
+      })
+      if (typeof window !== 'undefined') {
+        window.localStorage.removeItem(STRATEGY_TAG_DRAFT_STORAGE_KEY)
+      }
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const loadStoredDraft = () => {
+      try {
+        const stored = window.localStorage.getItem(STRATEGY_TAG_DRAFT_STORAGE_KEY)
+        if (!stored) return
+        const parsed = JSON.parse(stored) as AssetStrategyTagDraftPayload
+        applyStrategyTagDraft(parsed)
+      } catch {
+        window.localStorage.removeItem(STRATEGY_TAG_DRAFT_STORAGE_KEY)
+      }
+    }
+    loadStoredDraft()
+
+    const handleEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<AssetStrategyTagDraftPayload>).detail
+      if (detail) {
+        applyStrategyTagDraft(detail)
+      } else {
+        loadStoredDraft()
+      }
+    }
+    window.addEventListener(STRATEGY_TAG_DRAFT_EVENT, handleEvent)
+    return () => window.removeEventListener(STRATEGY_TAG_DRAFT_EVENT, handleEvent)
+  }, [applyStrategyTagDraft])
+
+  const selectedTickerRecord = useMemo(() => {
+    const code = (tagTicker || ticker).trim()
+    if (!code || !tickersData) return null
+    return (
+      (tickersData as Array<Record<string, unknown>>).find(
+        (t) => String(t.종목코드 || '').trim() === code && (!account || String(t.계좌 || '') === account)
+      ) ||
+      (tickersData as Array<Record<string, unknown>>).find(
+        (t) => String(t.종목코드 || '').trim() === code
+      ) ||
+      null
+    )
+  }, [tagTicker, ticker, tickersData, account])
+
+  useRegisterAgentPageContext({
+    route: '/trading',
+    page_title: '매매·종목 · 투자종목 관리',
+    active_tab: 'asset',
+    filters: {
+      account: account || null,
+      selected_ticker: (tagTicker || ticker || '').trim() || null,
+      total_scheduled_scd2: totalScheduledCount,
+    },
+    selected_rows: (tagTicker || ticker).trim()
+      ? [
+          {
+            account: account || undefined,
+            ticker: (tagTicker || ticker).trim(),
+            name: tagAssetName || commName || assName || undefined,
+            extra: {
+              strategy_role: strategyRole,
+              economic_currency: economicCurrency,
+              equity_beta_override: equityBetaOverride ? Number(equityBetaOverride) : null,
+              is_pension_safe_override: isPensionSafeOverride,
+              factor_draft_count: factorDrafts.length,
+              draft_source_type: draftSourceType,
+              scheduled_transition: scdTargetNextTransition
+                ? {
+                    effective_from: scdTargetNextTransition.effective_from,
+                    next_class: `${scdTargetNextTransition.자산군} > ${scdTargetNextTransition.세부자산군} > ${scdTargetNextTransition.세부자산군2}`,
+                  }
+                : null,
+            },
+          },
+        ]
+      : [],
+  })
+
+  const buildTagResearchPrompt = useCallback(() => {
+    const code = tagTicker.trim()
+    const name = (tagAssetName || commName || assName || code).trim()
+    const ledgerLine = selectedTickerRecord
+      ? `원장 분류: ${String(selectedTickerRecord.자산군 || '')} > ${String(selectedTickerRecord.세부자산군 || '')} > ${String(selectedTickerRecord.세부자산군2 || '')} | 통화: ${String(selectedTickerRecord.통화 || '')} | 계좌: ${String(selectedTickerRecord.계좌 || '')}`
+      : '원장 미등록 종목(신규 리서치 대상)'
+    const nextTrans = code ? futureTransitionByTicker.get(code) : undefined
+    const scdLine = nextTrans
+      ? `SCD2 전환 예약: ${nextTrans.effective_from}부터 ${nextTrans.자산군} > ${nextTrans.세부자산군} > ${nextTrans.세부자산군2} (사유: ${nextTrans.reason || '없음'})`
+      : 'SCD2 전환 예약: 없음'
+    const currentFactorsText =
+      factorDrafts.length > 0
+        ? factorDrafts
+            .map((f) => `${f.factor_code} ${Number(f.weight_pct).toFixed(0)}%`)
+            .join(', ')
+        : '미분해'
+    return [
+      `[${name} (${code})] 종목을 product_research 스킬(cio_research_product)로 심층 리서치하고, 전략 보조 태그 및 15개 직교 리스크 팩터 MECE 100% 초안을 추천해 주세요.`,
+      `- ${ledgerLine}`,
+      `- ${scdLine}`,
+      `- 현재 편집기 태그: strategy_role=${strategyRole}, economic_currency=${economicCurrency}, is_pension_safe_override=${isPensionSafeOverride}, equity_beta_override=${equityBetaOverride || '미입력'}, factor_weights=[${currentFactorsText}]`,
+      `- 추종지수/보수/상위 구성비중/실질통화/KRW 월간·주간 OLS β_eq(active Ref DM:EM 합성주식 대비) 근거를 요약한 뒤, cio_build_tag_draft 도구로 편집기 원클릭 초안 버튼을 발행해 주세요.`,
+    ].join('\n')
+  }, [
+    tagTicker,
+    tagAssetName,
+    commName,
+    assName,
+    selectedTickerRecord,
+    futureTransitionByTicker,
+    factorDrafts,
+    strategyRole,
+    economicCurrency,
+    isPensionSafeOverride,
+    equityBetaOverride,
+  ])
+
+  const scrollToScdCard = () => {
+    setScdExpanded(true)
+    setTimeout(() => {
+      scdCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 60)
+  }
+
   const resetForm = () => {
     resetAssetSettingsForm()
   }
@@ -162,6 +430,27 @@ export default function AssetSettingsPage() {
       maturityDate: String(t.만기일 || format(new Date(), 'yyyy-MM-dd')),
     })
 
+    // Card 2: SCD2 분류 이력·예약 바인딩
+    setScdTicker(tickerCode)
+    setScdClass(String(t.자산군 || ''))
+    setScdClass1(String(t.세부자산군 || ''))
+    setScdClass2(String(t.세부자산군2 || ''))
+    setScdReason('')
+    setScdConfirmMidYear(false)
+    const existingNext = futureTransitionByTicker.get(tickerCode)
+    if (existingNext) {
+      setScdEffectiveFrom(existingNext.effective_from)
+      setScdClass(existingNext.자산군)
+      setScdClass1(existingNext.세부자산군)
+      setScdClass2(existingNext.세부자산군2)
+      setScdReason(existingNext.reason || '')
+    } else {
+      setScdEffectiveFrom(getNextYearJan1(todayStr))
+    }
+
+    // Card 3: 전략 보조 태그 바인딩
+    setDraftSourceType('manual')
+    setDraftBanner(null)
     const existingTag = tagMap.get(tickerCode)
     setTagTicker(tickerCode)
     setTagAssetName(existingTag?.asset_name || name)
@@ -284,17 +573,65 @@ export default function AssetSettingsPage() {
         await replaceAssetFactorWeights({
           tickerCode: tagTicker.trim(),
           weights: factorDrafts,
-          sourceType: 'manual',
+          sourceType: draftSourceType,
         })
       }
     },
     onSuccess: () => {
-      toast.success(`[${tagTicker}] 전략 보조 태그 및 Look-Through 팩터 분해가 저장되었습니다.`)
+      toast.success(
+        `[${tagTicker}] 전략 보조 태그 및 Look-Through 팩터 분해가 저장되었습니다.${
+          draftSourceType === 'agent_research' ? ' (출처: CIO 리서치)' : ''
+        }`
+      )
+      setDraftBanner(null)
+      setDraftSourceType('manual')
       queryClient.invalidateQueries({ queryKey: ['asset-strategy-tags'] })
       queryClient.invalidateQueries({ queryKey: ['asset-factor-weights'] })
     },
     onError: (err: Error) => {
       toast.error(`보조 태그 저장 오류: ${err.message}`)
+    },
+  })
+
+  const scheduleScdMutation = useMutation({
+    mutationFn: async () => {
+      if (!scdTargetTicker) throw new Error('분류 변경을 예약할 종목을 먼저 선택하세요.')
+      if (!scdEffectiveFrom) throw new Error('적용 시작일을 입력하세요.')
+      if (!scdClass || !scdClass1 || !scdClass2) {
+        throw new Error('변경할 자산군 / 세부자산군 / 세부자산군2를 모두 선택하세요.')
+      }
+      await scheduleAssetClassificationChange({
+        tickerCode: scdTargetTicker,
+        effectiveFrom: scdEffectiveFrom,
+        자산군: scdClass,
+        세부자산군: scdClass1,
+        세부자산군2: scdClass2,
+        reason: scdReason.trim() || null,
+        confirmMidYear: scdConfirmMidYear,
+      })
+    },
+    onSuccess: () => {
+      toast.success(`[${scdTargetTicker}] ${scdEffectiveFrom}부터 분류 변경이 예약되었습니다.`)
+      setScdReason('')
+      setScdConfirmMidYear(false)
+      queryClient.invalidateQueries({ queryKey: ['asset-classification-history'] })
+      queryClient.invalidateQueries({ queryKey: ['tickers-list'] })
+    },
+    onError: (err: Error) => {
+      toast.error(`분류 예약 오류: ${err.message}`)
+    },
+  })
+
+  const cancelScdMutation = useMutation({
+    mutationFn: async (historyId: number) => {
+      await deleteScheduledClassificationChange(historyId)
+    },
+    onSuccess: () => {
+      toast.success('미래 분류 변경 예약이 취소되었습니다.')
+      queryClient.invalidateQueries({ queryKey: ['asset-classification-history'] })
+    },
+    onError: (err: Error) => {
+      toast.error(`예약 취소 오류: ${err.message}`)
     },
   })
 
@@ -400,11 +737,19 @@ export default function AssetSettingsPage() {
             </div>
 
             <div>
-              <label className="text-xs text-slate-400 font-medium block mb-1">자산군</label>
+              <label className="text-xs text-slate-400 font-medium flex items-center gap-1 mb-1">
+                자산군
+                {isClassificationLocked && <Lock className="w-3 h-3 text-amber-400" />}
+              </label>
               <select
                 value={assClass}
+                disabled={isClassificationLocked}
                 onChange={(e) => setAssClass(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-100"
+                className={`w-full px-2.5 py-1.5 bg-slate-950 border rounded-lg text-xs ${
+                  isClassificationLocked
+                    ? 'border-amber-500/30 text-slate-400 cursor-not-allowed'
+                    : 'border-slate-800 text-slate-100'
+                }`}
               >
                 <option value="">선택</option>
                 {getCat('ass_class').map((opt: string) => (
@@ -415,11 +760,19 @@ export default function AssetSettingsPage() {
               </select>
             </div>
             <div>
-              <label className="text-xs text-slate-400 font-medium block mb-1">세부자산군</label>
+              <label className="text-xs text-slate-400 font-medium flex items-center gap-1 mb-1">
+                세부자산군
+                {isClassificationLocked && <Lock className="w-3 h-3 text-amber-400" />}
+              </label>
               <select
                 value={assClass1}
+                disabled={isClassificationLocked}
                 onChange={(e) => setAssClass1(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-100"
+                className={`w-full px-2.5 py-1.5 bg-slate-950 border rounded-lg text-xs ${
+                  isClassificationLocked
+                    ? 'border-amber-500/30 text-slate-400 cursor-not-allowed'
+                    : 'border-slate-800 text-slate-100'
+                }`}
               >
                 <option value="">선택</option>
                 {getCat('ass_class1').map((opt: string) => (
@@ -430,11 +783,19 @@ export default function AssetSettingsPage() {
               </select>
             </div>
             <div>
-              <label className="text-xs text-slate-400 font-medium block mb-1">세부자산군2</label>
+              <label className="text-xs text-slate-400 font-medium flex items-center gap-1 mb-1">
+                세부자산군2
+                {isClassificationLocked && <Lock className="w-3 h-3 text-amber-400" />}
+              </label>
               <select
                 value={assClass2}
+                disabled={isClassificationLocked}
                 onChange={(e) => setAssClass2(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-100"
+                className={`w-full px-2.5 py-1.5 bg-slate-950 border rounded-lg text-xs ${
+                  isClassificationLocked
+                    ? 'border-amber-500/30 text-slate-400 cursor-not-allowed'
+                    : 'border-slate-800 text-slate-100'
+                }`}
               >
                 <option value="">선택</option>
                 {getCat('ass_class2').map((opt: string) => (
@@ -467,6 +828,25 @@ export default function AssetSettingsPage() {
               />
             </div>
           </div>
+
+          {isClassificationLocked && (
+            <div className="mb-4 px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+              <div className="flex items-center gap-2">
+                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  거래 이력({selectedTickerTradeCount}건)이 있는 종목의 원장 분류는 직접 수정할 수 없습니다. 아래{' '}
+                  <strong>SCD Type 2 분류 이력·예약</strong>에서 적용일 기준으로 변경하세요.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={scrollToScdCard}
+                className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-semibold text-[11px] transition"
+              >
+                분류 이력·예약 열기 ↓
+              </button>
+            </div>
+          )}
 
           <div className="flex items-center justify-center gap-3 pt-4 border-t border-slate-800">
             {isEditing ? (
@@ -507,7 +887,235 @@ export default function AssetSettingsPage() {
         </CardBody>
       </Card>
 
-      {/* 비파괴 전략 보조 태그 편집기 */}
+      {/* Card 2: SCD Type 2 자산군 분류 이력 및 변경 예약 (기본 접힘 아코디언) */}
+      <div ref={scdCardRef}>
+        <Card className="border-amber-500/20">
+          <button
+            type="button"
+            onClick={() => setScdExpanded((prev) => !prev)}
+            className="w-full px-5 py-3.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-800/30 transition rounded-t-2xl"
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {scdExpanded ? (
+                <ChevronDown className="w-4 h-4 text-amber-400 shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-amber-400 shrink-0" />
+              )}
+              <History className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="text-sm font-semibold text-amber-200">
+                자산군 분류 이력 및 변경 예약 (SCD Type 2)
+              </span>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                전체 예약 {totalScheduledCount}건
+              </span>
+              {scdTargetNextTransition && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  {scdTargetTicker}: → {scdTargetNextTransition.세부자산군2} ({formatYyMm(scdTargetNextTransition.effective_from)})
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] text-slate-400">
+              {scdExpanded ? '접기' : '펼쳐서 이력 조회 · 연도 전환 예약'}
+            </span>
+          </button>
+
+          {scdExpanded && (
+            <CardBody className="border-t border-slate-800/80 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
+                <span>
+                  대상 종목:{' '}
+                  <strong className="text-amber-300 font-mono">{scdTargetTicker || '하단 목록에서 종목을 선택하세요'}</strong>
+                  {scdTargetTicker && (
+                    <span className="ml-2 text-slate-500">
+                      (거래이력 {scdTargetTradeCount}건 · 과거 구간은 소급 변경 없이 보존됩니다)
+                    </span>
+                  )}
+                </span>
+              </div>
+
+              {/* 타임라인 */}
+              <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 space-y-2">
+                <div className="font-semibold text-slate-300">분류 적용 타임라인</div>
+                {scdTargetHistory.length === 0 ? (
+                  <div className="text-slate-500 py-1">
+                    {scdTargetTicker
+                      ? '등록된 SCD2 이력이 없습니다. (현재 원장 마스터 분류가 전 기간에 적용됩니다)'
+                      : '종목을 선택하면 적용 이력 및 미래 전환 예약이 표시됩니다.'}
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {scdTargetHistory.map((row) => {
+                      const isFuture = row.effective_from > todayStr
+                      const isCurrent =
+                        row.effective_from <= todayStr &&
+                        (row.effective_to === null || row.effective_to >= todayStr)
+                      return (
+                        <div
+                          key={row.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-900/70 border border-slate-800/80"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                isFuture
+                                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                                  : isCurrent
+                                  ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                                  : 'bg-slate-800 text-slate-400'
+                              }`}
+                            >
+                              {isFuture ? '전환 예약' : isCurrent ? '현재 적용' : '과거 이력'}
+                            </span>
+                            <span className="font-mono text-slate-300">
+                              {row.effective_from} ~ {row.effective_to || '계속'}
+                            </span>
+                            <span className="text-slate-100 font-medium">
+                              {row.자산군} &gt; {row.세부자산군} &gt; {row.세부자산군2}
+                            </span>
+                            {row.reason && (
+                              <span className="text-slate-400 text-[11px]">({row.reason})</span>
+                            )}
+                          </div>
+                          {isFuture && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (confirm(`${row.effective_from} 전환 예약을 취소하시겠습니까?`)) {
+                                  cancelScdMutation.mutate(row.id)
+                                }
+                              }}
+                              disabled={cancelScdMutation.isPending}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-950/60 hover:bg-rose-900/60 text-rose-300 border border-rose-700/40 text-[11px] disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3 h-3" /> 예약 취소
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 변경 예약 폼 */}
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-3">
+                <div className="font-semibold text-amber-200">신규 분류 전환 예약</div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                  <div>
+                    <label className="text-slate-400 block mb-1">적용 시작일</label>
+                    <input
+                      type="date"
+                      value={scdEffectiveFrom}
+                      onChange={(e) => {
+                        setScdEffectiveFrom(e.target.value)
+                        setScdConfirmMidYear(false)
+                      }}
+                      className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-400 block mb-1">변경 자산군</label>
+                    <select
+                      value={scdClass}
+                      onChange={(e) => setScdClass(e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100"
+                    >
+                      <option value="">선택</option>
+                      {getCat('ass_class').map((opt: string) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-slate-400 block mb-1">변경 세부자산군</label>
+                    <select
+                      value={scdClass1}
+                      onChange={(e) => setScdClass1(e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100"
+                    >
+                      <option value="">선택</option>
+                      {getCat('ass_class1').map((opt: string) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-slate-400 block mb-1">변경 세부자산군2</label>
+                    <select
+                      value={scdClass2}
+                      onChange={(e) => setScdClass2(e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100"
+                    >
+                      <option value="">선택</option>
+                      {getCat('ass_class2').map((opt: string) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-slate-400 block mb-1">변경 사유 (선택)</label>
+                    <input
+                      type="text"
+                      value={scdReason}
+                      onChange={(e) => setScdReason(e.target.value)}
+                      placeholder="예: 연초 분류 체계 정비"
+                      className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                {scdNeedsMidYearConfirm && (
+                  <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-2 text-amber-200">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>
+                        거래 이력이 있는 종목에 연초(<code>YYYY-01-01</code>)가 아닌 연중 전환일(<code>{scdEffectiveFrom}</code>)을 지정하면
+                        자산군별 수익률 시계열에 1회성 단차가 발생할 수 있습니다.
+                      </span>
+                    </div>
+                    <label className="flex items-center gap-2 cursor-pointer text-[11px] font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={scdConfirmMidYear}
+                        onChange={(e) => setScdConfirmMidYear(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>연중 분류 전환 영향을 확인했으며 그래도 예약을 저장합니다.</span>
+                    </label>
+                  </div>
+                )}
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => scheduleScdMutation.mutate()}
+                    disabled={
+                      !scdTargetTicker ||
+                      !scdEffectiveFrom ||
+                      !scdClass ||
+                      !scdClass1 ||
+                      !scdClass2 ||
+                      (scdNeedsMidYearConfirm && !scdConfirmMidYear) ||
+                      scheduleScdMutation.isPending
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold disabled:opacity-50"
+                  >
+                    <History className="w-3.5 h-3.5" /> 분류 변경 예약 저장
+                  </button>
+                </div>
+              </div>
+            </CardBody>
+          )}
+        </Card>
+      </div>
+
+      {/* Card 3: 비파괴 전략 보조 태그 편집기 */}
       <Card className="border-sky-500/20">
         <CardHeader
           title={
@@ -516,9 +1124,81 @@ export default function AssetSettingsPage() {
               전략 보조 태그 (Core / Satellite · 원장 무손실)
             </span>
           }
-          subtitle="원장 세부자산군2 및 545일 return 테이블을 전혀 수정하지 않고 종목코드 기준 공유 태그로 Core/Satellite, 팩터 클러스터, 연금 안전자산 특례를 관리합니다"
+          subtitle="원장 세부자산군2 및 return 테이블을 수정하지 않고 종목코드 기준 공유 태그로 Core/Satellite, 15개 직교 팩터, 연금 안전자산 특례를 관리합니다"
+          action={
+            isDesktopAvailable ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!tagTicker.trim()}
+                  onClick={() => {
+                    const code = tagTicker.trim()
+                    void launchModule({
+                      moduleId: `product_research_${code}`,
+                      title: `${code} 상품 리서치 · 전략태그 추천`,
+                      prompt: buildTagResearchPrompt(),
+                      includeScreenContext: true,
+                    })
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600/90 hover:bg-sky-500 text-white text-[11px] font-semibold disabled:opacity-40"
+                >
+                  <Sparkles className="w-3 h-3" /> 바로 질문
+                </button>
+                <button
+                  type="button"
+                  disabled={!tagTicker.trim()}
+                  onClick={() => {
+                    prefillPrompt(buildTagResearchPrompt())
+                    toast.info('CIO 입력창에 종목 리서치 질문을 채웠습니다.')
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-200 border border-sky-500/30 text-[11px] font-semibold disabled:opacity-40"
+                >
+                  <MessageSquarePlus className="w-3 h-3" /> 입력창
+                </button>
+              </div>
+            ) : undefined
+          }
         />
         <CardBody>
+          {draftBanner && (
+            <div className="mb-4 px-3 py-2.5 rounded-xl bg-sky-500/10 border border-sky-500/40 text-xs text-sky-100 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-sky-200">
+                  <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                  <span>
+                    [{draftBanner.tickerCode}] CIO 리서치 초안이 채워졌습니다 (DB 미저장 · 검토 후 [보조 태그 저장]을 누르세요)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDraftBanner(null)}
+                  className="text-slate-400 hover:text-slate-200"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {draftBanner.summaryNote && (
+                <div className="text-[11px] text-slate-300">{draftBanner.summaryNote}</div>
+              )}
+              {draftBanner.sources.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <span className="text-[10px] text-slate-400">참고 출처:</span>
+                  {draftBanner.sources.map((src, i) => (
+                    <a
+                      key={i}
+                      href={src}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-0.5 text-[10px] text-sky-300 hover:underline truncate max-w-[260px]"
+                    >
+                      <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                      {src.replace(/^https?:\/\//, '')}
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 mb-4 text-xs">
             <div>
               <label className="text-slate-400 font-medium block mb-1">종목코드 (공유 키)</label>
@@ -543,7 +1223,10 @@ export default function AssetSettingsPage() {
               <label className="text-slate-400 font-medium block mb-1">전략 역할</label>
               <select
                 value={strategyRole}
-                onChange={(e) => setStrategyRole(e.target.value as StrategyRole)}
+                onChange={(e) => {
+                  setStrategyRole(e.target.value as StrategyRole)
+                  setDraftSourceType('manual')
+                }}
                 className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-slate-100"
               >
                 <option value="core">core (핵심)</option>
@@ -568,12 +1251,16 @@ export default function AssetSettingsPage() {
               <label className="text-slate-400 font-medium block mb-1">실질 통화</label>
               <select
                 value={economicCurrency}
-                onChange={(e) => setEconomicCurrency(e.target.value)}
+                onChange={(e) => {
+                  setEconomicCurrency(e.target.value)
+                  setDraftSourceType('manual')
+                }}
                 className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-slate-100"
               >
                 <option value="KRW">KRW</option>
                 <option value="USD">USD</option>
                 <option value="JPY">JPY</option>
+                <option value="EUR">EUR</option>
                 <option value="VND">VND</option>
                 <option value="HKD_CNY">HKD_CNY</option>
                 <option value="HEDGED">HEDGED</option>
@@ -585,7 +1272,10 @@ export default function AssetSettingsPage() {
                 type="number"
                 step={0.05}
                 value={equityBetaOverride}
-                onChange={(e) => setEquityBetaOverride(e.target.value)}
+                onChange={(e) => {
+                  setEquityBetaOverride(e.target.value)
+                  setDraftSourceType('manual')
+                }}
                 placeholder="선택 (예: 0.70)"
                 className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-slate-100 font-mono"
               />
@@ -615,7 +1305,8 @@ export default function AssetSettingsPage() {
                     key={preset.id}
                     type="button"
                     title={preset.description}
-                    onClick={() =>
+                    onClick={() => {
+                      setDraftSourceType('manual')
                       setFactorDrafts(
                         preset.weights.map((w) => ({
                           factor_code: w.factor_code,
@@ -623,7 +1314,7 @@ export default function AssetSettingsPage() {
                           rationale: preset.label,
                         }))
                       )
-                    }
+                    }}
                     className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px]"
                   >
                     {preset.label}
@@ -658,13 +1349,14 @@ export default function AssetSettingsPage() {
                   <div key={`${row.factor_code}_${idx}`} className="flex flex-wrap items-center gap-2">
                     <select
                       value={row.factor_code}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        setDraftSourceType('manual')
                         setFactorDrafts((prev) =>
                           prev.map((item, i) =>
                             i === idx ? { ...item, factor_code: e.target.value } : item
                           )
                         )
-                      }
+                      }}
                       className="w-52 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-100"
                     >
                       {(Object.keys(FACTOR_PILLAR_META) as FactorPillarCode[]).map((pCode) => (
@@ -683,13 +1375,14 @@ export default function AssetSettingsPage() {
                       min="1"
                       max="100"
                       value={row.weight_pct}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        setDraftSourceType('manual')
                         setFactorDrafts((prev) =>
                           prev.map((item, i) =>
                             i === idx ? { ...item, weight_pct: parseFloat(e.target.value) || 0 } : item
                           )
                         )
-                      }
+                      }}
                       className="w-20 bg-slate-900 border border-slate-700 rounded px-2 py-1 font-mono text-right text-slate-100"
                     />
                     <span className="text-slate-400">%</span>
@@ -742,7 +1435,10 @@ export default function AssetSettingsPage() {
               <input
                 type="checkbox"
                 checked={isPensionSafeOverride}
-                onChange={(e) => setIsPensionSafeOverride(e.target.checked)}
+                onChange={(e) => {
+                  setIsPensionSafeOverride(e.target.checked)
+                  setDraftSourceType('manual')
+                }}
                 className="accent-emerald-500 rounded"
               />
               <span>DC/IRP 70% 한도 산출 시 안전자산(적격 TDF/채권혼합) 특례 인정</span>
@@ -864,7 +1560,23 @@ export default function AssetSettingsPage() {
                     <td className="py-2.5 px-4 text-slate-300">{String(t.상품명 || '')}</td>
                     <td className="py-2.5 px-4 text-slate-400">{String(t.자산군 || '')}</td>
                     <td className="py-2.5 px-4 text-slate-400">{String(t.세부자산군 || '')}</td>
-                    <td className="py-2.5 px-4 text-slate-400">{String(t.세부자산군2 || '')}</td>
+                    <td className="py-2.5 px-4 text-slate-400">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{String(t.세부자산군2 || '')}</span>
+                        {(() => {
+                          const next = futureTransitionByTicker.get(tickerCode)
+                          if (!next) return null
+                          return (
+                            <span
+                              title={`${next.effective_from}부터 ${next.자산군} > ${next.세부자산군} > ${next.세부자산군2} 전환 예정`}
+                              className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[10px] whitespace-nowrap"
+                            >
+                              → {next.세부자산군2}({formatYyMm(next.effective_from)})
+                            </span>
+                          )
+                        })()}
+                      </div>
+                    </td>
                     <td className="py-2.5 px-4 text-slate-400">{String(t.통화 || '')}</td>
                     <td className="py-2.5 px-4 text-right font-mono">
                       {formatKRW(Number(t.평가금액) || 0)}

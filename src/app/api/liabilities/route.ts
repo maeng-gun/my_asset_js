@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { TABLES } from '@/lib/supabase/tables'
-import { computeLiabilityBalances } from '@/lib/engine/liability-engine'
+import { computeLiabilityBalances, shouldAutoEnableRepayAtMaturity } from '@/lib/engine/liability-engine'
 import { LiabilityRow, LiabilityTransactionRow } from '@/lib/engine/alm-tpa-types'
 import { syncLiabilityCashflowSchedules } from '@/lib/services/liability-sync'
 
@@ -81,6 +81,8 @@ export async function PATCH(req: NextRequest) {
     }
 
     const scope = body.scope === 'alm' ? 'alm' : 'master'
+    const ensureCashflowSchedule = Boolean(body.ensureCashflowSchedule)
+    let autoEnabledRepayAtMaturity = false
     const updatePayload: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
     }
@@ -124,6 +126,37 @@ export async function PATCH(req: NextRequest) {
       if (body.interest_account !== undefined) {
         updatePayload.interest_account = String(body.interest_account || '한투').trim()
       }
+
+      if (ensureCashflowSchedule) {
+        const { data: existingRow, error: existingErr } = await supabase
+          .from(TABLES.liabilities)
+          .select('annual_rate_pct, repay_at_maturity, maturity_date')
+          .eq('id', id)
+          .single()
+
+        if (existingErr) throw new Error(existingErr.message)
+
+        const effectiveRate =
+          updatePayload.annual_rate_pct !== undefined
+            ? Number(updatePayload.annual_rate_pct) || 0
+            : Number(existingRow?.annual_rate_pct) || 0
+        const effectiveRepayAtMaturity =
+          updatePayload.repay_at_maturity !== undefined
+            ? Boolean(updatePayload.repay_at_maturity)
+            : Boolean(existingRow?.repay_at_maturity)
+
+        if (
+          shouldAutoEnableRepayAtMaturity({
+            ensureCashflowSchedule: true,
+            annualRatePct: effectiveRate,
+            repayAtMaturity: effectiveRepayAtMaturity,
+            maturityDate: existingRow?.maturity_date,
+          })
+        ) {
+          updatePayload.repay_at_maturity = true
+          autoEnabledRepayAtMaturity = true
+        }
+      }
     }
 
     const { data, error } = await supabase
@@ -135,9 +168,14 @@ export async function PATCH(req: NextRequest) {
 
     if (error) throw new Error(error.message)
 
-    await syncLiabilityCashflowSchedules(supabase, id)
+    const syncResult = await syncLiabilityCashflowSchedules(supabase, id)
 
-    return NextResponse.json({ success: true, data })
+    return NextResponse.json({
+      success: true,
+      data,
+      syncResult,
+      autoEnabledRepayAtMaturity,
+    })
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : '부채 수정 실패'
     return NextResponse.json({ success: false, error: message }, { status: 500 })

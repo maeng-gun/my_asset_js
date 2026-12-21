@@ -1,6 +1,18 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { TABLES } from '@/lib/supabase/tables'
 import { LiabilityRow, LiabilityTransactionRow } from '@/lib/engine/alm-tpa-types'
+export { shouldAutoEnableRepayAtMaturity } from '@/lib/engine/liability-engine'
+
+export interface SyncLiabilityResult {
+  liabilityId: number
+  currentPrincipalKrw: number
+  interestSynced: boolean
+  principalSynced: boolean
+  createdCount: number
+  updatedCount: number
+  deactivatedCount: number
+  activeScheduleCount: number
+}
 
 /**
  * 부채 원장(liabilities + liability_transactions)과 alm_cashflow_schedules 간의
@@ -11,7 +23,7 @@ import { LiabilityRow, LiabilityTransactionRow } from '@/lib/engine/alm-tpa-type
 export async function syncLiabilityCashflowSchedules(
   supabase: SupabaseClient,
   liabilityId: number
-): Promise<void> {
+): Promise<SyncLiabilityResult> {
   const [{ data: liability, error: liabErr }, { data: txRows, error: txErr }] =
     await Promise.all([
       supabase.from(TABLES.liabilities).select('*').eq('id', liabilityId).single(),
@@ -63,8 +75,15 @@ export async function syncLiabilityCashflowSchedules(
   const interestSched = existingList.find((s) => s.flow_type === 'debt_interest')
   const principalSched = existingList.find((s) => s.flow_type === 'debt_principal')
 
+  let createdCount = 0
+  let updatedCount = 0
+  let deactivatedCount = 0
+  let interestSynced = false
+  let principalSynced = false
+
   // 1. 완제 처리: 연결된 모든 스케줄 비활성화
   if (currentPrincipal <= 0) {
+    const activeExisting = existingList.filter((s) => s.is_active).length
     if (existingList.length > 0) {
       const { error: deactErr } = await supabase
         .from(TABLES.alm_cashflow_schedules)
@@ -73,8 +92,18 @@ export async function syncLiabilityCashflowSchedules(
       if (deactErr) {
         throw new Error(`[syncLiabilityCashflowSchedules] 완제 비활성화 실패: ${deactErr.message}`)
       }
+      deactivatedCount = activeExisting
     }
-    return
+    return {
+      liabilityId,
+      currentPrincipalKrw: currentPrincipal,
+      interestSynced: false,
+      principalSynced: false,
+      createdCount,
+      updatedCount,
+      deactivatedCount,
+      activeScheduleCount: 0,
+    }
   }
 
   const account = l.interest_account || '한투'
@@ -105,6 +134,7 @@ export async function syncLiabilityCashflowSchedules(
         })
         .eq('id', interestSched.id)
       if (upErr) throw new Error(`[sync] 이자 스케줄 업데이트 실패: ${upErr.message}`)
+      updatedCount += 1
     } else {
       const { error: insErr } = await supabase
         .from(TABLES.alm_cashflow_schedules)
@@ -122,12 +152,15 @@ export async function syncLiabilityCashflowSchedules(
           note: '부채 원장 자동 동기화',
         })
       if (insErr) throw new Error(`[sync] 이자 스케줄 생성 실패: ${insErr.message}`)
+      createdCount += 1
     }
+    interestSynced = true
   } else if (interestSched && interestSched.is_active) {
     await supabase
       .from(TABLES.alm_cashflow_schedules)
       .update({ is_active: false, updated_at: new Date().toISOString() })
       .eq('id', interestSched.id)
+    deactivatedCount += 1
   }
 
   // 3. 만기원금 스케줄 (debt_principal) 동기화
@@ -147,6 +180,7 @@ export async function syncLiabilityCashflowSchedules(
         })
         .eq('id', principalSched.id)
       if (upErr) throw new Error(`[sync] 만기상환 스케줄 업데이트 실패: ${upErr.message}`)
+      updatedCount += 1
     } else {
       const { error: insErr } = await supabase
         .from(TABLES.alm_cashflow_schedules)
@@ -164,11 +198,25 @@ export async function syncLiabilityCashflowSchedules(
           note: '부채 원장 자동 동기화',
         })
       if (insErr) throw new Error(`[sync] 만기상환 스케줄 생성 실패: ${insErr.message}`)
+      createdCount += 1
     }
+    principalSynced = true
   } else if (principalSched && principalSched.is_active) {
     await supabase
       .from(TABLES.alm_cashflow_schedules)
       .update({ is_active: false, updated_at: new Date().toISOString() })
       .eq('id', principalSched.id)
+    deactivatedCount += 1
+  }
+
+  return {
+    liabilityId,
+    currentPrincipalKrw: currentPrincipal,
+    interestSynced,
+    principalSynced,
+    createdCount,
+    updatedCount,
+    deactivatedCount,
+    activeScheduleCount: (interestSynced ? 1 : 0) + (principalSynced ? 1 : 0),
   }
 }

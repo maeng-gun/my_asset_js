@@ -216,3 +216,22 @@ export function computeAnnualNetEquitySummary(
 
   return results
 }
+
+/**
+ * 부채 ALM 설정에서 '현금흐름 등록' 버튼을 눌렀을 때,
+ * 연이율이 0%이고 만기상환이 미체크 상태이지만 만기일이 등록된 부채라면
+ * 자동으로 만기상환(repay_at_maturity)을 활성화해야 하는지 판단합니다.
+ */
+export function shouldAutoEnableRepayAtMaturity(input: {
+  ensureCashflowSchedule: boolean
+  annualRatePct: number
+  repayAtMaturity: boolean
+  maturityDate: string | null | undefined
+}): boolean {
+  return (
+    input.ensureCashflowSchedule &&
+    input.annualRatePct <= 0 &&
+    !input.repayAtMaturity &&
+    Boolean(input.maturityDate && String(input.maturityDate).trim())
+  )
+}

@@ -1307,7 +1307,7 @@ export function ParameterManagerTab({
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-sky-950/30 border border-sky-700/40 text-xs text-sky-200">
                 <span>
                   전사 TPA 리스크 가드레일(TE·RC/W·위성·팩터 Cap)은{' '}
-                  <strong className="text-sky-300">[성과 · 리스크 &gt; TPA Risk X-Ray &gt; 리스크 파라미터 설정]</strong>
+                  <strong className="text-sky-300">[성과 · 리스크 &gt; 리스크 X-Ray &gt; 리스크 파라미터 설정]</strong>
                   에서 통합 관리합니다.
                 </span>
               </div>

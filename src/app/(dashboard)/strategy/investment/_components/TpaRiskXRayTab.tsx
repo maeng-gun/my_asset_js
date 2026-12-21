@@ -291,6 +291,111 @@ export function TpaRiskXRayTab() {
     }
   }, [xray])
 
+  const betaStageChartOption = useMemo(() => {
+    const stages = xray?.betaComparison?.stages ?? []
+    return {
+      backgroundColor: 'transparent',
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        formatter: (params: any) => {
+          const p = Array.isArray(params) ? params[0] : params
+          const st = stages[p?.dataIndex ?? 0]
+          if (!st) return ''
+          return `<div style="font-size:12px"><b>${st.label}</b><br/>β_eq: <b>${st.betaEqPct.toFixed(2)}%</b><br/>Ref 대비: ${st.deltaVsRefPctp >= 0 ? '+' : ''}${st.deltaVsRefPctp.toFixed(2)}%p</div>`
+        },
+      },
+      grid: { left: '3%', right: '4%', bottom: '12%', top: '12%', containLabel: true },
+      xAxis: {
+        type: 'category',
+        data: stages.map((s) => s.label),
+        axisLine: { lineStyle: { color: '#334155' } },
+        axisLabel: { color: '#cbd5e1', fontSize: 10, interval: 0 },
+      },
+      yAxis: {
+        type: 'value',
+        name: 'β_eq(%)',
+        axisLine: { lineStyle: { color: '#334155' } },
+        splitLine: { lineStyle: { color: '#1e293b' } },
+        axisLabel: { color: '#94a3b8', formatter: '{value}%' },
+      },
+      series: [
+        {
+          name: 'β_eq (%)',
+          type: 'bar',
+          barMaxWidth: 42,
+          data: stages.map((s) => ({
+            value: s.betaEqPct,
+            itemStyle: {
+              color:
+                s.stageKey === 'ref'
+                  ? '#64748b'
+                  : s.stageKey === 'saa'
+                  ? '#38bdf8'
+                  : s.stageKey === 'taa'
+                  ? '#818cf8'
+                  : s.stageKey === 'current_bm'
+                  ? '#10b981'
+                  : xray?.betaComparison?.isActualBandBreached
+                  ? '#f59e0b'
+                  : '#0ea5e9',
+              borderRadius: [4, 4, 0, 0],
+            },
+          })),
+          label: { show: true, position: 'top', color: '#e2e8f0', fontSize: 10, formatter: '{c}%' },
+        },
+      ],
+    }
+  }, [xray])
+
+  const betaClassChartOption = useMemo(() => {
+    const items = xray?.betaComparison?.assetClasses ?? []
+    return {
+      backgroundColor: 'transparent',
+      tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+      legend: {
+        data: ['BM β_eq', '실제 가중 β_eq'],
+        textStyle: { color: '#94a3b8' },
+        top: '2%',
+        right: '2%',
+      },
+      grid: { left: '3%', right: '4%', bottom: '12%', top: '18%', containLabel: true },
+      xAxis: {
+        type: 'category',
+        data: items.map((a) => MAJOR_9_ASSETS.find((m) => m.key === a.major9)?.shortLabel || a.major9),
+        axisLine: { lineStyle: { color: '#334155' } },
+        axisLabel: { color: '#94a3b8', fontSize: 10, interval: 0 },
+      },
+      yAxis: {
+        type: 'value',
+        name: '계수',
+        axisLine: { lineStyle: { color: '#334155' } },
+        splitLine: { lineStyle: { color: '#1e293b' } },
+        axisLabel: { color: '#94a3b8' },
+      },
+      series: [
+        {
+          name: 'BM β_eq',
+          type: 'bar',
+          data: items.map((a) => a.bmBetaEq),
+          itemStyle: { color: '#64748b', borderRadius: [3, 3, 0, 0] },
+        },
+        {
+          name: '실제 가중 β_eq',
+          type: 'bar',
+          data: items.map((a) => ({
+            value: a.actualWeightedBetaEq,
+            itemStyle: {
+              color: a.hasSignificantDiff ? '#38bdf8' : '#10b981',
+              borderRadius: [3, 3, 0, 0],
+            },
+          })),
+        },
+      ],
+    }
+  }, [xray])
+
   if (isBundleLoading) {
     return (
       <Card>
@@ -431,17 +536,22 @@ export function TpaRiskXRayTab() {
           </CardBody>
         </Card>
 
-        <Card className={xray.unmappedFactorCount > 0 ? 'border-amber-500/40' : ''}>
+        <Card className={xray.unmappedFactorCount > 0 || xray.betaComparison.isActualBandBreached ? 'border-amber-500/40' : ''}>
           <CardBody className="p-4">
-            <div className="text-xs text-slate-400 mb-1">현재 β_eq / 사전 추적오차(TE)</div>
+            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+              <span>실제 β_eq (상품가중)</span>
+              <span className="text-[10px] font-mono text-sky-300">
+                입력 {xray.betaComparison.overrideCoverageCount}/{xray.betaComparison.totalHoldingCount} ({xray.betaComparison.overrideWeightPct.toFixed(0)}%)
+              </span>
+            </div>
             <div className="text-2xl font-bold font-mono text-slate-100">
-              {xray.riskComparison.current.equityEqBetaPct.toFixed(2)}%
-              <span className="text-sm text-sky-400 ml-2">
-                (TE {xray.riskComparison.current.trackingErrorPct.toFixed(2)}%)
+              {xray.betaComparison.actualHoldingsBetaEqPct.toFixed(2)}%
+              <span className="text-xs text-slate-400 font-normal ml-2">
+                (비중×BM {xray.betaComparison.currentBmBetaEqPct.toFixed(2)}%)
               </span>
             </div>
             <div className="text-[11px] text-slate-400 mt-1">
-              미태그 {xray.untaggedCount}건 · 팩터 미분해{' '}
+              TE {xray.riskComparison.current.trackingErrorPct.toFixed(2)}% · 미태그 {xray.untaggedCount}건 · 미분해{' '}
               <span className={xray.unmappedFactorCount > 0 ? 'text-amber-300 font-semibold' : ''}>
                 {xray.unmappedFactorCount}건
               </span>
@@ -450,30 +560,166 @@ export function TpaRiskXRayTab() {
         </Card>
       </div>
 
-      {/* 경보 목록 */}
-      {xray.riskComparison.current.alerts.length > 0 && (
-        <Card className="border-amber-500/30">
-          <CardBody className="p-4 space-y-2">
-            <div className="text-xs font-semibold text-amber-300 flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4" /> 리스크 가드레일 경보 ({xray.riskComparison.current.alerts.length}건)
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-              {xray.riskComparison.current.alerts.map((al) => (
-                <div
-                  key={al.code}
-                  className={`p-2.5 rounded-xl text-xs border ${
-                    al.level === 'critical'
-                      ? 'bg-rose-950/40 border-rose-600/40 text-rose-200'
-                      : 'bg-amber-950/30 border-amber-600/30 text-amber-200'
-                  }`}
-                >
-                  {al.message}
+      {/* Row 2: 2열 (좌: 리스크 가드레일 경보 | 우: 실질 경제 통화 노출 세로 정렬) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <Card
+          className={`lg:col-span-7 ${
+            xray.riskComparison.current.alerts.length > 0 ? 'border-amber-500/30' : 'border-emerald-500/30'
+          }`}
+        >
+          <CardHeader
+            title={
+              xray.riskComparison.current.alerts.length > 0 ? (
+                <span className="text-amber-300 flex items-center gap-1.5 text-sm">
+                  <AlertTriangle className="w-4 h-4" /> 리스크 가드레일 경보 ({xray.riskComparison.current.alerts.length}건)
+                </span>
+              ) : (
+                <span className="text-emerald-300 flex items-center gap-1.5 text-sm">
+                  <ShieldCheck className="w-4 h-4" /> 리스크 가드레일 정상
+                </span>
+              )
+            }
+            subtitle="Satellite 상한 · 15팩터 Cap · BM/실제 상품가중 β_eq 허용밴드 이중 점검"
+          />
+          <CardBody className="space-y-2">
+            {xray.riskComparison.current.alerts.length > 0 ? (
+              <div className="space-y-2">
+                {xray.riskComparison.current.alerts.map((al) => (
+                  <div
+                    key={al.code}
+                    className={`p-2.5 rounded-xl text-xs border ${
+                      al.level === 'critical'
+                        ? 'bg-rose-950/40 border-rose-600/40 text-rose-200'
+                        : 'bg-amber-950/30 border-amber-600/30 text-amber-200'
+                    }`}
+                  >
+                    <span className="font-mono text-[10px] mr-1.5 opacity-80">[{al.code}]</span>
+                    {al.message}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-emerald-950/25 border border-emerald-700/30 text-xs text-emerald-200">
+                현재 모든 하드캡, 개별주식 한도, BM·실제 상품가중 β_eq 허용밴드(±{xray.betaComparison.taaTolerancePct.toFixed(1)}%p)를 충족하고 있습니다.
+              </div>
+            )}
+          </CardBody>
+        </Card>
+
+        <Card className="lg:col-span-5">
+          <CardHeader title="실질 경제 통화 노출" subtitle="기초자산 실질 통화 기준 (세로 정렬)" />
+          <CardBody className="space-y-2.5">
+            {xray.currencies.map((c) => (
+              <div key={c.currency} className="space-y-1 text-xs">
+                <div className="flex items-center justify-between font-mono">
+                  <span className="font-sans font-semibold text-slate-200">{c.currency}</span>
+                  <span className="text-slate-300">
+                    {formatKRW(c.evalKrw)}원 ({c.weightPct.toFixed(2)}%)
+                  </span>
                 </div>
-              ))}
+                <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                  <div className="h-full bg-sky-500" style={{ width: `${Math.min(100, c.weightPct)}%` }} />
+                </div>
+              </div>
+            ))}
+          </CardBody>
+        </Card>
+      </div>
+
+      {/* Row 3: 2열 (좌: 5단계 β_eq 비교 | 우: 9대 자산군 BM vs 실제 β_eq) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <Card>
+          <CardHeader
+            title="5단계 주식등가 베타 (β_eq) 비교"
+            subtitle={`Ref 목표 ${xray.betaComparison.refBetaEqPct.toFixed(2)}% ± ${xray.betaComparison.taaTolerancePct.toFixed(1)}%p · 오버라이드 효과 ${
+              xray.betaComparison.overrideVsBmGapPctp >= 0 ? '+' : ''
+            }${xray.betaComparison.overrideVsBmGapPctp.toFixed(2)}%p`}
+          />
+          <CardBody className="space-y-3">
+            <EChartsWrapper option={betaStageChartOption} height="220px" />
+            <table className="w-full text-xs text-left border-collapse">
+              <thead className="bg-slate-900 text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th className="py-1.5 px-2.5">단계</th>
+                  <th className="py-1.5 px-2.5 text-right">β_eq(%)</th>
+                  <th className="py-1.5 px-2.5 text-right">Ref 대비</th>
+                  <th className="py-1.5 px-2.5 text-right">TAA 대비</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 font-mono">
+                {xray.betaComparison.stages.map((st) => (
+                  <tr key={st.stageKey} className="hover:bg-slate-800/30">
+                    <td className="py-1.5 px-2.5 font-sans text-slate-200">{st.label}</td>
+                    <td className="py-1.5 px-2.5 text-right font-bold text-slate-100">{st.betaEqPct.toFixed(2)}%</td>
+                    <td className="py-1.5 px-2.5 text-right text-slate-300">
+                      {st.deltaVsRefPctp >= 0 ? '+' : ''}
+                      {st.deltaVsRefPctp.toFixed(2)}%p
+                    </td>
+                    <td className="py-1.5 px-2.5 text-right text-slate-400">
+                      {st.deltaVsTaaPctp >= 0 ? '+' : ''}
+                      {st.deltaVsTaaPctp.toFixed(2)}%p
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title="9대 자산군 BM vs 실제 상품가중 β_eq"
+            subtitle={`유의차(|Δ| ≥ 0.05) 강조 표시 · 개별상품 유의차 ${xray.betaComparison.significantDiffCount}건`}
+          />
+          <CardBody className="space-y-3">
+            <EChartsWrapper option={betaClassChartOption} height="220px" />
+            <div className="overflow-auto max-h-[210px]">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="py-1.5 px-2">자산군</th>
+                    <th className="py-1.5 px-2 text-right">비중</th>
+                    <th className="py-1.5 px-2 text-right">BM β</th>
+                    <th className="py-1.5 px-2 text-right">실제 β</th>
+                    <th className="py-1.5 px-2 text-right">Δ</th>
+                    <th className="py-1.5 px-2 text-right">입력</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 font-mono">
+                  {xray.betaComparison.assetClasses.map((ac) => (
+                    <tr
+                      key={ac.major9}
+                      className={`hover:bg-slate-800/30 ${ac.hasSignificantDiff ? 'bg-sky-950/20' : ''}`}
+                    >
+                      <td className="py-1.5 px-2 font-sans text-slate-200">{ac.major9}</td>
+                      <td className="py-1.5 px-2 text-right text-slate-400">{ac.weightPct.toFixed(1)}%</td>
+                      <td className="py-1.5 px-2 text-right text-slate-400">{ac.bmBetaEq.toFixed(2)}</td>
+                      <td
+                        className={`py-1.5 px-2 text-right ${
+                          ac.hasSignificantDiff ? 'text-sky-300 font-semibold' : 'text-slate-200'
+                        }`}
+                      >
+                        {ac.actualWeightedBetaEq.toFixed(2)}
+                      </td>
+                      <td
+                        className={`py-1.5 px-2 text-right ${
+                          ac.hasSignificantDiff ? 'text-sky-300 font-semibold' : 'text-slate-500'
+                        }`}
+                      >
+                        {ac.betaDiff >= 0 ? '+' : ''}
+                        {ac.betaDiff.toFixed(2)}
+                      </td>
+                      <td className="py-1.5 px-2 text-right text-slate-400">
+                        {ac.overrideCount}/{ac.holdingCount}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </CardBody>
         </Card>
-      )}
+      </div>
 
       {/* 도넛 + 5대 거시 축 + 15개 Look-Through 팩터 & 드릴다운 */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -585,28 +831,6 @@ export function TpaRiskXRayTab() {
         </Card>
       </div>
 
-      {/* 실질 경제 통화 노출 (계층별 리스크 프로필 비교는 배분전략 상단 고정 영역으로 이동) */}
-      <Card>
-        <CardHeader title="실질 경제 통화 노출 (Economic Currency)" subtitle="기초자산 실질 통화 기준" />
-        <CardBody>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {xray.currencies.map((c) => (
-              <div key={c.currency} className="space-y-1.5 text-xs p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                <div className="flex items-center justify-between font-mono">
-                  <span className="font-sans font-semibold text-slate-200">{c.currency}</span>
-                  <span className="text-slate-300">
-                    {formatKRW(c.evalKrw)}원 ({c.weightPct.toFixed(2)}%)
-                  </span>
-                </div>
-                <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                  <div className="h-full bg-sky-500" style={{ width: `${Math.min(100, c.weightPct)}%` }} />
-                </div>
-              </div>
-            ))}
-          </div>
-        </CardBody>
-      </Card>
-
       {/* 종목별 Core/Satellite X-Ray 테이블 */}
       <Card>
         <CardHeader
@@ -716,8 +940,24 @@ export function TpaRiskXRayTab() {
                     )}
                   </td>
                   <td className="py-2 px-3 font-mono text-slate-400">{h.economicCurrency}</td>
-                  <td className="py-2 px-3 text-right font-mono text-slate-400">
+                  <td
+                    className={`py-2 px-3 text-right font-mono ${
+                      h.hasSignificantBetaDiff
+                        ? 'text-sky-300 font-semibold'
+                        : 'text-slate-400'
+                    }`}
+                    title={
+                      h.hasBetaOverride
+                        ? `오버라이드 ${h.effectiveBetaEq.toFixed(2)} (BM ${h.bmBetaEq.toFixed(2)}, Δ ${(
+                            h.effectiveBetaEq - h.bmBetaEq >= 0 ? '+' : ''
+                          )}${(h.effectiveBetaEq - h.bmBetaEq).toFixed(2)})`
+                        : `자산군 BM 기본값 ${h.bmBetaEq.toFixed(2)}`
+                    }
+                  >
                     {h.effectiveBetaEq.toFixed(2)}
+                    {h.hasBetaOverride && !h.hasSignificantBetaDiff && (
+                      <span className="ml-0.5 text-slate-500 text-[10px]">•</span>
+                    )}
                   </td>
                   <td className="py-2 px-3 text-right font-mono text-slate-200">
                     {formatKRW(h.evalKrw)}

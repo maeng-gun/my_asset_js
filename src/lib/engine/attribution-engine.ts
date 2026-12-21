@@ -592,9 +592,51 @@ export interface CoreSatelliteHoldingItem {
   isIndividualStock: boolean
   isPensionSafeOverride: boolean
   effectiveBetaEq: number
+  bmBetaEq: number
+  hasBetaOverride: boolean
+  hasSignificantBetaDiff: boolean
   evalKrw: number
   weightPct: number
   returnPct: number
+}
+
+export interface EquityBetaStageItem {
+  stageKey: 'ref' | 'saa' | 'taa' | 'current_bm' | 'current_actual'
+  label: string
+  betaEqPct: number
+  deltaVsRefPctp: number
+  deltaVsTaaPctp: number
+}
+
+export interface AssetClassBetaComparisonItem {
+  major9: Major9Key
+  weightPct: number
+  bmBetaEq: number
+  actualWeightedBetaEq: number
+  betaDiff: number
+  contribBmPct: number
+  contribActualPct: number
+  overrideCount: number
+  holdingCount: number
+  hasSignificantDiff: boolean
+}
+
+export interface EquityBetaComparisonSummary {
+  refBetaEqPct: number
+  saaBetaEqPct: number
+  taaBetaEqPct: number
+  currentBmBetaEqPct: number
+  actualHoldingsBetaEqPct: number
+  overrideVsBmGapPctp: number
+  actualVsTargetGapPctp: number
+  taaTolerancePct: number
+  isActualBandBreached: boolean
+  overrideCoverageCount: number
+  totalHoldingCount: number
+  overrideWeightPct: number
+  significantDiffCount: number
+  stages: EquityBetaStageItem[]
+  assetClasses: AssetClassBetaComparisonItem[]
 }
 
 export interface LookThroughFactorContributor {
@@ -682,6 +724,7 @@ export interface CoreSatelliteXRayResult {
   clusters: ClusterExposureItem[]
   currencies: CurrencyExposureItem[]
   currentWeights9: Weights9
+  betaComparison: EquityBetaComparisonSummary
   riskComparison: {
     current: TpaRiskMetrics
     ref: TpaRiskMetrics
@@ -1034,10 +1077,14 @@ export function computeCoreSatelliteXRay(input: {
       safeCodeSet.has(h.종목코드) ||
       isPensionSafeName(h.상품명 || h.종목명 || '')
 
-    const effectiveBetaEq =
+    const bmBetaEq = Number(params.betaEqMap[major9] ?? 0)
+    const hasBetaOverride =
       tag?.equity_beta_override !== null && tag?.equity_beta_override !== undefined
-        ? Number(tag.equity_beta_override)
-        : params.betaEqMap[major9]
+    const effectiveBetaEq = hasBetaOverride
+      ? Number(tag!.equity_beta_override)
+      : bmBetaEq
+    const hasSignificantBetaDiff =
+      hasBetaOverride && Math.abs(effectiveBetaEq - bmBetaEq) >= 0.05
 
     const ltHolding = lookThrough?.holdingBreakdowns.get(h.종목코드)
 
@@ -1055,6 +1102,9 @@ export function computeCoreSatelliteXRay(input: {
       isIndividualStock,
       isPensionSafeOverride,
       effectiveBetaEq,
+      bmBetaEq,
+      hasBetaOverride,
+      hasSignificantBetaDiff,
       evalKrw: Math.round(evalKrw),
       weightPct,
       returnPct: Number((Number(h.평가수익률) || 0).toFixed(2)),
@@ -1099,6 +1149,144 @@ export function computeCoreSatelliteXRay(input: {
   const saaW = input.saaWeights ?? currentWeights9
   const taaW = input.taaWeights ?? currentWeights9
   const targetBeta = computeEquityEqBeta(refW, params.betaEqMap)
+  const saaBeta = computeEquityEqBeta(saaW, params.betaEqMap)
+  const taaBeta = computeEquityEqBeta(taaW, params.betaEqMap)
+  const currentBmBeta = computeEquityEqBeta(currentWeights9, params.betaEqMap)
+
+  // Realized holdings-weighted β_eq (with asset_strategy_tags.equity_beta_override applied)
+  let actualBetaSum = 0
+  let overrideEvalKrw = 0
+  let overrideCoverageCount = 0
+  let significantDiffCount = 0
+  const byMajorEval = new Map<Major9Key, number>()
+  const byMajorBetaEval = new Map<Major9Key, number>()
+  const byMajorCount = new Map<Major9Key, number>()
+  const byMajorOverrideCount = new Map<Major9Key, number>()
+
+  for (const it of items) {
+    actualBetaSum += (it.evalKrw / denom) * 100 * it.effectiveBetaEq
+    if (it.hasBetaOverride) {
+      overrideCoverageCount++
+      overrideEvalKrw += it.evalKrw
+    }
+    if (it.hasSignificantBetaDiff) {
+      significantDiffCount++
+    }
+    byMajorEval.set(it.major9, (byMajorEval.get(it.major9) ?? 0) + it.evalKrw)
+    byMajorBetaEval.set(
+      it.major9,
+      (byMajorBetaEval.get(it.major9) ?? 0) + it.evalKrw * it.effectiveBetaEq
+    )
+    byMajorCount.set(it.major9, (byMajorCount.get(it.major9) ?? 0) + 1)
+    if (it.hasBetaOverride) {
+      byMajorOverrideCount.set(it.major9, (byMajorOverrideCount.get(it.major9) ?? 0) + 1)
+    }
+  }
+
+  const actualHoldingsBetaEqPct = Number(actualBetaSum.toFixed(2))
+  const overrideVsBmGapPctp = Number((actualHoldingsBetaEqPct - currentBmBeta).toFixed(2))
+  const actualVsTargetGapPctp = Number((actualHoldingsBetaEqPct - targetBeta).toFixed(2))
+  const taaTolerancePct = Number(params.guardrails.taaBetaTolPct ?? 5)
+  const isActualBandBreached = Math.abs(actualHoldingsBetaEqPct - targetBeta) > taaTolerancePct + 1e-6
+
+  const betaStages: EquityBetaStageItem[] = [
+    {
+      stageKey: 'ref',
+      label: 'Ref BM',
+      betaEqPct: targetBeta,
+      deltaVsRefPctp: 0,
+      deltaVsTaaPctp: Number((targetBeta - taaBeta).toFixed(2)),
+    },
+    {
+      stageKey: 'saa',
+      label: 'SAA 목표',
+      betaEqPct: saaBeta,
+      deltaVsRefPctp: Number((saaBeta - targetBeta).toFixed(2)),
+      deltaVsTaaPctp: Number((saaBeta - taaBeta).toFixed(2)),
+    },
+    {
+      stageKey: 'taa',
+      label: 'TAA 목표',
+      betaEqPct: taaBeta,
+      deltaVsRefPctp: Number((taaBeta - targetBeta).toFixed(2)),
+      deltaVsTaaPctp: 0,
+    },
+    {
+      stageKey: 'current_bm',
+      label: '현재 (비중×BM)',
+      betaEqPct: currentBmBeta,
+      deltaVsRefPctp: Number((currentBmBeta - targetBeta).toFixed(2)),
+      deltaVsTaaPctp: Number((currentBmBeta - taaBeta).toFixed(2)),
+    },
+    {
+      stageKey: 'current_actual',
+      label: '현재 (실제 상품가중)',
+      betaEqPct: actualHoldingsBetaEqPct,
+      deltaVsRefPctp: actualVsTargetGapPctp,
+      deltaVsTaaPctp: Number((actualHoldingsBetaEqPct - taaBeta).toFixed(2)),
+    },
+  ]
+
+  const assetClassesBeta: AssetClassBetaComparisonItem[] = MAJOR_9_KEYS.map((k) => {
+    const evalSum = byMajorEval.get(k) ?? 0
+    const weightPct = Number((currentWeights9[k] ?? 0).toFixed(2))
+    const bmBetaEq = Number(params.betaEqMap[k] ?? 0)
+    const actualWeightedBetaEq =
+      evalSum > 0 ? Number(((byMajorBetaEval.get(k) ?? 0) / evalSum).toFixed(2)) : bmBetaEq
+    const betaDiff = Number((actualWeightedBetaEq - bmBetaEq).toFixed(2))
+    const contribBmPct = Number((weightPct * bmBetaEq).toFixed(2))
+    const contribActualPct = Number((weightPct * actualWeightedBetaEq).toFixed(2))
+    return {
+      major9: k,
+      weightPct,
+      bmBetaEq,
+      actualWeightedBetaEq,
+      betaDiff,
+      contribBmPct,
+      contribActualPct,
+      overrideCount: byMajorOverrideCount.get(k) ?? 0,
+      holdingCount: byMajorCount.get(k) ?? 0,
+      hasSignificantDiff: Math.abs(betaDiff) >= 0.05,
+    }
+  })
+
+  const betaComparison: EquityBetaComparisonSummary = {
+    refBetaEqPct: targetBeta,
+    saaBetaEqPct: saaBeta,
+    taaBetaEqPct: taaBeta,
+    currentBmBetaEqPct: currentBmBeta,
+    actualHoldingsBetaEqPct,
+    overrideVsBmGapPctp,
+    actualVsTargetGapPctp,
+    taaTolerancePct,
+    isActualBandBreached,
+    overrideCoverageCount,
+    totalHoldingCount: items.length,
+    overrideWeightPct: Number(((overrideEvalKrw / denom) * 100).toFixed(2)),
+    significantDiffCount,
+    stages: betaStages,
+    assetClasses: assetClassesBeta,
+  }
+
+  const currentRiskMetrics = evaluateTpaRiskMetrics(currentWeights9, refW, params, {
+    satelliteWeightPct: satellitePct,
+    maxSingleClusterPct: maxClusterPct,
+    factorCapBreaches: lookThrough ? lookThrough.factorCapBreaches : undefined,
+    totalIndividualStockPct: individualStockTotalPct,
+    maxSingleStockPct,
+  })
+
+  if (isActualBandBreached) {
+    currentRiskMetrics.alerts.push({
+      level: 'warning',
+      code: 'ACTUAL_BETA_EQ_BAND_BREACH',
+      message: `실제 상품가중 β_eq(${actualHoldingsBetaEqPct.toFixed(2)}%)가 목표 Ref β_eq(${targetBeta.toFixed(
+        2
+      )}%) 허용밴드(±${taaTolerancePct.toFixed(1)}%p)를 ${
+        actualVsTargetGapPctp >= 0 ? '+' : ''
+      }${actualVsTargetGapPctp.toFixed(2)}%p 벗어났습니다. (비중×BM 기준: ${currentBmBeta.toFixed(2)}%)`,
+    })
+  }
 
   return {
     totalEvalKrw: Math.round(totalEvalKrw),
@@ -1125,14 +1313,9 @@ export function computeCoreSatelliteXRay(input: {
     clusters,
     currencies,
     currentWeights9,
+    betaComparison,
     riskComparison: {
-      current: evaluateTpaRiskMetrics(currentWeights9, refW, params, {
-        satelliteWeightPct: satellitePct,
-        maxSingleClusterPct: maxClusterPct,
-        factorCapBreaches: lookThrough ? lookThrough.factorCapBreaches : undefined,
-        totalIndividualStockPct: individualStockTotalPct,
-        maxSingleStockPct,
-      }),
+      current: currentRiskMetrics,
       ref: evaluateTpaRiskMetrics(refW, refW, params),
       saa: evaluateTpaRiskMetrics(saaW, refW, params, {
         targetBetaEqPct: targetBeta,

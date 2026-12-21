@@ -116,18 +116,22 @@ export default function TradingPage() {
     selProductName,
   } = tradingFilters
 
-  useRegisterAgentPageContext({
-    route: '/trading',
-    page_title: '매매·종목',
-    active_tab: activeTab,
-    filters: {
-      account: selAccount,
-      asset_class: selAssetClass,
-      start_date: totalStartDate,
-      end_date: totalEndDate,
-      search_ticker: selProductName || null,
-    },
-  })
+  useRegisterAgentPageContext(
+    activeTab === 'asset'
+      ? null
+      : {
+          route: '/trading',
+          page_title: '매매·종목',
+          active_tab: activeTab,
+          filters: {
+            account: selAccount,
+            asset_class: selAssetClass,
+            start_date: totalStartDate,
+            end_date: totalEndDate,
+            search_ticker: selProductName || null,
+          },
+        }
+  )
 
   const setTotalStartDate = (val: string) => setTradingFilters({ totalStartDate: val })
   const setTotalEndDate = (val: string) => setTradingFilters({ totalEndDate: val })

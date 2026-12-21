@@ -26,4 +26,6 @@ export const TABLES = {
   asset_factor_weights: 'asset_factor_weights',
   parameter_sets: 'parameter_sets',
   parameter_values: 'parameter_values',
+  asset_classification_history: 'asset_classification_history',
+  rebalancing_execution_plans: 'rebalancing_execution_plans',
 } as const

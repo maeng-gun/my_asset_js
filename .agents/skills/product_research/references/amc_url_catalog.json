@@ -1,0 +1,84 @@
+{
+  "templates": {
+    "funetf_isin": "https://www.funetf.co.kr/product/etf/view/{isin}",
+    "naver_etf": "https://finance.naver.com/item/main.naver?code={code}",
+    "wisereport_etf": "https://navercomp.wisereport.co.kr/v2/ETF/index.aspx?cmp_cd={code}",
+    "funddoctor": "https://www.funddoctor.co.kr/afn/fund/fprofile2.jsp?fund_cd={code}"
+  },
+  "amc_brands": [
+    {
+      "brand": "ACE",
+      "issuer": "한국투자신탁운용",
+      "home_url": "https://www.aceetf.co.kr",
+      "search_url_template": "https://www.aceetf.co.kr/fund/{code}"
+    },
+    {
+      "brand": "KODEX",
+      "issuer": "삼성자산운용",
+      "home_url": "https://www.samsungfund.com/etf",
+      "search_url_template": "https://www.samsungfund.com/etf/product/view.do?id={code}"
+    },
+    {
+      "brand": "TIGER",
+      "issuer": "미래에셋자산운용",
+      "home_url": "https://www.tigeretf.com",
+      "search_url_template": "https://www.tigeretf.com/ko/product/search/detail/index.do?ksdFund={isin}"
+    },
+    {
+      "brand": "RISE",
+      "issuer": "KB자산운용",
+      "home_url": "https://www.riseetf.co.kr",
+      "search_url_template": "https://www.riseetf.co.kr/prod/finderDetail/{code}"
+    },
+    {
+      "brand": "SOL",
+      "issuer": "신한자산운용",
+      "home_url": "https://www.soletf.com",
+      "search_url_template": "https://www.soletf.com/ko/fund/etf/{code}"
+    },
+    {
+      "brand": "PLUS",
+      "issuer": "한화자산운용",
+      "home_url": "https://www.plusetf.co.kr",
+      "search_url_template": "https://www.plusetf.co.kr/product/detail?fundCd={code}"
+    },
+    {
+      "brand": "TIMEFOLIO",
+      "aliases": ["TIME"],
+      "issuer": "타임폴리오자산운용",
+      "home_url": "https://www.timeetf.co.kr",
+      "search_url_template": "https://www.timeetf.co.kr/m11_view.php?idx={code}"
+    },
+    {
+      "brand": "KIWOOM",
+      "aliases": ["KOSEF"],
+      "issuer": "키움투자자산운용",
+      "home_url": "https://www.kiwoometf.com",
+      "search_url_template": "https://www.kiwoometf.com/service/etf/KO02010200M?ticker={code}"
+    },
+    {
+      "brand": "HANARO",
+      "issuer": "NH-Amundi자산운용",
+      "home_url": "https://www.hanaroetf.com",
+      "search_url_template": "https://www.hanaroetf.com/product/detail/{code}"
+    },
+    {
+      "brand": "1Q",
+      "issuer": "하나자산운용",
+      "home_url": "https://www.1qetf.com",
+      "search_url_template": "https://www.1qetf.com/product/{code}"
+    },
+    {
+      "brand": "WON",
+      "issuer": "우리자산운용",
+      "home_url": "https://www.wooriam.kr",
+      "search_url_template": "https://www.wooriam.kr/etf"
+    },
+    {
+      "brand": "KoAct",
+      "issuer": "삼성액티브자산운용",
+      "home_url": "https://www.samsungactive.co.kr",
+      "search_url_template": "https://www.samsungactive.co.kr/etf"
+    }
+  ]
+}

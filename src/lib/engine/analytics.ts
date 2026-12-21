@@ -1,4 +1,5 @@
-import { TotalProfitRecord, ProfitVariationRecord, BalanceSheetRecord } from './types'
+import { TotalProfitRecord, ProfitVariationRecord, BalanceSheetRecord, AssetClassificationHistoryRow } from './types'
+import { buildClassificationHistoryIndex, resolveAssetClassification } from './classification-resolver'
 import {
   subDays,
   subMonths,
@@ -685,8 +686,10 @@ export function calcTotalTrading(
   assetsDaily: Array<any>,
   pensionDaily: Array<any>,
   startDate: string,
-  endDate: string
+  endDate: string,
+  classificationHistory: AssetClassificationHistoryRow[] = []
 ) {
+  const historyIndex = buildClassificationHistoryIndex(classificationHistory)
   const masterMap = new Map<string, any>()
   for (const m of [...assetsMaster, ...pensionMaster]) {
     masterMap.set(`${m.계좌}_${m.종목코드}`, m)
@@ -699,17 +702,24 @@ export function calcTotalTrading(
     })
     .map((t) => {
       const m = masterMap.get(`${t.계좌}_${t.종목코드}`) || {}
+      const tradeDate = t.거래일자 ? t.거래일자.substring(0, 10) : ''
+      const resolvedClass = resolveAssetClassification(
+        t.종목코드,
+        tradeDate,
+        { 자산군: m.자산군 || '', 세부자산군: m.세부자산군 || '', 세부자산군2: m.세부자산군2 || '' },
+        historyIndex
+      )
       const buyQ = t.매입수량 || 0
       const buyAmt = t.매입액 || 0
       const sellQ = t.매도수량 || 0
       const sellAmt = t.매도액 || 0
 
       return {
-        자산군: m.자산군 || '',
-        세부자산군: m.세부자산군 || '',
-        세부자산군2: m.세부자산군2 || '',
+        자산군: resolvedClass.자산군,
+        세부자산군: resolvedClass.세부자산군,
+        세부자산군2: resolvedClass.세부자산군2,
         통화: m.통화 || '원화',
-        거래일자: t.거래일자 ? t.거래일자.substring(0, 10) : '',
+        거래일자: tradeDate,
         계좌: t.계좌,
         상품명: m.상품명 || m.종목명 || t.종목코드,
         매입수량: buyQ,

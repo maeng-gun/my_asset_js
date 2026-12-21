@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import { Tabs, TabItem } from '@/components/ui/tabs'
@@ -21,17 +21,60 @@ import { TpaRiskXRayTab } from './_components/TpaRiskXRayTab'
 import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 
 const TABS: TabItem[] = [
-  { id: 'performance', label: '투자성과 (자산군별 BM 대비)', icon: TrendingUp },
-  { id: 'attribution', label: '5단 성과귀속 (Ref → MyPF)', icon: GitBranch },
-  { id: 'xray', label: 'TPA 리스크 & Core/Satellite X-Ray', icon: Shield },
-  { id: 'search', label: '종목탐색 (장기 정밀분석)', icon: Search },
+  { id: 'attribution', label: '자산배분 성과귀속', icon: GitBranch },
+  { id: 'xray', label: '리스크 X-Ray', icon: Shield },
+  { id: 'performance', label: '자산군별 투자성과', icon: TrendingUp },
+  { id: 'search', label: '종목 탐색', icon: Search },
 ]
 
-const ASSET_CLASSES = ['전체', '선진국', '국내', '실물자산', '인컴자산', '채권'] as const
+const VALID_TAB_IDS = new Set(TABS.map((t) => t.id))
+
+const ASSET_CLASSES = [
+  '전체',
+  '선진국',
+  '국내',
+  '신흥국',
+  '귀금속',
+  '원자재',
+  '인컴자산',
+  '만기보유채권',
+  '시장형채권',
+] as const
 type AssetClassType = (typeof ASSET_CLASSES)[number]
 
+function subscribeLocationSearch(listener: () => void) {
+  if (typeof window === 'undefined') return () => {}
+  window.addEventListener('popstate', listener)
+  return () => window.removeEventListener('popstate', listener)
+}
+
+function getTabFromSearchSnapshot(): string | null {
+  if (typeof window === 'undefined') return null
+  const tabParam = new URLSearchParams(window.location.search).get('tab')
+  return tabParam && VALID_TAB_IDS.has(tabParam) ? tabParam : null
+}
+
+function getTabFromSearchServerSnapshot(): string | null {
+  return null
+}
+
 export default function InvestmentStrategyPage() {
-  const [activeTab, setActiveTab] = useState('performance')
+  const urlTab = useSyncExternalStore(
+    subscribeLocationSearch,
+    getTabFromSearchSnapshot,
+    getTabFromSearchServerSnapshot
+  )
+  const [selectedTabState, setSelectedTabState] = useState<string | null>(null)
+  const activeTab = selectedTabState ?? urlTab ?? 'attribution'
+
+  const setActiveTab = (tabId: string) => {
+    setSelectedTabState(tabId)
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href)
+      url.searchParams.set('tab', tabId)
+      window.history.replaceState(null, '', url.toString())
+    }
+  }
   const [selectedAsset, setSelectedAsset] = useState<AssetClassType>('전체')
   const [startDate, setStartDate] = useState(format(new Date(new Date().getFullYear(), 0, 1), 'yyyy-MM-dd'))
   const [endDate, setEndDate] = useState(format(new Date(), 'yyyy-MM-dd'))
@@ -155,6 +198,24 @@ export default function InvestmentStrategyPage() {
         }
       }
     | undefined
+
+  const selectedBmMeta = (perfData?.benchmarkMeta?.[selectedAsset] || null) as
+    | {
+        major9Key: string | null
+        ticker: string | null
+        displayName: string | null
+        proxyTicker: string | null
+        isFxConverted: boolean
+        refModelLabel: string
+        effectiveStartDate: string | null
+        isTruncatedToFirstHolding: boolean
+        myPfCumPct: number
+        bmCumPct: number | null
+        alphaPct: number | null
+        mddPct: number
+        splitAdjustmentApplied?: boolean
+      }
+    | null
 
   const hasTotalInterp =
     selectedAsset === '전체' && currentSeries.some((d) => d.isInterpolated)
@@ -750,28 +811,93 @@ export default function InvestmentStrategyPage() {
             </div>
           )}
 
+          {/* 비전체 8개 자산군 선택 시 요약 칩 */}
+          {selectedAsset !== '전체' && selectedBmMeta && (
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <div className="px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center gap-2">
+                <span className="text-slate-400">MyPF 누적</span>
+                <span
+                  className={`font-mono font-bold ${
+                    selectedBmMeta.myPfCumPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {selectedBmMeta.myPfCumPct >= 0 ? '+' : ''}
+                  {selectedBmMeta.myPfCumPct.toFixed(2)}%
+                </span>
+              </div>
+              <div className="px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center gap-2">
+                <span className="text-slate-400">BM 누적</span>
+                <span className="font-mono font-bold text-slate-200">
+                  {selectedBmMeta.bmCumPct !== null
+                    ? `${selectedBmMeta.bmCumPct >= 0 ? '+' : ''}${selectedBmMeta.bmCumPct.toFixed(2)}%`
+                    : '-'}
+                </span>
+              </div>
+              <div className="px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center gap-2">
+                <span className="text-slate-400">초과성과(Alpha)</span>
+                <span
+                  className={`font-mono font-bold ${
+                    (selectedBmMeta.alphaPct ?? 0) >= 0 ? 'text-sky-400' : 'text-rose-400'
+                  }`}
+                >
+                  {selectedBmMeta.alphaPct !== null
+                    ? `${selectedBmMeta.alphaPct >= 0 ? '+' : ''}${selectedBmMeta.alphaPct.toFixed(2)}%p`
+                    : '-'}
+                </span>
+              </div>
+              <div className="px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center gap-2">
+                <span className="text-slate-400">실측 MDD</span>
+                <span className="font-mono font-bold text-rose-400">
+                  {selectedBmMeta.mddPct.toFixed(2)}%
+                </span>
+              </div>
+              {selectedBmMeta.splitAdjustmentApplied && (
+                <span className="px-2.5 py-1 rounded-full bg-sky-500/10 border border-sky-500/30 text-sky-300 text-[11px]">
+                  2026-02-11 국내·신흥국 분리일 동일 바스켓 보정 적용
+                </span>
+              )}
+            </div>
+          )}
+
           {/* 누적 수익률 차트 */}
           <Card>
             <CardHeader
               title={(() => {
                 if (selectedAsset === '전체') return '전체 포트폴리오 (MyPF 누적 성과)'
-                if (selectedAsset === '선진국') return '선진국 주식 (BM: KODEX 선진국MSCI World, 251350)'
-                if (selectedAsset === '국내') return '국내 주식 (BM: ACE 코스피, 305050)'
-                if (selectedAsset === '실물자산') return '실물자산 (BM: ACE KRX금현물, 411060)'
-                if (selectedAsset === '인컴자산') return '인컴자산 (BM: Vanguard Real Estate, VNQ 원화환산)'
-                if (selectedAsset === '채권') return '채권 (BM: KODEX 국고채3년, 114460)'
-                return `${selectedAsset} (BM 대비 누적수익률)`
+                if (selectedBmMeta?.ticker) {
+                  return `${selectedAsset} (BM: ${selectedBmMeta.displayName || selectedBmMeta.ticker}, ${selectedBmMeta.ticker}${
+                    selectedBmMeta.isFxConverted ? ' 원화환산' : ''
+                  } · ${selectedBmMeta.refModelLabel})`
+                }
+                return `${selectedAsset} (Active Ref BM 대비 누적수익률)`
               })()}
               subtitle={
                 selectedAsset === '전체'
                   ? hasTotalInterp
                     ? '2024~2025 연간확정 수익률 기하보간(점선) + 2026-01-01~ 일별 실측 TWR(실선) 연속 추이'
                     : '내 전체 포트폴리오의 일별 손익 기반 기하 누적수익률 성과 추이'
-                  : '2026-01-01 실측 구간 이후 해당 자산군 수익률과 대표 벤치마크 지수의 누적 성과 비교'
+                  : selectedBmMeta?.effectiveStartDate
+                  ? `Active Ref 파라미터 모델 BM 연동 · 비교 구간 ${selectedBmMeta.effectiveStartDate} ~ ${endDate}`
+                  : '2026-01-01 실측 구간 이후 해당 자산군 수익률과 Active Ref 벤치마크 지수의 누적 성과 비교'
+              }
+              action={
+                selectedAsset !== '전체' && selectedBmMeta?.isTruncatedToFirstHolding && selectedBmMeta.effectiveStartDate ? (
+                  <span className="px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-200 text-[11px] font-medium">
+                    최초 보유일({selectedBmMeta.effectiveStartDate}) 기준 BM 동시 비교
+                  </span>
+                ) : undefined
               }
             />
             <CardBody>
-              <EChartsWrapper option={perfChartOption} height="360px" />
+              {selectedAsset !== '전체' && currentSeries.length === 0 ? (
+                <div className="h-[360px] flex items-center justify-center text-xs text-slate-500">
+                  {isPerfLoading
+                    ? '성과 데이터를 불러오는 중...'
+                    : '선택한 기간 내 해당 자산군의 보유 이력(평가금액 > 0)이 없습니다.'}
+                </div>
+              ) : (
+                <EChartsWrapper option={perfChartOption} height="360px" />
+              )}
             </CardBody>
           </Card>
 

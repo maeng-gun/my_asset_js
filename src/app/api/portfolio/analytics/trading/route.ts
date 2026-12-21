@@ -15,9 +15,11 @@ export async function GET(req: NextRequest) {
     const [
       { data: assetsMaster },
       { data: assetsDaily },
+      { data: classificationHistory },
     ] = await Promise.all([
       fetchAll(supabase, TABLES.assets),
       fetchAll(supabase, TABLES.assets_daily),
+      fetchAll(supabase, TABLES.asset_classification_history, 'id'),
     ])
 
     let totalTrades = calcTotalTrading(
@@ -26,7 +28,8 @@ export async function GET(req: NextRequest) {
       assetsDaily || [],
       [],
       startDate,
-      endDate
+      endDate,
+      classificationHistory || []
     )
     
     // API should return the full set of raw trades without the "합계" row, so client can aggregate.

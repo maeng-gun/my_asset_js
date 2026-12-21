@@ -515,6 +515,13 @@ export function AgentMessageList({
       window.localStorage.setItem(key, JSON.stringify(action.payload))
       toast.success('배분표 임시 초안을 로컬에 적용했습니다. (DB 미저장 · 배분전략 화면에서 검토 후 저장하세요)')
       router.push('/strategy/allocation')
+    } else if (action.type === 'asset_strategy_tag_draft') {
+      const key = action.storage_key || 'myasset_strategy_tag_draft_v1'
+      window.localStorage.setItem(key, JSON.stringify(action.payload))
+      window.dispatchEvent(new CustomEvent('myasset-strategy-tag-draft', { detail: action.payload }))
+      setTradingTab('asset')
+      router.push('/trading')
+      toast.success('전략 보조 태그 초안을 편집기에 채웠습니다. (DB 미저장 · 검토 후 [보조 태그 저장]을 누르세요)')
     } else {
       toast.info(`${action.label || action.type} 초안이 준비되었습니다.`)
     }

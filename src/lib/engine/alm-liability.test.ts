@@ -14,6 +14,7 @@ import {
 import {
   computeAnnualNetEquitySummary,
   computeLiabilityBalances,
+  shouldAutoEnableRepayAtMaturity,
 } from './liability-engine'
 import {
   AlmCashflowScheduleRow,
@@ -676,4 +677,49 @@ test('14. 4. 계좌 배정·실행 부적격 채권 우선 매도 시뮬레이�
     ineligibleHtmByAccountSub: { 채권_만기보유_크레딧_한투: 7_466_863 },
   })
   assert.equal(deltaMixedSell, -(9_000_000 - 7_466_863))
+})
+
+test('15. 현금흐름 등록 버튼 클릭 시 무이자·만기상환 미체크·만기일 보유 부채 자동 활성화 판단', () => {
+  assert.equal(
+    shouldAutoEnableRepayAtMaturity({
+      ensureCashflowSchedule: true,
+      annualRatePct: 0,
+      repayAtMaturity: false,
+      maturityDate: '2027-01-18',
+    }),
+    true
+  )
+
+  // 상단 ALM 설정 DB 저장(ensureCashflowSchedule=false) 시에는 강제 활성화하지 않음
+  assert.equal(
+    shouldAutoEnableRepayAtMaturity({
+      ensureCashflowSchedule: false,
+      annualRatePct: 0,
+      repayAtMaturity: false,
+      maturityDate: '2027-01-18',
+    }),
+    false
+  )
+
+  // 이자율이 이미 설정되어 있으면 이자 스케줄이 생성되므로 만기상환을 임의로 켜지 않음
+  assert.equal(
+    shouldAutoEnableRepayAtMaturity({
+      ensureCashflowSchedule: true,
+      annualRatePct: 3.0,
+      repayAtMaturity: false,
+      maturityDate: '2027-01-18',
+    }),
+    false
+  )
+
+  // 만기일이 없는 부채는 만기상환을 켤 수 없음
+  assert.equal(
+    shouldAutoEnableRepayAtMaturity({
+      ensureCashflowSchedule: true,
+      annualRatePct: 0,
+      repayAtMaturity: false,
+      maturityDate: null,
+    }),
+    false
+  )
 })

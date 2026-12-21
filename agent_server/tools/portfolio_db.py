@@ -40,6 +40,8 @@ ALLOWED_READ_TABLES = {
     "parameter_values",
     "liabilities",
     "liability_transactions",
+    "asset_classification_history",
+    "rebalancing_execution_plans",
 }
 
 # Per-turn collector for Level 3 output_envelopes emitted by engine tools
@@ -260,5 +262,77 @@ def build_cio_engine_tools(project_root: Path) -> list[Any]:
         fn = getattr(cio_engine, attr_name, None)
         if callable(fn):
             tools.append(_wrap_engine_fn(tool_name, doc, fn))
+
+    # Register product_research skill MCP tools (cio_research_product & cio_build_tag_draft)
+    pr_scripts_dir = project_root / ".agents" / "skills" / "product_research" / "scripts"
+    if pr_scripts_dir.exists():
+        if str(pr_scripts_dir) not in sys.path:
+            sys.path.insert(0, str(pr_scripts_dir))
+        try:
+            import fetch_product_profile as pr_fetch
+            import tag_draft_builder as pr_draft
+
+            def cio_research_product(
+                ticker: str,
+                name: str | None = None,
+                asset_class: str | None = None,
+                sub_class1: str | None = None,
+                sub_class2: str | None = None,
+                currency: str | None = None,
+            ) -> str:
+                """ETF·공모펀드·개별주식의 추종지수·보수·구성비중·ISIN·KRW 월간/주간 Ref 합성주식 대비 OLS β_eq·기존 DB 태그 및 SCD2 예약 분류 이력을 수집합니다."""
+                res = pr_fetch.research_product(
+                    ticker=ticker,
+                    name=name,
+                    asset_class=asset_class,
+                    sub_class1=sub_class1,
+                    sub_class2=sub_class2,
+                    currency=currency,
+                )
+                return json.dumps(res, ensure_ascii=False, default=str)
+
+            def cio_build_tag_draft(
+                ticker_code: str,
+                asset_name: str,
+                strategy_role: str,
+                economic_currency: str,
+                is_pension_safe_override: bool,
+                equity_beta_override: float | None,
+                factor_weights_json: str,
+                research_sources_json: str | None = None,
+                summary_note: str | None = None,
+            ) -> str:
+                """검증된 전략 보조 태그 및 15개 직교 리스크 팩터(MECE 100%) 초안 Level 3 OutputEnvelope(편집기 원클릭 채우기 버튼)을 생성합니다."""
+                try:
+                    fw = json.loads(factor_weights_json) if isinstance(factor_weights_json, str) else factor_weights_json
+                except Exception as exc:
+                    return json.dumps({"valid": False, "errors": [f"factor_weights_json 파싱 실패: {exc}"]}, ensure_ascii=False)
+                sources: list[str] = []
+                if research_sources_json:
+                    try:
+                        parsed_s = json.loads(research_sources_json) if isinstance(research_sources_json, str) else research_sources_json
+                        if isinstance(parsed_s, list):
+                            sources = [str(x) for x in parsed_s]
+                    except Exception:
+                        sources = [str(research_sources_json)]
+
+                res = pr_draft.build_tag_draft_envelope(
+                    ticker_code=ticker_code,
+                    asset_name=asset_name,
+                    strategy_role=strategy_role,
+                    economic_currency=economic_currency,
+                    is_pension_safe_override=bool(is_pension_safe_override),
+                    equity_beta_override=equity_beta_override,
+                    factor_weights=fw if isinstance(fw, list) else [],
+                    research_sources=sources,
+                    summary_note=summary_note,
+                )
+                _record_envelope(res)
+                return json.dumps(res, ensure_ascii=False, default=str)
+
+            tools.append(cio_research_product)
+            tools.append(cio_build_tag_draft)
+        except Exception:
+            pass
 
     return tools

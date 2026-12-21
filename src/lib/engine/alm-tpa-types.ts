@@ -783,7 +783,28 @@ export interface AccountLocationRequest {
   eligibleHtmByAccountSub?: Record<string, number>
   ineligibleHtmByAccountSub?: Record<string, number>
   strategyTags?: AssetStrategyTagRow[]
+  targetDeltas9?: Weights9
+  preCashTransferDeltas?: Record<string, number>
   params: AllocationParameterBundle
+}
+
+export interface RebalancingExecutionPlanRow {
+  id: number
+  taa_policy_id: number | null
+  taa_period_label: string
+  plan_name: string
+  memo: string | null
+  is_active: boolean
+  solver_mode: 'no_sell' | 'tax_min_full'
+  expected_inflow_krw: number
+  snapshot_total_eval_krw: number
+  target_deltas_9: Partial<Record<Major9Key, number>>
+  target_delta_overrides: Partial<Record<Major9Key, number>>
+  pre_cash_transfer_deltas: Record<string, number>
+  matrix_overrides: Record<string, number>
+  solver_summary_json: Record<string, unknown> | null
+  created_at: string
+  updated_at: string
 }
 
 export interface AccountLocationResult {

@@ -195,16 +195,56 @@ export function CashflowAndAlmConfigTab({
   }
 
   // Mutations
+  const hasUnsavedAlmChanges =
+    Boolean(configDraft) || Object.keys(liabDrafts).length > 0
+
   const saveConfigMutation = useMutation({
     mutationFn: async () => {
       await saveAlmConfig(activeConfig)
+
+      const dirtyIds = Object.keys(liabDrafts).map((k) => Number(k))
+      if (dirtyIds.length > 0) {
+        const liabById = new Map(liabilities.map((l) => [l.id, l]))
+        await Promise.all(
+          dirtyIds.map(async (id) => {
+            const base = liabById.get(id)
+            if (!base) return
+            const merged = { ...base, ...(liabDrafts[id] || {}) }
+            const res = await fetch('/api/liabilities', {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                id,
+                scope: 'alm',
+                ensureCashflowSchedule: false,
+                annual_rate_pct: Number(merged.annual_rate_pct) || 0,
+                rate_type: merged.rate_type,
+                interest_cadence: merged.interest_cadence,
+                repay_at_maturity: Boolean(merged.repay_at_maturity),
+                non_pension_only: Boolean(merged.non_pension_only),
+                interest_account: merged.interest_account || '한투',
+              }),
+            })
+            const json = await res.json()
+            if (!res.ok || !json.success) {
+              throw new Error(json.error || `부채(${base.title}) ALM 설정 저장 실패`)
+            }
+          })
+        )
+      }
+      return dirtyIds.length
     },
-    onSuccess: () => {
-      toast.success('가계 ALM 마스터 설정(alm_config)이 저장되었습니다.')
+    onSuccess: (savedLiabCount) => {
+      toast.success(
+        savedLiabCount > 0
+          ? `가계 ALM 마스터 설정 및 부채 ALM 속성(${savedLiabCount}건)이 저장되었습니다.`
+          : '가계 ALM 마스터 설정(alm_config)이 저장되었습니다.'
+      )
       setConfigDraft(null)
+      setLiabDrafts({})
       queryClient.invalidateQueries({ queryKey: ['alm-config'] })
       queryClient.invalidateQueries({ queryKey: ['active-parameter-bundle'] })
-      queryClient.invalidateQueries({ queryKey: ['liquidity-analytics'] })
+      invalidateAllCashflowQueries()
     },
     onError: (err: Error) => toast.error(`ALM 설정 저장 오류: ${err.message}`),
   })
@@ -269,15 +309,27 @@ export function CashflowAndAlmConfigTab({
     onError: (err: Error) => toast.error(`삭제 오류: ${err.message}`),
   })
 
-  const saveLiabilityAlmMutation = useMutation({
+  const activeScheduleCountByLiability = new Map<number, number>()
+  for (const s of schedules) {
+    if (s.liability_id != null && s.is_active) {
+      activeScheduleCountByLiability.set(
+        s.liability_id,
+        (activeScheduleCountByLiability.get(s.liability_id) ?? 0) + 1
+      )
+    }
+  }
+
+  const registerLiabilityCashflowMutation = useMutation({
     mutationFn: async (l: LiabilityWithSummary) => {
       const merged = { ...l, ...(liabDrafts[l.id] || {}) }
+      const wasRegistered = (activeScheduleCountByLiability.get(l.id) ?? 0) > 0
       const res = await fetch('/api/liabilities', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: l.id,
           scope: 'alm',
+          ensureCashflowSchedule: true,
           annual_rate_pct: Number(merged.annual_rate_pct) || 0,
           rate_type: merged.rate_type,
           interest_cadence: merged.interest_cadence,
@@ -288,15 +340,33 @@ export function CashflowAndAlmConfigTab({
       })
       const json = await res.json()
       if (!res.ok || !json.success) {
-        throw new Error(json.error || '부채 ALM 설정 저장 실패')
+        throw new Error(json.error || '부채 현금흐름 등록 실패')
       }
-      return l.id
+      return {
+        id: l.id,
+        title: l.title,
+        wasRegistered,
+        autoEnabledRepayAtMaturity: Boolean(json.autoEnabledRepayAtMaturity),
+        activeScheduleCount: Number(json.syncResult?.activeScheduleCount ?? 0),
+      }
     },
-    onSuccess: (savedId) => {
-      toast.success('부채 ALM 설정 저장 및 현금흐름 스케줄 동기화가 완료되었습니다.')
+    onSuccess: (res) => {
+      if (res.activeScheduleCount === 0) {
+        toast.warning(
+          `'${res.title}'에 생성할 현금흐름이 없습니다. 연이율(%)을 입력하거나 [부채 관리]에서 만기일을 등록해 주세요.`
+        )
+      } else if (res.autoEnabledRepayAtMaturity) {
+        toast.success(
+          `'${res.title}' 만기상환을 자동 활성화하여 현금흐름 스케줄러에 등록했습니다.`
+        )
+      } else if (res.wasRegistered) {
+        toast.success(`'${res.title}' 현금흐름 스케줄이 최신 설정으로 재동기화되었습니다.`)
+      } else {
+        toast.success(`'${res.title}'이(가) 통합 현금흐름 스케줄러에 등록되었습니다.`)
+      }
       setLiabDrafts((prev) => {
         const next = { ...prev }
-        delete next[savedId]
+        delete next[res.id]
         return next
       })
       invalidateAllCashflowQueries()
@@ -371,9 +441,12 @@ export function CashflowAndAlmConfigTab({
           subtitle="가계 차입 부채 내역, 생애주기 글라이드패스 및 LDI 만기부채 격리 정책을 관리합니다"
           action={
             <div className="flex items-center gap-2">
-              {configDraft && (
+              {hasUnsavedAlmChanges && (
                 <button
-                  onClick={() => setConfigDraft(null)}
+                  onClick={() => {
+                    setConfigDraft(null)
+                    setLiabDrafts({})
+                  }}
                   className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs bg-slate-800 hover:bg-slate-700 text-slate-300"
                 >
                   <RotateCcw className="w-3.5 h-3.5" /> 되돌리기
@@ -628,7 +701,7 @@ export function CashflowAndAlmConfigTab({
                   가계 차입 부채 ALM 설정 (부채 원장 SSOT 연동)
                 </span>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  신규 부채 등록 및 차입·상환 거래 입력은 [운용기록] &gt; 부채 관리 탭에서 진행하며, 여기서는 미래 이자·만기 추정 속성만 관리합니다.
+                  신규 부채 등록 및 차입·상환 거래 입력은 [운용기록] &gt; 부채 관리 탭에서 진행합니다. 속성 일괄 저장은 상단 &apos;ALM 설정 DB 저장&apos;, 통합 현금흐름 스케줄러 반영은 우측 &apos;등록&apos; 버튼을 사용하세요.
                 </p>
               </div>
               <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
@@ -654,7 +727,7 @@ export function CashflowAndAlmConfigTab({
                     <th className="py-2 px-2">이자계좌</th>
                     <th className="py-2 px-2 text-center">만기상환</th>
                     <th className="py-2 px-2 text-center">비연금하한</th>
-                    <th className="py-2 px-2 text-center">저장</th>
+                    <th className="py-2 px-2 text-center">현금흐름</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
@@ -668,10 +741,21 @@ export function CashflowAndAlmConfigTab({
                     visibleLiabilities.map((l) => {
                       const d = { ...l, ...(liabDrafts[l.id] || {}) }
                       const isDirty = Boolean(liabDrafts[l.id])
+                      const isRegistered = (activeScheduleCountByLiability.get(l.id) ?? 0) > 0
                       return (
                         <tr key={l.id}>
                           <td className="py-1.5 px-2 font-medium text-slate-100 whitespace-nowrap">
-                            {l.title}
+                            <div className="flex items-center gap-1.5">
+                              <span>{l.title}</span>
+                              {isRegistered && (
+                                <span
+                                  className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold"
+                                  title="통합 현금흐름 스케줄러에 등록됨"
+                                >
+                                  등록됨
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-1.5 px-2 text-right font-mono text-rose-300 whitespace-nowrap">
                             {formatKRW(l.current_principal_krw)}
@@ -758,16 +842,31 @@ export function CashflowAndAlmConfigTab({
                           </td>
                           <td className="py-1.5 px-2 text-center">
                             <button
-                              onClick={() => saveLiabilityAlmMutation.mutate(l)}
-                              disabled={saveLiabilityAlmMutation.isPending}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition ${
-                                isDirty
+                              onClick={() => registerLiabilityCashflowMutation.mutate(l)}
+                              disabled={registerLiabilityCashflowMutation.isPending}
+                              title={
+                                isRegistered
+                                  ? isDirty
+                                    ? '변경된 ALM 속성을 저장하고 현금흐름 스케줄러에 재동기화합니다'
+                                    : '이미 등록됨 · 클릭 시 최신 설정으로 현금흐름 스케줄러에 재동기화합니다'
+                                  : '통합 현금흐름 스케줄러에 등록합니다 (만기일이 있는 무이자 부채는 만기상환 자동 활성화)'
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition whitespace-nowrap disabled:opacity-50 ${
+                                !isRegistered
                                   ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                                  : isDirty
+                                  ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                                  : 'bg-emerald-950/60 border border-emerald-500/40 hover:bg-emerald-900/60 text-emerald-300'
                               }`}
                             >
-                              <Save className="w-3 h-3" />
-                              저장
+                              {!isRegistered ? (
+                                <PlusCircle className="w-3 h-3" />
+                              ) : isDirty ? (
+                                <RefreshCw className="w-3 h-3" />
+                              ) : (
+                                <Check className="w-3 h-3" />
+                              )}
+                              등록
                             </button>
                           </td>
                         </tr>

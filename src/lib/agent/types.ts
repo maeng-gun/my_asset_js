@@ -67,8 +67,30 @@ export interface EnvelopeDeeplink {
   filters?: Record<string, unknown>
 }
 
+export interface AssetStrategyTagDraftPayload {
+  ticker_code: string
+  asset_name: string
+  strategy_role: 'core' | 'satellite' | 'cash'
+  economic_currency: string
+  is_pension_safe_override: boolean
+  equity_beta_override: number | null
+  source_type?: 'agent_research' | 'manual' | 'preset' | 'migration_seed'
+  factor_weights: Array<{
+    factor_code: string
+    weight_pct: number
+    rationale?: string | null
+  }>
+  research_sources?: string[]
+  summary_note?: string | null
+}
+
 export interface EnvelopeDraftAction {
-  type: 'allocation_matrix_override' | 'pretrade_proposal' | 'alert_ack' | string
+  type:
+    | 'allocation_matrix_override'
+    | 'asset_strategy_tag_draft'
+    | 'pretrade_proposal'
+    | 'alert_ack'
+    | string
   preview_only: boolean
   storage_key?: string
   label?: string

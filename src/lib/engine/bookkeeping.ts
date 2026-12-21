@@ -1,4 +1,5 @@
-import { AssetMaster, DailyTradeRaw, DailyTradeProcessed, BalanceSheetRecord } from './types'
+import { AssetMaster, DailyTradeRaw, DailyTradeProcessed, BalanceSheetRecord, AssetClassificationHistoryRow } from './types'
+import { buildClassificationHistoryIndex, resolveAssetClassification } from './classification-resolver'
 import { format, parseISO, getYear, eachDayOfInterval } from 'date-fns'
 
 /**
@@ -137,8 +138,10 @@ export function getDailyTrading(
  */
 export function getBalanceSheet(
   dailyTrades: DailyTradeProcessed[],
-  astMasters: AssetMaster[]
+  astMasters: AssetMaster[],
+  classificationHistory: AssetClassificationHistoryRow[] = []
 ): BalanceSheetRecord[] {
+  const historyIndex = buildClassificationHistoryIndex(classificationHistory)
   const masterMap = new Map<string, AssetMaster>()
   for (const m of astMasters) {
     masterMap.set(`${m.계좌}_${m.종목코드}`, m)
@@ -282,6 +285,13 @@ export function getBalanceSheet(
         bookFxRate = Number(((cumWonBookValue / cumForeignBookValue) * mult).toFixed(4))
       }
 
+      const resolvedClass = resolveAssetClassification(
+        t.종목코드,
+        t.거래일자,
+        { 자산군: assetClass, 세부자산군: assetClass1, 세부자산군2: assetClass2 },
+        historyIndex
+      )
+
       records.push({
         계좌: t.계좌,
         종목코드: t.종목코드,
@@ -295,9 +305,9 @@ export function getBalanceSheet(
         보유수량: cumQuantity,
         장부금액: cumWonBookValue,
         평잔: cumMeanBookValue,
-        자산군: assetClass,
-        세부자산군: assetClass1,
-        세부자산군2: assetClass2,
+        자산군: resolvedClass.자산군,
+        세부자산군: resolvedClass.세부자산군,
+        세부자산군2: resolvedClass.세부자산군2,
         외화장부금액: isForeign ? cumForeignBookValue : undefined,
         외화실현손익: isForeign ? cumForeignRealizedYear : undefined,
         외화매입단가: isForeign && cumQuantity > 0 ? cumForeignBookValue / cumQuantity : undefined,

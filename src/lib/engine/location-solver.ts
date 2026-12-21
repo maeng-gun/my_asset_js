@@ -126,20 +126,28 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
 
   const targetMacro: Weights9 = createZeroWeights9()
   const macroGap: Weights9 = createZeroWeights9()
-  for (const m of MAJOR_9_KEYS) {
-    targetMacro[m] = roundKrw(targetInvTotalKrw * ((Number(req.targetWeights9[m]) || 0) / 100))
-  }
-  // Adjust rounding residual on 현금성자산 within pure investment total
-  const targetSum = MAJOR_9_KEYS.reduce((a, m) => a + targetMacro[m], 0)
-  const totalResidual = roundKrw(targetInvTotalKrw) - targetSum
-  targetMacro.현금성자산 += totalResidual
+  if (req.targetDeltas9) {
+    // Step A: Direct manual/formula targetDeltas9 overrides target weights calculation
+    for (const m of MAJOR_9_KEYS) {
+      macroGap[m] = roundKrw(Number(req.targetDeltas9[m] ?? 0))
+      targetMacro[m] = currentMacro[m] + macroGap[m]
+    }
+  } else {
+    for (const m of MAJOR_9_KEYS) {
+      targetMacro[m] = roundKrw(targetInvTotalKrw * ((Number(req.targetWeights9[m]) || 0) / 100))
+    }
+    // Adjust rounding residual on 현금성자산 within pure investment total
+    const targetSum = MAJOR_9_KEYS.reduce((a, m) => a + targetMacro[m], 0)
+    const totalResidual = roundKrw(targetInvTotalKrw) - targetSum
+    targetMacro.현금성자산 += totalResidual
 
-  // Add LDI Carve-Out buffer to non-pension safe buckets
-  targetMacro.만기보유채권 += carveOutHtmKrw
-  targetMacro.현금성자산 += carveOutCashKrw
+    // Add LDI Carve-Out buffer to non-pension safe buckets
+    targetMacro.만기보유채권 += carveOutHtmKrw
+    targetMacro.현금성자산 += carveOutCashKrw
 
-  for (const m of MAJOR_9_KEYS) {
-    macroGap[m] = targetMacro[m] - currentMacro[m]
+    for (const m of MAJOR_9_KEYS) {
+      macroGap[m] = targetMacro[m] - currentMacro[m]
+    }
   }
 
   // Calculate initial DC/IRP safe assets (시장형채권 + 현금성자산 + safe TDF overrides)
@@ -198,7 +206,126 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
   const hubAcct =
     Object.values(accountIpsRules).find((r) => r.isHub)?.account ?? '한투'
 
-  if (req.mode === 'no_sell') {
+  const useFiveStep = Boolean(req.preCashTransferDeltas !== undefined)
+  const primaryRowKeyOf = (m: Major9Key): string => {
+    const def = MAJOR_9_ASSETS.find((a) => a.key === m)
+    const sub = def?.subRows[0] ?? CANONICAL_SUBROW[m]
+    return `${sub.자산군}_${sub.세부자산군}_${sub.세부자산군2}`
+  }
+  const maxRiskyBuyFromCash = (acct: string, m: Major9Key, availCash: number): number => {
+    const rule = accountIpsRules[acct]
+    if (!rule) return 0
+    if (!rule.allowedMajor9.includes(m)) return 0
+    if (rule.exclusiveMajor9 && rule.exclusiveMajor9 !== m && m !== '현금성자산') return 0
+    if (m === '귀금속' && rule.exclusiveMajor9 !== '귀금속') return 0
+    if (rule.riskyAssetLimit !== null && m !== '시장형채권' && m !== '현금성자산') {
+      // Spending account cash x keeps account total T fixed and decreases safe assets S by x
+      const total = projectedAcctTotal(acct)
+      const safe =
+        projectedVal(acct, '시장형채권') +
+        projectedVal(acct, '현금성자산') +
+        (dcIrpSafeBaseline[acct] ?? 0)
+      const maxX = Math.max(0, safe - total * (1 - rule.riskyAssetLimit))
+      return Math.min(availCash, Math.floor(maxX))
+    }
+    return availCash
+  }
+
+  if (useFiveStep) {
+    // -----------------------------------------------------------------------
+    // 5-STEP WORKFLOW SOLVER (No Extra Auto Hub Sweep · subRows[0] Focus)
+    // Step B: Apply preCashTransferDeltas (hub receives balancing residual)
+    // -----------------------------------------------------------------------
+    const preTransfers = req.preCashTransferDeltas ?? {}
+    let nonHubPreSum = 0
+    for (const acct of accounts) {
+      if (acct === hubAcct) continue
+      const tVal = roundKrw(Number(preTransfers[acct] ?? 0))
+      if (tVal !== 0) {
+        delta[acct].현금성자산 += tVal
+        nonHubPreSum += tVal
+      }
+    }
+    const hubPreCash = roundKrw(Number(req.expectedInflowKrw) || 0) - nonHubPreSum
+    delta[hubAcct].현금성자산 += hubPreCash
+
+    const workingGap: Weights9 = { ...macroGap }
+
+    if (req.mode === 'tax_min_full') {
+      // Step C: Sell over-weighted non-cash assets capped to subRows[0] (tax-minimizing order)
+      const sellSortedAccounts = [...accounts].sort((a, b) => {
+        const pa = accountIpsRules[a]?.sellTaxPenalty ?? 0
+        const pb = accountIpsRules[b]?.sellTaxPenalty ?? 0
+        if (pa !== pb) return pa - pb
+        const wa = accountIpsRules[a]?.withdrawalAllowed ? 1 : 0
+        const wb = accountIpsRules[b]?.withdrawalAllowed ? 1 : 0
+        return wa - wb
+      })
+
+      for (const m of MAJOR_9_KEYS) {
+        if (m === '현금성자산') continue
+        let excess = -workingGap[m]
+        if (excess < minRebalanceUnitKrw) continue
+        const pKey = primaryRowKeyOf(m)
+        for (const acct of sellSortedAccounts) {
+          if (excess < minRebalanceUnitKrw) break
+          const primaryCap = Math.max(0, leafLookup[acct][m][pKey] ?? 0)
+          const avail = Math.min(primaryCap, Math.max(0, projectedVal(acct, m)))
+          if (avail < minRebalanceUnitKrw) continue
+          const sellAmt = Math.min(excess, avail)
+          delta[acct][m] -= sellAmt
+          delta[acct].현금성자산 += sellAmt
+          excess -= sellAmt
+          workingGap[m] += sellAmt
+          workingGap.현금성자산 -= sellAmt
+        }
+      }
+    }
+
+    // Step D: Deploy each account's own available cash (NO auto hub sweep)
+    // Sort eligible accounts by available cash descending, tie-broken by buyPriority
+    const buyOrder5: Major9Key[] = [
+      '만기보유채권',
+      '시장형채권',
+      '선진국주식',
+      '국내주식',
+      '신흥국주식',
+      '인컴자산',
+      '귀금속',
+      '원자재',
+    ]
+    for (const m of buyOrder5) {
+      let need = workingGap[m]
+      if (need < minRebalanceUnitKrw) continue
+      const prio = buyPriority[m] ?? []
+      const prioRank = (a: string) => {
+        const idx = prio.indexOf(a)
+        return idx === -1 ? 999 : idx
+      }
+      const candidates = [...accounts]
+        .filter((a) => prio.includes(a) || accountIpsRules[a]?.allowedMajor9.includes(m))
+        .sort((a, b) => {
+          const ca = Math.max(0, projectedVal(a, '현금성자산'))
+          const cb = Math.max(0, projectedVal(b, '현금성자산'))
+          if (cb !== ca) return cb - ca
+          return prioRank(a) - prioRank(b)
+        })
+
+      for (const acct of candidates) {
+        if (need < minRebalanceUnitKrw) break
+        const availCash = Math.max(0, projectedVal(acct, '현금성자산'))
+        if (availCash < minRebalanceUnitKrw) continue
+        const cap = maxRiskyBuyFromCash(acct, m, availCash)
+        const amt = Math.min(need, cap)
+        if (amt < minRebalanceUnitKrw) continue
+        delta[acct][m] += amt
+        delta[acct].현금성자산 -= amt
+        need -= amt
+        workingGap[m] -= amt
+        workingGap.현금성자산 += amt
+      }
+    }
+  } else if (req.mode === 'no_sell') {
     // -----------------------------------------------------------------------
     // MODE A: no_sell (Zero Sells, Cash + Expected Inflow Deployment Only)
     // -----------------------------------------------------------------------
@@ -465,6 +592,84 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
       const m = major.key
       const remDelta = roundKrw(delta[acct][m])
       if (Math.abs(remDelta) < 100) continue
+
+      if (useFiveStep && m !== '현금성자산') {
+        // Step E: 1~8 non-cash assets strictly concentrated on subRows[0]
+        const primarySub = major.subRows[0]
+        const rowKey = `${primarySub.자산군}_${primarySub.세부자산군}_${primarySub.세부자산군2}`
+        const curSub = leafLookup[acct][m][rowKey] ?? 0
+        const targetSub = Math.max(0, roundKrw(curSub + remDelta))
+        const actualDelta = roundKrw(targetSub - curSub)
+        if (Math.abs(actualDelta) >= 100) {
+          matrixOverrides[`${rowKey}_${acct}`] = targetSub
+          const matchingHolding = holdings.find(
+            (h) =>
+              h.계좌 === acct &&
+              h.자산군 === primarySub.자산군 &&
+              h.세부자산군 === primarySub.세부자산군 &&
+              h.세부자산군2 === primarySub.세부자산군2 &&
+              (Number(h.평가금액) || 0) > 0
+          )
+          const px = Number(matchingHolding?.현재가) || 0
+          const dir: 'BUY' | 'SELL' = actualDelta > 0 ? 'BUY' : 'SELL'
+          orderHints.push({
+            account: acct,
+            major9: m,
+            rowKey,
+            rowLabel: primarySub.name,
+            deltaKrw: actualDelta,
+            direction: dir,
+            suggestedTicker: matchingHolding?.종목코드,
+            suggestedName: matchingHolding?.상품명 || matchingHolding?.종목명,
+            currentPriceKrw: px > 0 ? px : undefined,
+            estimatedShares: px > 0 ? Math.max(1, Math.round(Math.abs(actualDelta) / px)) : undefined,
+            taxNote: getTaxNoteForAccount(acct, dir, accountIpsRules),
+          })
+        }
+        continue
+      }
+
+      if (useFiveStep && m === '현금성자산') {
+        // Step E: Cash '+' -> primary cash row, '-' -> primary cash row first then descending held subRows
+        const isFx = Boolean(accountIpsRules[acct]?.fxOnly)
+        const primaryCashSub =
+          major.subRows.find((s) =>
+            isFx
+              ? s.세부자산군 === '현금' && s.세부자산군2 === '외환'
+              : s.세부자산군 === '현금' && s.세부자산군2 === '원화'
+          ) ?? major.subRows[0]
+        const primaryRk = `${primaryCashSub.자산군}_${primaryCashSub.세부자산군}_${primaryCashSub.세부자산군2}`
+
+        if (remDelta > 0) {
+          const curSub = leafLookup[acct][m][primaryRk] ?? 0
+          matrixOverrides[`${primaryRk}_${acct}`] = roundKrw(curSub + remDelta)
+        } else {
+          let sellLeft = -remDelta
+          const othersSorted = major.subRows
+            .filter((s) => `${s.자산군}_${s.세부자산군}_${s.세부자산군2}` !== primaryRk)
+            .sort((a, b) => {
+              const ka = `${a.자산군}_${a.세부자산군}_${a.세부자산군2}`
+              const kb = `${b.자산군}_${b.세부자산군}_${b.세부자산군2}`
+              return (leafLookup[acct][m][kb] ?? 0) - (leafLookup[acct][m][ka] ?? 0)
+            })
+          const ordered = [primaryCashSub, ...othersSorted]
+          for (let i = 0; i < ordered.length; i++) {
+            if (sellLeft <= 0) break
+            const sub = ordered[i]
+            const rk = `${sub.자산군}_${sub.세부자산군}_${sub.세부자산군2}`
+            const curSub = leafLookup[acct][m][rk] ?? 0
+            if (curSub <= 0 && i < ordered.length - 1) continue
+            const take = i === ordered.length - 1 ? sellLeft : Math.min(curSub, sellLeft)
+            const targetSub = Math.max(0, roundKrw(curSub - take))
+            const actualTake = roundKrw(curSub - targetSub)
+            if (actualTake > 0) {
+              matrixOverrides[`${rk}_${acct}`] = targetSub
+              sellLeft -= actualTake
+            }
+          }
+        }
+        continue
+      }
 
       if (remDelta < 0) {
         // Distribute sell across existing non-zero subRows largest-first

@@ -1,3 +1,8 @@
+export type {
+  AssetClassificationHistoryRow,
+  ClassificationTriple,
+} from './classification-resolver'
+
 export const ALLOCATION_ACCOUNTS = [
   '한투연금저축',
   '엔투저축연금',

@@ -25,6 +25,8 @@ SAFE_CIO_TOOLS = {
     "cio_pretrade",
     "cio_alm_tpa",
     "cio_ltcma_research",
+    "cio_research_product",
+    "cio_build_tag_draft",
 }
 
 READ_TOOLS = {
@@ -37,6 +39,9 @@ READ_TOOLS = {
     "glob",
     "view_file_outline",
     "view_code_item",
+    "search_web",
+    "web_search",
+    "google_search",
 }
 
 WRITE_TOOLS = {

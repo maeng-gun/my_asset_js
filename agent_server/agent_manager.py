@@ -97,7 +97,10 @@ class AgentSessionManager:
             f"- 프로젝트 루트(읽기 전용): {self.cfg.project_root}\n"
             f"- 옵시디언 볼트(읽기 및 `000. Inbox/*.md`, `900. config/910. Attached/**` 저장만 허용): {vault_str}\n"
             "- `my_asset_js` 소스코드 수정, DB 쓰기, 폐기 테이블(`asset_ratio`, `holdings`, `pension`, `pension_daily`, `macro_*`) 조회는 금지됩니다.\n"
-            "- 포트폴리오 정량 분석 시 MCP `portfolio_cio` 도구(`cio_*` 또는 `query_portfolio_db`)를 우선 사용하여 정확한 수치와 Level 3 차트/딥링크를 제공하세요."
+            "- 포트폴리오 정량 분석 시 MCP `portfolio_cio` 도구(`cio_*` 또는 `query_portfolio_db`)를 우선 사용하여 정확한 수치와 Level 3 차트/딥링크를 제공하세요.\n"
+            "- 도구 경계: `cio_product`는 기존/후보 상품의 5년 CAGR·샤프·MDD·포트폴리오 상관계수·추가편입 What-if·1:1 Peer 비교 전용이며, "
+            "ETF·펀드·종목의 추종지수·보수·구성비중·ISIN·KRW 월간/주간 β_eq 심층 리서치 및 전략 보조 태그/15팩터 초안 추천 요청 시에는 "
+            "`.agents/skills/product_research/SKILL.md` 절차에 따라 `cio_research_product`를 호출하고 태그 추천 완료 시 반드시 `cio_build_tag_draft`를 호출해 편집기 초안 버튼을 제공하세요."
         )
         return "\n".join(parts)
 

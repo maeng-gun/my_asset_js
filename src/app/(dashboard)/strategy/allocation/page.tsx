@@ -19,6 +19,10 @@ import {
   getParameterSets,
   getParameterSetDetail,
   getBondMaturityMap,
+  getRebalancingExecutionPlans,
+  saveRebalancingExecutionPlan,
+  activateRebalancingExecutionPlan,
+  deleteRebalancingExecutionPlan,
 } from '@/lib/actions/db'
 import { toast } from 'sonner'
 import { LatestPortfolioSummary } from '@/lib/engine/types'
@@ -36,6 +40,8 @@ import {
   LtcmaModelInputs,
   MAJOR_9_ASSETS,
   MAJOR_9_KEYS,
+  Major9Key,
+  RebalancingExecutionPlanRow,
   RiskFactorRow,
   TaaScorecard4Axis,
   Weights9,
@@ -92,6 +98,75 @@ const TABS: TabItem[] = [
 ]
 
 type WorkspaceSubTab = 'params' | 'main'
+
+const LOCAL_STORAGE_KEY_SIM_STATE_V2 = 'myasset_rebalancing_sim_state_v2'
+
+interface SimDraftState {
+  basePlanId: number | null
+  expectedInflow: number
+  solverMode: 'no_sell' | 'tax_min_full'
+  targetDeltaOverrides: Partial<Record<Major9Key, number>>
+  cashTransferDeltas: Record<string, number>
+  matrixOverrides: Record<string, number>
+  updatedAt: string
+}
+
+function readSimDraftsMap(): Record<string, SimDraftState> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STORAGE_KEY_SIM_STATE_V2)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, SimDraftState>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeSimDraftsMap(map: Record<string, SimDraftState>) {
+  if (typeof window === 'undefined') return
+  try {
+    if (Object.keys(map).length === 0) {
+      window.localStorage.removeItem(LOCAL_STORAGE_KEY_SIM_STATE_V2)
+    } else {
+      window.localStorage.setItem(LOCAL_STORAGE_KEY_SIM_STATE_V2, JSON.stringify(map))
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function normalizeSimSnapshot(s: {
+  expectedInflow: number
+  solverMode: 'no_sell' | 'tax_min_full'
+  targetDeltaOverrides: Partial<Record<Major9Key, number>>
+  cashTransferDeltas: Record<string, number>
+  matrixOverrides: Record<string, number>
+}): string {
+  const sortObj = (o: Record<string, number | undefined>) =>
+    Object.fromEntries(
+      Object.entries(o || {})
+        .filter(([, v]) => v !== undefined && v !== null)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => [k, Math.round(Number(v))])
+    )
+  return JSON.stringify({
+    expectedInflow: Math.round(Number(s.expectedInflow) || 0),
+    solverMode: s.solverMode,
+    targetDeltaOverrides: sortObj(s.targetDeltaOverrides as Record<string, number | undefined>),
+    cashTransferDeltas: sortObj(s.cashTransferDeltas),
+    matrixOverrides: sortObj(s.matrixOverrides),
+  })
+}
+
+function formatPlanTimestamp(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return null
+  return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(
+    d.getHours()
+  ).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
 
 const LOCAL_STORAGE_KEY_OVERRIDES_V1 = 'myasset_rebalancing_matrix_overrides_v1'
 const LOCAL_STORAGE_KEY_OVERRIDES_V2 = 'myasset_rebalancing_matrix_overrides_v2'
@@ -451,6 +526,7 @@ export default function AllocationStrategyPage() {
   // 3. Period-Scoped Policy State (Date-resolved defaults + user draft overlays, zero useEffect setState)
   const [expectedInflow, setExpectedInflow] = useState<number>(0)
   const targetTotalEval = currentTotalEval + expectedInflow
+  void targetTotalEval
   const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), [])
   const currentYear = parseInt(todayStr.slice(0, 4), 10)
   const currentQuarter = Math.floor((parseInt(todayStr.slice(5, 7), 10) - 1) / 3) + 1
@@ -1459,20 +1535,213 @@ export default function AllocationStrategyPage() {
     [selectedExecutionTaaPolicy, operationalSummary, taaWeights]
   )
 
-  const [solverMode, setSolverMode] = useState<'no_sell' | 'tax_min_full'>('tax_min_full')
+  const [, setSolverMode] = useState<'no_sell' | 'tax_min_full'>('tax_min_full')
   const overridesByTaaMap = useSyncExternalStore(
     subscribeOverrides,
     getOverridesSnapshot,
     getOverridesServerSnapshot
   )
+  const { data: executionPlans = [] } = useQuery({
+    queryKey: ['rebalancing-execution-plans'],
+    queryFn: async () => (await getRebalancingExecutionPlans()) as RebalancingExecutionPlanRow[],
+  })
+  const [isSavingPlan, setIsSavingPlan] = useState(false)
+  const [simDraftsByTaa, setSimDraftsByTaa] = useState<Record<string, SimDraftState>>(() =>
+    readSimDraftsMap()
+  )
+
+  const plansForSelectedTaa = useMemo(
+    () =>
+      executionPlans.filter(
+        (p) => (p.taa_policy_id ?? null) === (selectedExecutionTaaId ?? null)
+      ),
+    [executionPlans, selectedExecutionTaaId]
+  )
+  const activeDbPlan = useMemo(
+    () => plansForSelectedTaa.find((p) => p.is_active) ?? null,
+    [plansForSelectedTaa]
+  )
+
+  const localDraftForTaa = simDraftsByTaa[executionTaaKey] ?? null
+
+  const updateSimDraftForTaa = useCallback(
+    (updater: (prev: SimDraftState) => SimDraftState) => {
+      setSimDraftsByTaa((prevMap) => {
+        const cur: SimDraftState = prevMap[executionTaaKey] ?? {
+          basePlanId: activeDbPlan?.id ?? null,
+          expectedInflow: activeDbPlan ? Number(activeDbPlan.expected_inflow_krw) || 0 : 0,
+          solverMode: activeDbPlan?.solver_mode ?? 'tax_min_full',
+          targetDeltaOverrides: (activeDbPlan?.target_delta_overrides ?? {}) as Partial<Record<Major9Key, number>>,
+          cashTransferDeltas: (activeDbPlan?.pre_cash_transfer_deltas ?? {}) as Record<string, number>,
+          matrixOverrides:
+            (activeDbPlan?.matrix_overrides as Record<string, number>) ??
+            (overridesByTaaMap[executionTaaKey] ?? EMPTY_OVERRIDES),
+          updatedAt: new Date().toISOString(),
+        }
+        const nextDraft: SimDraftState = {
+          ...updater(cur),
+          updatedAt: new Date().toISOString(),
+        }
+        const nextMap = { ...prevMap, [executionTaaKey]: nextDraft }
+        writeSimDraftsMap(nextMap)
+        return nextMap
+      })
+    },
+    [executionTaaKey, activeDbPlan, overridesByTaaMap]
+  )
+
+  const clearSimDraftForTaa = useCallback(
+    (taaKey = executionTaaKey) => {
+      setSimDraftsByTaa((prevMap) => {
+        if (!prevMap[taaKey]) return prevMap
+        const nextMap = { ...prevMap }
+        delete nextMap[taaKey]
+        writeSimDraftsMap(nextMap)
+        return nextMap
+      })
+    },
+    [executionTaaKey]
+  )
+
+  const effectiveExpectedInflow = localDraftForTaa
+    ? localDraftForTaa.expectedInflow
+    : activeDbPlan
+    ? Number(activeDbPlan.expected_inflow_krw) || 0
+    : 0
+  const effectiveSolverMode: 'no_sell' | 'tax_min_full' = localDraftForTaa
+    ? localDraftForTaa.solverMode
+    : activeDbPlan?.solver_mode ?? 'tax_min_full'
+  const targetDeltaOverrides: Partial<Record<Major9Key, number>> = useMemo(
+    () =>
+      localDraftForTaa
+        ? localDraftForTaa.targetDeltaOverrides
+        : ((activeDbPlan?.target_delta_overrides ?? {}) as Partial<Record<Major9Key, number>>),
+    [localDraftForTaa, activeDbPlan]
+  )
+  const cashTransferDeltas: Record<string, number> = useMemo(
+    () =>
+      localDraftForTaa
+        ? localDraftForTaa.cashTransferDeltas
+        : ((activeDbPlan?.pre_cash_transfer_deltas ?? {}) as Record<string, number>),
+    [localDraftForTaa, activeDbPlan]
+  )
+
+  const setExpectedInflowUnified = useCallback(
+    (next: number | ((prev: number) => number)) => {
+      const resolved =
+        typeof next === 'function' ? next(effectiveExpectedInflow) : Number(next) || 0
+      setExpectedInflow(resolved)
+      updateSimDraftForTaa((prev) => ({ ...prev, expectedInflow: resolved }))
+    },
+    [effectiveExpectedInflow, updateSimDraftForTaa]
+  )
+
+  const setSolverModeUnified = useCallback(
+    (m: 'no_sell' | 'tax_min_full') => {
+      setSolverMode(m)
+      updateSimDraftForTaa((prev) => ({ ...prev, solverMode: m }))
+    },
+    [updateSimDraftForTaa]
+  )
+
   const matrixOverrides = useMemo(() => {
+    if (localDraftForTaa) return localDraftForTaa.matrixOverrides
+    if (activeDbPlan?.matrix_overrides) {
+      return activeDbPlan.matrix_overrides as Record<string, number>
+    }
     const direct = overridesByTaaMap[executionTaaKey]
     if (direct) return direct
     if (executionTaaKey === defaultExecutionTaaKey && overridesByTaaMap[LEGACY_V1_MIGRATION_SLOT]) {
       return overridesByTaaMap[LEGACY_V1_MIGRATION_SLOT]
     }
     return EMPTY_OVERRIDES
-  }, [overridesByTaaMap, executionTaaKey, defaultExecutionTaaKey])
+  }, [localDraftForTaa, activeDbPlan, overridesByTaaMap, executionTaaKey, defaultExecutionTaaKey])
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!localDraftForTaa) return false
+    const curSig = normalizeSimSnapshot({
+      expectedInflow: localDraftForTaa.expectedInflow,
+      solverMode: localDraftForTaa.solverMode,
+      targetDeltaOverrides: localDraftForTaa.targetDeltaOverrides,
+      cashTransferDeltas: localDraftForTaa.cashTransferDeltas,
+      matrixOverrides: localDraftForTaa.matrixOverrides,
+    })
+    if (activeDbPlan) {
+      const dbSig = normalizeSimSnapshot({
+        expectedInflow: Number(activeDbPlan.expected_inflow_krw) || 0,
+        solverMode: activeDbPlan.solver_mode,
+        targetDeltaOverrides: (activeDbPlan.target_delta_overrides ?? {}) as Partial<Record<Major9Key, number>>,
+        cashTransferDeltas: (activeDbPlan.pre_cash_transfer_deltas ?? {}) as Record<string, number>,
+        matrixOverrides: (activeDbPlan.matrix_overrides ?? {}) as Record<string, number>,
+      })
+      return curSig !== dbSig
+    }
+    const emptySig = normalizeSimSnapshot({
+      expectedInflow: 0,
+      solverMode: localDraftForTaa.solverMode,
+      targetDeltaOverrides: {},
+      cashTransferDeltas: {},
+      matrixOverrides: {},
+    })
+    return curSig !== emptySig
+  }, [localDraftForTaa, activeDbPlan])
+
+  const effectiveTargetTotalEval = currentTotalEval + effectiveExpectedInflow
+
+  const formulaTargetDeltas = useMemo(() => {
+    const carveOutAmt = bufferPolicy.carve_out_enabled ? targetBufferKrw : 0
+    const invTargetTotal = Math.max(0, effectiveTargetTotalEval - carveOutAmt)
+    const useHtmCarveOut = (nearestMaturityMonths ?? 24) > 12
+    const carveOutHtm = carveOutAmt > 0 && useHtmCarveOut ? carveOutAmt : 0
+    const carveOutCash = carveOutAmt > 0 && !useHtmCarveOut ? carveOutAmt : 0
+    const out = createZeroWeights9()
+    for (const k of MAJOR_9_KEYS) {
+      let targetAmt = invTargetTotal * ((executionTargetWeights[k] || 0) / 100)
+      if (k === '만기보유채권') targetAmt += carveOutHtm
+      if (k === '현금성자산') targetAmt += carveOutCash
+      out[k] = Math.round(targetAmt - (currentAmounts[k] || 0))
+    }
+    return out
+  }, [
+    bufferPolicy.carve_out_enabled,
+    targetBufferKrw,
+    effectiveTargetTotalEval,
+    nearestMaturityMonths,
+    executionTargetWeights,
+    currentAmounts,
+  ])
+
+  const effectiveTargetDeltas = useMemo(() => {
+    const out = createZeroWeights9()
+    let nonCashSum = 0
+    for (const k of MAJOR_9_KEYS) {
+      if (k === '현금성자산') continue
+      const ov = targetDeltaOverrides[k]
+      const v = ov !== undefined && Number.isFinite(ov) ? Math.round(ov) : formulaTargetDeltas[k]
+      out[k] = v
+      nonCashSum += v
+    }
+    out.현금성자산 = Math.round(effectiveExpectedInflow) - nonCashSum
+    return out
+  }, [targetDeltaOverrides, formulaTargetDeltas, effectiveExpectedInflow])
+
+  const handleChangeTargetDeltaOverride = (key: Major9Key, val: number | null) => {
+    updateSimDraftForTaa((prev) => {
+      const next = { ...prev.targetDeltaOverrides }
+      if (val === null || !Number.isFinite(val)) delete next[key]
+      else next[key] = Math.round(val)
+      return { ...prev, targetDeltaOverrides: next }
+    })
+  }
+
+  const handleChangeCashTransferDelta = (acct: string, val: number) => {
+    updateSimDraftForTaa((prev) => {
+      const next = { ...prev.cashTransferDeltas }
+      if (Math.round(val) === 0) delete next[acct]
+      else next[acct] = Math.round(val)
+      return { ...prev, cashTransferDeltas: next }
+    })
+  }
 
   const overrideCountByTaaKey = useMemo(() => {
     const counts: Record<string, number> = {}
@@ -1485,8 +1754,17 @@ export default function AllocationStrategyPage() {
         counts[k] = Object.keys(map || {}).length
       }
     }
+    for (const p of executionPlans) {
+      if (p.is_active) {
+        const key = p.taa_policy_id !== null ? String(p.taa_policy_id) : 'fallback'
+        if (!counts[key]) counts[key] = Object.keys(p.matrix_overrides || {}).length
+      }
+    }
+    for (const [k, d] of Object.entries(simDraftsByTaa)) {
+      counts[k] = Object.keys(d.matrixOverrides || {}).length
+    }
     return counts
-  }, [overridesByTaaMap, defaultExecutionTaaKey])
+  }, [overridesByTaaMap, defaultExecutionTaaKey, executionPlans, simDraftsByTaa])
 
   const [lastSolverResultsByTaaKey, setLastSolverResultsByTaaKey] = useState<
     Record<string, AccountLocationResult>
@@ -1498,19 +1776,113 @@ export default function AllocationStrategyPage() {
     if (Math.round(val) === Math.round(currentVal)) delete next[key]
     else next[key] = val
     writeOverridesStorage(executionTaaKey, next, defaultExecutionTaaKey)
+    updateSimDraftForTaa((prev) => ({ ...prev, matrixOverrides: next }))
   }
 
   const handleResetMatrix = () => {
-    if (!confirm('선택된 TAA 기간의 매트릭스 조정 내역을 지우고 현재 보유현황으로 초기화하시겠습니까?')) {
+    if (!confirm('선택된 TAA 기간의 작업 배정안을 현재 보유현황(0원 증감)으로 초기화하시겠습니까? (DB 저장본은 유지됩니다)')) {
       return
     }
     writeOverridesStorage(executionTaaKey, EMPTY_OVERRIDES, defaultExecutionTaaKey)
+    updateSimDraftForTaa((prev) => ({
+      ...prev,
+      expectedInflow: 0,
+      targetDeltaOverrides: {},
+      cashTransferDeltas: {},
+      matrixOverrides: {},
+    }))
+    setExpectedInflow(0)
     setLastSolverResultsByTaaKey((prev) => {
       const copy = { ...prev }
       delete copy[executionTaaKey]
       return copy
     })
-    toast.success('매트릭스가 현재 보유현황으로 초기화되었습니다.')
+    toast.success('작업 배정안이 현재 보유현황으로 초기화되었습니다.')
+  }
+
+  const handleSavePlan = async (opts: { asNew: boolean; planName: string; memo?: string }) => {
+    setIsSavingPlan(true)
+    try {
+      const periodLabel =
+        selectedExecutionTaaPolicy?.period_label ?? operationalSummary?.taa.periodLabel ?? 'TAA'
+      const saved = await saveRebalancingExecutionPlan({
+        id: opts.asNew ? null : activeDbPlan?.id ?? null,
+        taaPolicyId: selectedExecutionTaaId ?? null,
+        taaPeriodLabel: periodLabel,
+        planName: opts.planName,
+        memo: opts.memo ?? null,
+        setActive: true,
+        solverMode: effectiveSolverMode,
+        expectedInflowKrw: Math.round(effectiveExpectedInflow),
+        snapshotTotalEvalKrw: Math.round(currentTotalEval),
+        targetDeltas9: effectiveTargetDeltas,
+        targetDeltaOverrides,
+        preCashTransferDeltas: cashTransferDeltas,
+        matrixOverrides,
+        solverSummaryJson: lastSolverResult
+          ? {
+              totalBuyKrw: lastSolverResult.totalBuyKrw,
+              totalSellKrw: lastSolverResult.totalSellKrw,
+              transferCount: lastSolverResult.transferPlan.length,
+              unallocatedGapByMajor9: lastSolverResult.unallocatedGapByMajor9 ?? null,
+            }
+          : null,
+      })
+      clearSimDraftForTaa(executionTaaKey)
+      writeOverridesStorage(executionTaaKey, EMPTY_OVERRIDES, defaultExecutionTaaKey)
+      await queryClient.invalidateQueries({ queryKey: ['rebalancing-execution-plans'] })
+      toast.success(`배정안 "${saved.plan_name}"이(가) DB에 저장 및 활성 지정되었습니다.`)
+    } catch (err: unknown) {
+      toast.error(`배정안 저장 오류: ${err instanceof Error ? err.message : '실패'}`)
+    } finally {
+      setIsSavingPlan(false)
+    }
+  }
+
+  const handleLoadPlan = async (plan: RebalancingExecutionPlanRow) => {
+    if (
+      hasUnsavedChanges &&
+      !confirm(`현재 미저장 변경사항을 버리고 "${plan.plan_name}" 배정안을 불러오시겠습니까?`)
+    ) {
+      return
+    }
+    setIsSavingPlan(true)
+    try {
+      await activateRebalancingExecutionPlan(plan.id)
+      clearSimDraftForTaa(executionTaaKey)
+      writeOverridesStorage(executionTaaKey, EMPTY_OVERRIDES, defaultExecutionTaaKey)
+      setExpectedInflow(Number(plan.expected_inflow_krw) || 0)
+      setSolverMode(plan.solver_mode)
+      await queryClient.invalidateQueries({ queryKey: ['rebalancing-execution-plans'] })
+      toast.success(`"${plan.plan_name}" 배정안을 불러와 활성화했습니다. (실행 요약 탭 동시 반영)`)
+    } catch (err: unknown) {
+      toast.error(`배정안 불러오기 오류: ${err instanceof Error ? err.message : '실패'}`)
+    } finally {
+      setIsSavingPlan(false)
+    }
+  }
+
+  const handleRevertToDbPlan = () => {
+    if (!activeDbPlan) return
+    clearSimDraftForTaa(executionTaaKey)
+    writeOverridesStorage(executionTaaKey, EMPTY_OVERRIDES, defaultExecutionTaaKey)
+    setExpectedInflow(Number(activeDbPlan.expected_inflow_krw) || 0)
+    setSolverMode(activeDbPlan.solver_mode)
+    toast.success(`DB 저장본("${activeDbPlan.plan_name}")으로 원복했습니다.`)
+  }
+
+  const handleDeletePlan = async (planId: number) => {
+    setIsSavingPlan(true)
+    try {
+      await deleteRebalancingExecutionPlan(planId)
+      clearSimDraftForTaa(executionTaaKey)
+      await queryClient.invalidateQueries({ queryKey: ['rebalancing-execution-plans'] })
+      toast.success('저장된 배정안을 삭제했습니다.')
+    } catch (err: unknown) {
+      toast.error(`배정안 삭제 오류: ${err instanceof Error ? err.message : '실패'}`)
+    } finally {
+      setIsSavingPlan(false)
+    }
   }
 
   const handleRunAutoSolve = () => {
@@ -1523,8 +1895,10 @@ export default function AllocationStrategyPage() {
       accountAllocation: accountAllo,
       holdings,
       targetWeights9: executionTargetWeights,
-      expectedInflowKrw: expectedInflow,
-      mode: solverMode,
+      targetDeltas9: effectiveTargetDeltas,
+      preCashTransferDeltas: cashTransferDeltas,
+      expectedInflowKrw: effectiveExpectedInflow,
+      mode: effectiveSolverMode,
       mortgageFloorKrw,
       carveOutTargetKrw: bufferPolicy.carve_out_enabled ? targetBufferKrw : 0,
       nearestMaturityMonths,
@@ -1539,15 +1913,19 @@ export default function AllocationStrategyPage() {
     })
 
     writeOverridesStorage(executionTaaKey, result.matrixOverrides, defaultExecutionTaaKey)
+    updateSimDraftForTaa((prev) => ({
+      ...prev,
+      matrixOverrides: result.matrixOverrides,
+    }))
     setLastSolverResultsByTaaKey((prev) => ({ ...prev, [executionTaaKey]: result }))
     toast.success(
       `[${selectedExecutionTaaPolicy?.period_label ?? operationalSummary?.taa.periodLabel ?? 'TAA'}] ${
-        solverMode === 'no_sell' ? '무매도 단방향' : '절세 우선'
-      } 자동배정 초안 생성 완료 (매수 ${Math.round(
+        effectiveSolverMode === 'no_sell' ? '무매도 단방향' : '절세 우선'
+      } 5단계 자동배정 초안 생성 완료 (매수 ${Math.round(
         result.totalBuyKrw / 10_000
       ).toLocaleString()}만 / 매도 ${Math.round(
         result.totalSellKrw / 10_000
-      ).toLocaleString()}만 · 이체 ${result.transferPlan.length}건)`
+      ).toLocaleString()}만 · 미저장)`
     )
   }
 
@@ -1584,6 +1962,15 @@ export default function AllocationStrategyPage() {
       isFallbackTaa: !selectedExecutionTaaPolicy,
       overrideCount: Object.keys(matrixOverrides).length,
       overrideCountByTaaKey,
+      activePlanBadge: {
+        planId: activeDbPlan?.id ?? null,
+        planName: activeDbPlan?.plan_name ?? null,
+        isSaved: Boolean(activeDbPlan) && !hasUnsavedChanges,
+        hasUnsavedChanges,
+        updatedAtLabel: formatPlanTimestamp(activeDbPlan?.updated_at),
+        snapshotTotalEvalKrw: activeDbPlan ? Number(activeDbPlan.snapshot_total_eval_krw) : null,
+        currentTotalEvalKrw: currentTotalEval,
+      },
       onSelectTaaId: (id) => setSelectedExecutionTaaIdState(id),
     }
   }, [
@@ -1597,6 +1984,9 @@ export default function AllocationStrategyPage() {
     executionTargetWeights,
     matrixOverrides,
     overrideCountByTaaKey,
+    activeDbPlan,
+    hasUnsavedChanges,
+    currentTotalEval,
   ])
 
   const executionAccountCount = useMemo(() => {
@@ -2045,9 +2435,9 @@ export default function AllocationStrategyPage() {
             <AccountMatrixTab
               accountAllo={accountAllo}
               currentTotalEval={currentTotalEval}
-              targetTotalEval={targetTotalEval}
-              expectedInflow={expectedInflow}
-              setExpectedInflow={setExpectedInflow}
+              targetTotalEval={effectiveTargetTotalEval}
+              expectedInflow={effectiveExpectedInflow}
+              setExpectedInflow={setExpectedInflowUnified}
               cashflowSchedules={cashflowSchedules}
               currentAmounts={currentAmounts}
               taaWeights={executionTargetWeights}
@@ -2055,12 +2445,24 @@ export default function AllocationStrategyPage() {
               matrixOverrides={matrixOverrides}
               updateMatrixOverride={updateMatrixOverride}
               onResetMatrix={handleResetMatrix}
-              solverMode={solverMode}
-              setSolverMode={setSolverMode}
+              solverMode={effectiveSolverMode}
+              setSolverMode={setSolverModeUnified}
               onRunAutoSolve={handleRunAutoSolve}
               lastSolverResult={lastSolverResult}
               executionCount={executionAccountCount}
               onGoExecution={() => setActiveTab('execution')}
+              targetDeltaOverrides={targetDeltaOverrides}
+              onChangeTargetDeltaOverride={handleChangeTargetDeltaOverride}
+              cashTransferDeltas={cashTransferDeltas}
+              onChangeCashTransferDelta={handleChangeCashTransferDelta}
+              plansForSelectedTaa={plansForSelectedTaa}
+              activeDbPlan={activeDbPlan}
+              hasUnsavedChanges={hasUnsavedChanges}
+              isSavingPlan={isSavingPlan}
+              onSavePlan={handleSavePlan}
+              onLoadPlan={handleLoadPlan}
+              onRevertToDbPlan={handleRevertToDbPlan}
+              onDeletePlan={handleDeletePlan}
               maturityFloorKrw={mortgageFloorKrw}
               carveOutTargetKrw={bufferPolicy.carve_out_enabled ? targetBufferKrw : 0}
               finalMaturityDebtKrw={finalMaturityDebtKrw}
@@ -2086,7 +2488,7 @@ export default function AllocationStrategyPage() {
           assetFactorWeights={assetFactorWeights}
           executionTaaSelector={executionTaaSelectorProps}
           matrixOverrides={matrixOverrides}
-          expectedInflow={expectedInflow}
+          expectedInflow={effectiveExpectedInflow}
           lastSolverResult={lastSolverResult}
           onBackToMatrix={() => {
             setActiveTab('matrix')

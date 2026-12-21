@@ -8,6 +8,7 @@ import {
   AlmCashflowScheduleRow,
   MAJOR_9_ASSETS,
   Major9Key,
+  RebalancingExecutionPlanRow,
   Weights9,
 } from '@/lib/engine/alm-tpa-types'
 import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
@@ -25,12 +26,18 @@ import {
   CalendarPlus,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Coins,
+  FolderOpen,
   RotateCcw,
+  Save,
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Trash2,
   TrendingUp,
+  Undo2,
   Wallet,
   Wand2,
   X,
@@ -55,6 +62,18 @@ interface AccountMatrixTabProps {
   lastSolverResult: AccountLocationResult | null
   executionCount: number
   onGoExecution: () => void
+  targetDeltaOverrides: Partial<Record<Major9Key, number>>
+  onChangeTargetDeltaOverride: (key: Major9Key, val: number | null) => void
+  cashTransferDeltas: Record<string, number>
+  onChangeCashTransferDelta: (account: string, val: number) => void
+  plansForSelectedTaa: RebalancingExecutionPlanRow[]
+  activeDbPlan: RebalancingExecutionPlanRow | null
+  hasUnsavedChanges: boolean
+  isSavingPlan: boolean
+  onSavePlan: (opts: { asNew: boolean; planName: string; memo?: string }) => Promise<void>
+  onLoadPlan: (plan: RebalancingExecutionPlanRow) => Promise<void>
+  onRevertToDbPlan: () => void
+  onDeletePlan: (planId: number) => Promise<void>
   maturityFloorKrw?: number
   carveOutTargetKrw?: number
   finalMaturityDebtKrw?: number
@@ -86,6 +105,18 @@ export function AccountMatrixTab({
   lastSolverResult,
   executionCount,
   onGoExecution,
+  targetDeltaOverrides,
+  onChangeTargetDeltaOverride,
+  cashTransferDeltas,
+  onChangeCashTransferDelta,
+  plansForSelectedTaa,
+  activeDbPlan,
+  hasUnsavedChanges,
+  isSavingPlan,
+  onSavePlan,
+  onLoadPlan,
+  onRevertToDbPlan,
+  onDeletePlan,
   maturityFloorKrw = 0,
   carveOutTargetKrw = 0,
   finalMaturityDebtKrw = 0,
@@ -110,6 +141,15 @@ export function AccountMatrixTab({
   } | null>(null)
   const [editInputVal, setEditInputVal] = useState('')
   const [editDeltaInputVal, setEditDeltaInputVal] = useState('')
+  const [step4Open, setStep4Open] = useState(true)
+  const [saveDialogMode, setSaveDialogMode] = useState<'new' | 'saveAs' | null>(null)
+  const [planNameInput, setPlanNameInput] = useState('')
+  const [planMemoInput, setPlanMemoInput] = useState('')
+  const [editingTargetKey, setEditingTargetKey] = useState<Major9Key | null>(null)
+  const [editingTargetVal, setEditingTargetVal] = useState('')
+
+  const hubAcct =
+    Object.values(accountIpsRules).find((r) => r.isHub)?.account ?? '한투'
 
   const fmtMoney = (val: number | null | undefined, withUnit = false): string => {
     if (val === null || val === undefined || isNaN(val)) return '0'
@@ -130,17 +170,69 @@ export function AccountMatrixTab({
   const carveOutHtm = carveOutTargetKrw > 0 && useHtmCarveOut ? carveOutTargetKrw : 0
   const carveOutCash = carveOutTargetKrw > 0 && !useHtmCarveOut ? carveOutTargetKrw : 0
 
-  // Target trade amounts per 9 major assets (TAA-only, with LDI Carve-Out buffer addition)
-  const targetTradeByMajor9 = useMemo(() => {
+  // Step 1~3: Formula target deltas + manual overrides (1~8), 9 현금성자산 auto-residual
+  const formulaTargetTradeByMajor9 = useMemo(() => {
     const out = {} as Record<Major9Key, number>
     for (const m of MAJOR_9_ASSETS) {
       let targetAmt = invTargetTotal * ((taaWeights[m.key] || 0) / 100)
       if (m.key === '만기보유채권') targetAmt += carveOutHtm
       if (m.key === '현금성자산') targetAmt += carveOutCash
-      out[m.key] = targetAmt - (currentAmounts[m.key] || 0)
+      out[m.key] = Math.round(targetAmt - (currentAmounts[m.key] || 0))
     }
     return out
   }, [taaWeights, invTargetTotal, carveOutHtm, carveOutCash, currentAmounts])
+
+  const targetTradeByMajor9 = useMemo(() => {
+    const out = {} as Record<Major9Key, number>
+    let nonCashSum = 0
+    for (const m of MAJOR_9_ASSETS) {
+      if (m.key === '현금성자산') continue
+      const ov = targetDeltaOverrides[m.key]
+      const v = ov !== undefined && Number.isFinite(ov) ? Math.round(ov) : formulaTargetTradeByMajor9[m.key]
+      out[m.key] = v
+      nonCashSum += v
+    }
+    out.현금성자산 = Math.round(expectedInflow) - nonCashSum
+    return out
+  }, [formulaTargetTradeByMajor9, targetDeltaOverrides, expectedInflow])
+
+  // Step 4: Account cash pre-allocation summary
+  const accountCashInfo = useMemo(() => {
+    const cashDef = MAJOR_9_ASSETS.find((a) => a.key === '현금성자산')!
+    const curCash: Record<string, number> = {}
+    let totalCurCash = 0
+    for (const acct of ALLOCATION_ACCOUNTS) {
+      let sum = 0
+      for (const sub of cashDef.subRows) {
+        const found = accountAllo.find(
+          (r) =>
+            r.자산군 === sub.자산군 &&
+            r.세부자산군 === sub.세부자산군 &&
+            r.세부자산군2 === sub.세부자산군2
+        )
+        sum += Number(found?.[acct] ?? 0) || 0
+      }
+      curCash[acct] = Math.round(sum)
+      totalCurCash += Math.round(sum)
+    }
+    let nonHubTransferSum = 0
+    const preTransfer: Record<string, number> = {}
+    for (const acct of ALLOCATION_ACCOUNTS) {
+      if (acct === hubAcct) continue
+      const v = Math.round(Number(cashTransferDeltas[acct] ?? 0))
+      preTransfer[acct] = v
+      nonHubTransferSum += v
+    }
+    preTransfer[hubAcct] = Math.round(expectedInflow) - nonHubTransferSum
+    const preCashAfter: Record<string, number> = {}
+    for (const acct of ALLOCATION_ACCOUNTS) {
+      preCashAfter[acct] = curCash[acct] + (preTransfer[acct] ?? 0)
+    }
+    return { curCash, preTransfer, preCashAfter, totalCurCash, poolTotal: totalCurCash + Math.round(expectedInflow) }
+  }, [accountAllo, cashTransferDeltas, expectedInflow, hubAcct])
+
+  const minRequiredCashKrw = Math.max(carveOutCash, 0)
+  const projectedCashTotal = (currentAmounts.현금성자산 || 0) + (targetTradeByMajor9.현금성자산 || 0)
 
   // Allocated deltas per 9 major assets
   const majorAllocatedDeltas = useMemo(() => {
@@ -420,7 +512,142 @@ export function AccountMatrixTab({
         </CardBody>
       </Card>
 
-      {/* 11계좌 절세 자동배정 솔버 바 */}
+      {/* DB 배정안 저장 / 불러오기 / 활성 지정 바 */}
+      <div className="p-3.5 rounded-2xl bg-slate-900/95 border border-sky-500/25 text-xs space-y-2.5 shadow-md">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <FolderOpen className="w-4 h-4 text-sky-400 shrink-0" />
+            <span className="font-semibold text-slate-200">저장된 11계좌 배정안:</span>
+            <select
+              value={activeDbPlan?.id ?? ''}
+              onChange={(e) => {
+                const id = Number(e.target.value)
+                const found = plansForSelectedTaa.find((p) => p.id === id)
+                if (found) void onLoadPlan(found)
+              }}
+              className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-sky-200 font-medium max-w-[300px]"
+            >
+              <option value="">
+                {plansForSelectedTaa.length > 0 ? '배정안 선택 (불러오기/활성전환)' : '저장된 배정안 없음'}
+              </option>
+              {plansForSelectedTaa.map((p) => {
+                const dt = p.updated_at ? new Date(p.updated_at) : null
+                const ts = dt
+                  ? `${String(dt.getMonth() + 1).padStart(2, '0')}/${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`
+                  : ''
+                return (
+                  <option key={p.id} value={p.id}>
+                    {p.is_active ? '★ ' : ''}
+                    {p.plan_name} · {Math.round(Number(p.expected_inflow_krw) / 10_000).toLocaleString()}만 · {p.solver_mode === 'no_sell' ? '무매도' : '절세'} ({ts})
+                  </option>
+                )
+              })}
+            </select>
+            {hasUnsavedChanges && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 font-semibold text-[11px]">
+                미저장 변경사항
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={isSavingPlan}
+              onClick={() => {
+                if (activeDbPlan) {
+                  void onSavePlan({ asNew: false, planName: activeDbPlan.plan_name, memo: activeDbPlan.memo ?? '' })
+                } else {
+                  setPlanNameInput('')
+                  setPlanMemoInput('')
+                  setSaveDialogMode('new')
+                }
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" /> DB 저장
+            </button>
+            <button
+              type="button"
+              disabled={isSavingPlan}
+              onClick={() => {
+                setPlanNameInput(activeDbPlan ? `${activeDbPlan.plan_name} (복사본)` : '')
+                setPlanMemoInput(activeDbPlan?.memo ?? '')
+                setSaveDialogMode('saveAs')
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-200 border border-sky-500/30 font-semibold disabled:opacity-50"
+            >
+              다른 이름으로 저장
+            </button>
+            {hasUnsavedChanges && activeDbPlan && (
+              <button
+                type="button"
+                onClick={onRevertToDbPlan}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-950/50 hover:bg-amber-900/50 text-amber-200 border border-amber-700/40 font-semibold"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> DB 저장본 원복
+              </button>
+            )}
+            {activeDbPlan && (
+              <button
+                type="button"
+                disabled={isSavingPlan}
+                onClick={() => {
+                  if (confirm(`"${activeDbPlan.plan_name}" 배정안을 DB에서 삭제하시겠습니까?`)) {
+                    void onDeletePlan(activeDbPlan.id)
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-800/40 font-semibold disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> 삭제
+              </button>
+            )}
+          </div>
+        </div>
+
+        {saveDialogMode && (
+          <div className="pt-2.5 border-t border-slate-800 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={planNameInput}
+              onChange={(e) => setPlanNameInput(e.target.value)}
+              placeholder="배정안 이름 (예: 2026Q4 500만 적립 절세안)"
+              className="flex-1 min-w-[200px] bg-slate-950 border border-sky-500/40 rounded-lg px-2.5 py-1.5 text-slate-100"
+            />
+            <input
+              type="text"
+              value={planMemoInput}
+              onChange={(e) => setPlanMemoInput(e.target.value)}
+              placeholder="메모 (선택)"
+              className="flex-1 min-w-[160px] bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-300"
+            />
+            <button
+              type="button"
+              disabled={!planNameInput.trim() || isSavingPlan}
+              onClick={async () => {
+                await onSavePlan({
+                  asNew: true,
+                  planName: planNameInput.trim(),
+                  memo: planMemoInput.trim() || undefined,
+                })
+                setSaveDialogMode(null)
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-50"
+            >
+              저장 & 활성 지정
+            </button>
+            <button
+              type="button"
+              onClick={() => setSaveDialogMode(null)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700"
+            >
+              취소
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Step 5: 11계좌 절세 자동배정 솔버 바 */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-slate-900/90 p-4 rounded-2xl border border-slate-800 shadow-md">
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
@@ -449,10 +676,11 @@ export function AccountMatrixTab({
 
           <button
             onClick={onRunAutoSolve}
+            title="Step 4 사전 현금배정 한도 내 배분 · 현금여유 큰 계좌 우선 · 1순위 세부자산군 집중 · 추가 자동 허브이체 없음"
             className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-sky-600 to-emerald-600 hover:from-sky-500 hover:to-emerald-500 text-white shadow-lg"
           >
             <Wand2 className="w-3.5 h-3.5" />
-            11계좌 자동배정 초안 생성
+            Step 5 · 11계좌 자동배정 초안 생성
           </button>
 
           <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
@@ -494,6 +722,19 @@ export function AccountMatrixTab({
       {/* 실시간 IPS 제약 검증 칩 */}
       <div className="p-3 bg-slate-900/70 border border-slate-800 rounded-xl text-xs flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono ${
+              projectedCashTotal < 0
+                ? 'bg-rose-950/60 text-rose-300 border-rose-600/50'
+                : projectedCashTotal < minRequiredCashKrw
+                ? 'bg-amber-950/50 text-amber-300 border-amber-600/40'
+                : 'bg-emerald-950/40 text-emerald-300 border-emerald-700/40'
+            }`}
+          >
+            현금성 목표잔고: {fmtMoney(projectedCashTotal, true)}
+            {minRequiredCashKrw > 0 ? ` / 최소 ${fmtMoney(minRequiredCashKrw, true)}` : ''}
+            {projectedCashTotal < 0 ? ' (음수 경고)' : projectedCashTotal < minRequiredCashKrw ? ' (미달)' : ' (충족)'}
+          </span>
           {(maturityFloorKrw > 0 || finalMaturityDebtKrw > 0) && (
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono ${
@@ -536,6 +777,122 @@ export function AccountMatrixTab({
           <span>셀 클릭 시 금액 수동 미세조정 가능</span>
         </div>
       </div>
+
+      {/* Step 4: 계좌별 현금성자산 사전 재배정 카드 (기본 펼침) */}
+      <Card className="border-sky-500/20">
+        <button
+          type="button"
+          onClick={() => setStep4Open((prev) => !prev)}
+          className="w-full px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-slate-800/30 transition"
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold text-sky-200">
+            {step4Open ? <ChevronDown className="w-4 h-4 text-sky-400" /> : <ChevronRight className="w-4 h-4 text-sky-400" />}
+            <span>Step 4 · 계좌별 현금성자산 사전 재배정 (자동 허브이체 없음)</span>
+            <span className="font-mono font-normal text-slate-400">
+              풀 {fmtMoney(accountCashInfo.poolTotal, true)} (보유 {fmtMoney(accountCashInfo.totalCurCash)} + 유출입 {fmtDelta(expectedInflow)})
+            </span>
+          </div>
+          <span className="text-[11px] text-slate-400">
+            {hubAcct} 잔여 자동정산 · 각 계좌 가용현금 한도 내 Step 5 매수
+          </span>
+        </button>
+        {step4Open && (
+          <CardBody className="pt-0 pb-3 px-4 overflow-x-auto border-t border-slate-800/70">
+            <table className="w-full text-[11px] text-left border-collapse mt-2">
+              <thead className="bg-slate-900 text-slate-400 border-b border-slate-800">
+                <tr className="whitespace-nowrap">
+                  <th className="py-1.5 px-2">항목</th>
+                  {ALLOCATION_ACCOUNTS.map((acct) => {
+                    const rule = accountIpsRules[acct]
+                    const isHub = acct === hubAcct
+                    return (
+                      <th key={acct} className="py-1.5 px-1.5 text-right min-w-[82px]">
+                        <div>{acct}</div>
+                        <div className="text-[9px] font-normal text-slate-500">
+                          {isHub ? '허브·자동' : rule?.allowNewContribution === false ? '폐쇄풀' : rule?.withdrawalAllowed === false ? '인출잠금' : '자유'}
+                        </div>
+                      </th>
+                    )
+                  })}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/50 font-mono">
+                <tr>
+                  <td className="py-1.5 px-2 font-sans text-slate-400">현재 현금</td>
+                  {ALLOCATION_ACCOUNTS.map((acct) => (
+                    <td key={acct} className="py-1.5 px-1.5 text-right text-slate-300">
+                      {fmtMoney(accountCashInfo.curCash[acct])}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="py-1.5 px-2 font-sans text-sky-300">사전 이체</td>
+                  {ALLOCATION_ACCOUNTS.map((acct) => {
+                    const isHub = acct === hubAcct
+                    const v = accountCashInfo.preTransfer[acct] ?? 0
+                    const rule = accountIpsRules[acct]
+                    const capBreach =
+                      !isHub &&
+                      ((rule?.annualContributionCapKrw && v > rule.annualContributionCapKrw) ||
+                        (rule?.allowNewContribution === false && v > 0) ||
+                        (rule?.withdrawalAllowed === false && v < 0))
+                    return (
+                      <td key={acct} className="py-1 px-1 text-right">
+                        {isHub ? (
+                          <span className={`font-semibold ${v >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {fmtDelta(v)}
+                          </span>
+                        ) : (
+                          <div className="space-y-0.5">
+                            <input
+                              type="number"
+                              step={unitMode === 'man' ? 10 : 100000}
+                              value={unitMode === 'man' ? Math.round(v / 10_000) : v}
+                              onChange={(e) => {
+                                const raw = Number(e.target.value) || 0
+                                onChangeCashTransferDelta(acct, unitMode === 'man' ? raw * 10_000 : raw)
+                              }}
+                              className={`w-full px-1.5 py-0.5 bg-slate-950 border rounded text-right text-[11px] ${
+                                capBreach ? 'border-amber-500 text-amber-300' : 'border-slate-700 text-slate-100'
+                              }`}
+                            />
+                            {capBreach && (
+                              <div className="text-[9px] font-sans text-amber-400">
+                                {rule?.allowNewContribution === false && v > 0
+                                  ? '폐쇄풀'
+                                  : rule?.withdrawalAllowed === false && v < 0
+                                  ? '인출잠금'
+                                  : '한도초과'}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                    )
+                  })}
+                </tr>
+                <tr className="bg-slate-900/60">
+                  <td className="py-1.5 px-2 font-sans text-slate-200 font-semibold">배정 전 현금</td>
+                  {ALLOCATION_ACCOUNTS.map((acct) => {
+                    const after = accountCashInfo.preCashAfter[acct] ?? 0
+                    return (
+                      <td
+                        key={acct}
+                        className={`py-1.5 px-1.5 text-right font-semibold ${
+                          after < 0 ? 'text-rose-400' : 'text-emerald-300'
+                        }`}
+                      >
+                        {fmtMoney(after)}
+                        {after < 0 && <div className="text-[9px] font-sans text-rose-400">현금부족</div>}
+                      </td>
+                    )
+                  })}
+                </tr>
+              </tbody>
+            </table>
+          </CardBody>
+        )}
+      </Card>
 
       {/* 9대 자산군 × 22 세부행 × 11 계좌 매트릭스 */}
       <Card>
@@ -646,7 +1003,82 @@ export function AccountMatrixTab({
                         {fmtMoney((currentAmounts[major.key] || 0) + allocatedDelta)}
                       </td>
                       <td className="py-2 px-3 text-right font-bold text-sky-400">
-                        {fmtDelta(targetTradeAmt)}
+                        {major.key === '현금성자산' ? (
+                          <div className="flex flex-col items-end leading-tight">
+                            <span>{fmtDelta(targetTradeAmt)}</span>
+                            <span className="text-[9px] font-sans font-normal text-amber-300">잔여 자동</span>
+                          </div>
+                        ) : editingTargetKey === major.key ? (
+                          <div className="flex items-center justify-end gap-1">
+                            <input
+                              type="number"
+                              autoFocus
+                              value={editingTargetVal}
+                              onChange={(e) => setEditingTargetVal(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  const raw = Number(editingTargetVal) || 0
+                                  onChangeTargetDeltaOverride(
+                                    major.key,
+                                    unitMode === 'man' ? raw * 10_000 : raw
+                                  )
+                                  setEditingTargetKey(null)
+                                } else if (e.key === 'Escape') {
+                                  setEditingTargetKey(null)
+                                }
+                              }}
+                              className="w-20 bg-slate-950 border border-sky-500 rounded px-1.5 py-0.5 text-right text-sky-200 text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const raw = Number(editingTargetVal) || 0
+                                onChangeTargetDeltaOverride(
+                                  major.key,
+                                  unitMode === 'man' ? raw * 10_000 : raw
+                                )
+                                setEditingTargetKey(null)
+                              }}
+                              className="text-emerald-400 hover:text-emerald-300"
+                            >
+                              <Check className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              title={`공식 산출: ${fmtDelta(formulaTargetTradeByMajor9[major.key], true)} (클릭하여 직접 수정)`}
+                              onClick={() => {
+                                setEditingTargetKey(major.key)
+                                setEditingTargetVal(
+                                  String(
+                                    unitMode === 'man'
+                                      ? Math.round(targetTradeAmt / 10_000)
+                                      : Math.round(targetTradeAmt)
+                                  )
+                                )
+                              }}
+                              className={`hover:underline cursor-pointer ${
+                                targetDeltaOverrides[major.key] !== undefined
+                                  ? 'text-amber-300'
+                                  : 'text-sky-400'
+                              }`}
+                            >
+                              {fmtDelta(targetTradeAmt)}
+                            </button>
+                            {targetDeltaOverrides[major.key] !== undefined && (
+                              <button
+                                type="button"
+                                title="공식값으로 원복"
+                                onClick={() => onChangeTargetDeltaOverride(major.key, null)}
+                                className="text-slate-400 hover:text-amber-300 text-[10px]"
+                              >
+                                ↺
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td
                         className={`py-2 px-3 text-right font-bold ${

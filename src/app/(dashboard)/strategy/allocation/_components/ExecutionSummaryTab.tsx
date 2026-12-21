@@ -195,32 +195,37 @@ export function ExecutionSummaryTab({
     return list
   }, [accountAllo, holdings, matrixOverrides, tagMap, factorTooltipMap])
 
-  // Derive hub transfer plan from current matrixOverrides if solver result isn't directly active
+  // Always recompute derivedTransfers live from executionAccounts actual netDelta,
+  // pulling only matching reason text from lastSolverResult.transferPlan.
   const derivedTransfers: TransferInstruction[] = useMemo(() => {
-    if (lastSolverResult?.transferPlan && lastSolverResult.transferPlan.length > 0) {
-      return lastSolverResult.transferPlan
-    }
     const { accountIpsRules, solver } = activeParams
     const hubAcct =
       Object.values(accountIpsRules).find((r) => r.isHub)?.account ?? '한투'
+    const solverReasonMap = new Map<string, { amount: number; reason: string }>()
+    for (const tp of lastSolverResult?.transferPlan ?? []) {
+      solverReasonMap.set(`${tp.fromAccount}→${tp.toAccount}`, {
+        amount: Math.round(tp.amountKrw),
+        reason: tp.reason,
+      })
+    }
     const transfers: TransferInstruction[] = []
     for (const acct of executionAccounts) {
       if (acct.account === hubAcct || Math.abs(acct.netDelta) < solver.minRebalanceUnitKrw) continue
-      if (acct.netDelta > 0) {
-        transfers.push({
-          fromAccount: hubAcct,
-          toAccount: acct.account,
-          amountKrw: Math.round(acct.netDelta),
-          reason: accountIpsRules[acct.account]?.role || '목표 배분 재원 이체',
-        })
-      } else {
-        transfers.push({
-          fromAccount: acct.account,
-          toAccount: hubAcct,
-          amountKrw: Math.round(-acct.netDelta),
-          reason: '초과 자산 매도 대금 중앙 허브 회수',
-        })
-      }
+      const isIn = acct.netDelta > 0
+      const fromAccount = isIn ? hubAcct : acct.account
+      const toAccount = isIn ? acct.account : hubAcct
+      const amountKrw = Math.round(Math.abs(acct.netDelta))
+      const matched = solverReasonMap.get(`${fromAccount}→${toAccount}`)
+      const reason =
+        matched && Math.abs(matched.amount - amountKrw) < 10_000
+          ? matched.reason
+          : '사전 이체 + 수동 미세조정 반영'
+      transfers.push({
+        fromAccount,
+        toAccount,
+        amountKrw,
+        reason,
+      })
     }
     return transfers
   }, [executionAccounts, lastSolverResult, activeParams])
@@ -239,6 +244,21 @@ export function ExecutionSummaryTab({
   return (
     <div className="space-y-6">
       <ExecutionTaaSelectorBar {...executionTaaSelector} />
+
+      {executionTaaSelector.activePlanBadge?.hasUnsavedChanges && (
+        <div className="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-200">
+          <span>
+            현재 편집 중인 <strong>미저장 배정안</strong>이 실시간으로 반영되어 있습니다. 확정하려면 4. 계좌 배정·실행 탭에서 <strong>[DB 저장]</strong>을 눌러주세요.
+          </span>
+          <button
+            type="button"
+            onClick={onBackToMatrix}
+            className="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-semibold"
+          >
+            4. 계좌 배정·실행에서 DB 저장
+          </button>
+        </div>
+      )}
 
       {/* 상단 요약 KPI */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">

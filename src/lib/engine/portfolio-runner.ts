@@ -11,7 +11,8 @@ import {
   computeDetailedCommodityProfit,
 } from './valuation'
 import { computeTotalProfit, computeProfitVariation } from './analytics'
-import { AssetMaster, DailyTradeRaw, LatestPortfolioSummary, ForeignHoldingRecord } from './types'
+import { AssetMaster, DailyTradeRaw, LatestPortfolioSummary, ForeignHoldingRecord, AssetClassificationHistoryRow } from './types'
+import { buildClassificationHistoryIndex, computeAssetMasterSyncDiff } from './classification-resolver'
 import { format, subDays, subMonths, subYears } from 'date-fns'
 
 import { fetchAll } from '@/lib/supabase/utils'
@@ -179,6 +180,7 @@ export async function runPortfolioValuation(): Promise<{
     { data: assetsDailyRaw, error: assetsDailyErr },
     { data: groupsRaw, error: groupsErr },
     { data: evalProfitRows, error: evalProfitErr },
+    { data: classificationHistoryRaw },
     latestSummaryRes,
     dateRowsRes,
     pastYearEndRes,
@@ -190,6 +192,7 @@ export async function runPortfolioValuation(): Promise<{
     fetchAll(supabase, TABLES.assets_daily, '행번호'),
     fetchAll(supabase, TABLES.groups),
     fetchAll(supabase, TABLES.eval_profit),
+    fetchAll(supabase, TABLES.asset_classification_history, 'id'),
     supabase.from(TABLES.latest_portfolio_summary).select('t_comm, t_comm2, comm_profit, t_ovs_comm').eq('id', 'latest').maybeSingle(),
     supabase.from(TABLES.return).select('기준일').eq('자산군', '<합계>').gte('기준일', oneAndHalfYearsAgo).order('기준일', { ascending: true }),
     supabase.from(TABLES.return).select('기준일, 자산군, 평가금액, 총손익').eq('자산군', '<합계>').lt('기준일', `${currentYear}-01-01`).order('기준일', { ascending: true }),
@@ -218,6 +221,8 @@ export async function runPortfolioValuation(): Promise<{
   const assets = (assetsRaw || []) as AssetMaster[]
   const assetsDaily = (assetsDailyRaw || []) as DailyTradeRaw[]
   const groups = (groupsRaw || []) as Array<{ 자산군: string; 세부자산군: string; 세부자산군2: string }>
+  const classificationHistory = (classificationHistoryRaw || []) as AssetClassificationHistoryRow[]
+  const historyIndex = buildClassificationHistoryIndex(classificationHistory)
 
   if (assets.length === 0) {
     console.warn('[PortfolioRunner] Assets data is entirely empty. Aborting to prevent overriding snapshot with zeroes.')
@@ -229,9 +234,32 @@ export async function runPortfolioValuation(): Promise<{
     }
   }
 
+  // 발효일이 도래한 SCD2 분류 변경분을 assets 마스터에 자동 동기화
+  const syncDiffs = computeAssetMasterSyncDiff(assets, historyIndex, todayStr)
+  if (syncDiffs.length > 0) {
+    for (const diff of syncDiffs) {
+      if (diff.행번호 !== undefined) {
+        await supabase
+          .from(TABLES.assets)
+          .update({
+            자산군: diff.next.자산군,
+            세부자산군: diff.next.세부자산군,
+            세부자산군2: diff.next.세부자산군2,
+          })
+          .eq('행번호', diff.행번호)
+      }
+      const target = assets.find((a) => a.행번호 === diff.행번호)
+      if (target) {
+        target.자산군 = diff.next.자산군
+        target.세부자산군 = diff.next.세부자산군
+        target.세부자산군2 = diff.next.세부자산군2
+      }
+    }
+  }
+
   // 2. 통합 일별 거래 집계 & 장부금액/평잔 계산
   const dailyAssets = getDailyTrading(assets, assetsDaily)
-  const bsAssets = getBalanceSheet(dailyAssets, assets)
+  const bsAssets = getBalanceSheet(dailyAssets, assets, classificationHistory)
 
   // 오늘 날짜 잔액 레코드 필터
   const todayBs = bsAssets.filter((r) => r.거래일자 === todayStr)
@@ -525,6 +553,7 @@ export async function fastRecalculatePortfolio(): Promise<{
     { data: assetsDailyRaw },
     { data: groupsRaw },
     { data: evalProfitRows },
+    { data: classificationHistoryRaw },
     latestSummaryRes,
     dateRowsRes,
     pastYearEndRes,
@@ -533,6 +562,7 @@ export async function fastRecalculatePortfolio(): Promise<{
     fetchAll(supabase, TABLES.assets_daily, '행번호'),
     fetchAll(supabase, TABLES.groups),
     fetchAll(supabase, TABLES.eval_profit),
+    fetchAll(supabase, TABLES.asset_classification_history, 'id'),
     supabase.from(TABLES.latest_portfolio_summary).select('t_comm, t_comm2, comm_profit, t_ovs_comm').eq('id', 'latest').maybeSingle(),
     supabase.from(TABLES.return).select('기준일').eq('자산군', '<합계>').gte('기준일', oneAndHalfYearsAgo).order('기준일', { ascending: true }),
     supabase.from(TABLES.return).select('기준일, 자산군, 평가금액, 총손익').eq('자산군', '<합계>').lt('기준일', `${currentYear}-01-01`).order('기준일', { ascending: true }),
@@ -541,9 +571,33 @@ export async function fastRecalculatePortfolio(): Promise<{
   const assets = (assetsRaw || []) as AssetMaster[]
   const assetsDaily = (assetsDailyRaw || []) as DailyTradeRaw[]
   const groups = (groupsRaw || []) as Array<{ 자산군: string; 세부자산군: string; 세부자산군2: string }>
+  const classificationHistory = (classificationHistoryRaw || []) as AssetClassificationHistoryRow[]
+  const historyIndex = buildClassificationHistoryIndex(classificationHistory)
+
+  const syncDiffs = computeAssetMasterSyncDiff(assets, historyIndex, todayStr)
+  if (syncDiffs.length > 0) {
+    for (const diff of syncDiffs) {
+      if (diff.행번호 !== undefined) {
+        await supabase
+          .from(TABLES.assets)
+          .update({
+            자산군: diff.next.자산군,
+            세부자산군: diff.next.세부자산군,
+            세부자산군2: diff.next.세부자산군2,
+          })
+          .eq('행번호', diff.행번호)
+      }
+      const target = assets.find((a) => a.행번호 === diff.행번호)
+      if (target) {
+        target.자산군 = diff.next.자산군
+        target.세부자산군 = diff.next.세부자산군
+        target.세부자산군2 = diff.next.세부자산군2
+      }
+    }
+  }
 
   const dailyAssets = getDailyTrading(assets, assetsDaily)
-  const bsAssets = getBalanceSheet(dailyAssets, assets)
+  const bsAssets = getBalanceSheet(dailyAssets, assets, classificationHistory)
 
   const todayBs = bsAssets.filter((r) => r.거래일자 === todayStr)
 

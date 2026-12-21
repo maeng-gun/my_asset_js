@@ -1,8 +1,18 @@
 'use client'
 
-import { Calendar, Layers, Sliders } from 'lucide-react'
+import { Calendar, FolderCheck, Layers, PenLine, Sliders } from 'lucide-react'
 import { AllocationPolicyRow } from '@/lib/engine/alm-tpa-types'
 import { ParameterSetRow, formatModelCode } from '@/lib/engine/parameter-types'
+
+export interface ActiveExecutionPlanBadge {
+  planId: number | null
+  planName: string | null
+  isSaved: boolean
+  hasUnsavedChanges: boolean
+  updatedAtLabel: string | null
+  snapshotTotalEvalKrw?: number | null
+  currentTotalEvalKrw?: number | null
+}
 
 export interface ExecutionTaaSelectorProps {
   taaPolicies: AllocationPolicyRow[]
@@ -16,6 +26,7 @@ export interface ExecutionTaaSelectorProps {
   isFallbackTaa?: boolean
   overrideCount: number
   overrideCountByTaaKey?: Record<string, number>
+  activePlanBadge?: ActiveExecutionPlanBadge
   onSelectTaaId: (id: number | null) => void
 }
 
@@ -31,8 +42,19 @@ export function ExecutionTaaSelectorBar({
   isFallbackTaa = false,
   overrideCount,
   overrideCountByTaaKey = {},
+  activePlanBadge,
   onSelectTaaId,
 }: ExecutionTaaSelectorProps) {
+  const snapshotDriftPct =
+    activePlanBadge?.snapshotTotalEvalKrw &&
+    activePlanBadge.currentTotalEvalKrw &&
+    activePlanBadge.snapshotTotalEvalKrw > 0
+      ? Math.abs(
+          ((activePlanBadge.currentTotalEvalKrw - activePlanBadge.snapshotTotalEvalKrw) /
+            activePlanBadge.snapshotTotalEvalKrw) *
+            100
+        )
+      : 0
   const modelMap = new Map<number, ParameterSetRow>()
   for (const s of parameterSets) modelMap.set(s.id, s)
 
@@ -108,6 +130,41 @@ export function ExecutionTaaSelectorBar({
           <Sliders className="w-3 h-3" />
           조정 {overrideCount}건
         </span>
+        {activePlanBadge && (
+          <span
+            title={
+              snapshotDriftPct >= 1
+                ? `DB 저장 당시 총평가액(${Math.round(
+                    (activePlanBadge.snapshotTotalEvalKrw ?? 0) / 10_000
+                  ).toLocaleString()}만)과 현재 총평가액(${Math.round(
+                    (activePlanBadge.currentTotalEvalKrw ?? 0) / 10_000
+                  ).toLocaleString()}만)이 ${snapshotDriftPct.toFixed(1)}% 차이납니다.`
+                : undefined
+            }
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-sans ${
+              activePlanBadge.hasUnsavedChanges
+                ? 'bg-amber-950/50 text-amber-300 border-amber-600/40'
+                : activePlanBadge.isSaved
+                ? 'bg-emerald-950/50 text-emerald-300 border-emerald-700/40'
+                : 'bg-slate-950 text-slate-400 border-slate-800'
+            }`}
+          >
+            {activePlanBadge.hasUnsavedChanges ? (
+              <>
+                <PenLine className="w-3 h-3" />
+                {activePlanBadge.planName || '임시 초안'} · 미저장 변경사항 있음
+              </>
+            ) : activePlanBadge.isSaved ? (
+              <>
+                <FolderCheck className="w-3 h-3" />
+                활성 배정안: {activePlanBadge.planName} · DB 저장됨
+                {activePlanBadge.updatedAtLabel ? ` (${activePlanBadge.updatedAtLabel})` : ''}
+              </>
+            ) : (
+              <span>저장된 DB 배정안 없음</span>
+            )}
+          </span>
+        )}
       </div>
     </div>
   )

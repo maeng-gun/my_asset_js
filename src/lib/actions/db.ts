@@ -7,6 +7,12 @@ import { fastRecalculatePortfolio } from '@/lib/engine/portfolio-runner'
 import { convertToKRW } from '@/lib/engine/bookkeeping'
 import { computeAfterTaxDividendCashInFromRow } from '@/lib/engine/alm-projection'
 import {
+  AssetClassificationHistoryRow,
+  buildClassificationHistoryIndex,
+  isYearBoundaryDate,
+  planHistoryIntervalUpsert,
+} from '@/lib/engine/classification-resolver'
+import {
   AllocationPolicyRow,
   AlmCashflowScheduleRow,
   AlmConfigRow,
@@ -19,6 +25,7 @@ import {
   LtcmaModelInputs,
   Major9Key,
   PolicyPeriodType,
+  RebalancingExecutionPlanRow,
   RiskFactorRow,
   TaaScorecard4Axis,
   TtmDividendSummary,
@@ -565,13 +572,57 @@ export async function addTicker(type: '투자자산' | '연금자산', record: R
   return true
 }
 
-export async function updateTicker(type: '투자자산' | '연금자산', id: number, record: Record<string, unknown>) {
+export async function updateTicker(
+  type: '투자자산' | '연금자산',
+  id: number,
+  record: Record<string, unknown>,
+  options?: { allowDirectClassificationOverride?: boolean }
+) {
   const supabase = createAdminClient()
   const table = TABLES.assets
-  
+
+  if (!options?.allowDirectClassificationOverride) {
+    const { data: currentRow, error: curErr } = await supabase
+      .from(table)
+      .select('종목코드, 자산군, 세부자산군, 세부자산군2')
+      .eq('행번호', id)
+      .maybeSingle()
+    if (curErr) throw new Error(`[updateTicker:lookup] ${curErr.message}`)
+
+    if (currentRow) {
+      const cur = currentRow as {
+        종목코드?: string
+        자산군?: string
+        세부자산군?: string
+        세부자산군2?: string
+      }
+      const nextA1 = record.자산군 !== undefined ? String(record.자산군 || '').trim() : String(cur.자산군 || '').trim()
+      const nextA2 = record.세부자산군 !== undefined ? String(record.세부자산군 || '').trim() : String(cur.세부자산군 || '').trim()
+      const nextA3 = record.세부자산군2 !== undefined ? String(record.세부자산군2 || '').trim() : String(cur.세부자산군2 || '').trim()
+      const classChanged =
+        nextA1 !== String(cur.자산군 || '').trim() ||
+        nextA2 !== String(cur.세부자산군 || '').trim() ||
+        nextA3 !== String(cur.세부자산군2 || '').trim()
+
+      const tickerCode = String(cur.종목코드 || record.종목코드 || '').trim()
+      if (classChanged && tickerCode) {
+        const { count, error: cntErr } = await supabase
+          .from(TABLES.assets_daily)
+          .select('행번호', { count: 'exact', head: true })
+          .eq('종목코드', tickerCode)
+        if (cntErr) throw new Error(`[updateTicker:tradeCount] ${cntErr.message}`)
+        if ((count || 0) > 0) {
+          throw new Error(
+            `거래 이력이 있는 종목(${tickerCode}, ${count}건)의 자산군 분류는 직접 덮어쓸 수 없습니다. [자산군 분류 이력 및 변경 예약 (SCD2)] 패널을 이용해 주세요.`
+          )
+        }
+      }
+    }
+  }
+
   const { error } = await supabase.from(table).update(record).eq('행번호', id)
   if (error) throw new Error(`[updateTicker] ${error.message}`)
-  
+
   await fastRecalculatePortfolio()
   return true
 }
@@ -1560,5 +1611,351 @@ export async function deleteAlmCashflowSchedule(id: number) {
     .eq('id', id)
 
   if (error) throw new Error(`[deleteAlmCashflowSchedule] ${error.message}`)
+  return true
+}
+
+// ==============================================================================
+// Asset Classification History (SCD Type 2) — Phase 1
+// ==============================================================================
+
+function getKstTodayStr(): string {
+  const kst = new Date(Date.now() + 9 * 60 * 60 * 1000)
+  return kst.toISOString().slice(0, 10)
+}
+
+export async function getAssetClassificationHistory(
+  tickerCode?: string
+): Promise<AssetClassificationHistoryRow[]> {
+  const supabase = createAdminClient()
+  let query = supabase
+    .from(TABLES.asset_classification_history)
+    .select('*')
+    .order('ticker_code', { ascending: true })
+    .order('effective_from', { ascending: true })
+
+  if (tickerCode && tickerCode.trim()) {
+    query = query.eq('ticker_code', tickerCode.trim())
+  }
+  const { data, error } = await query
+  if (error) throw new Error(`[getAssetClassificationHistory] ${error.message}`)
+  return (data || []) as AssetClassificationHistoryRow[]
+}
+
+export async function getTickerTradeCounts(): Promise<Record<string, number>> {
+  const supabase = createAdminClient()
+  const { data, error } = await fetchAll(supabase, TABLES.assets_daily, '행번호')
+  if (error) throw new Error(`[getTickerTradeCounts] ${error.message}`)
+  const counts: Record<string, number> = {}
+  for (const row of (data || []) as Array<{ 종목코드?: string }>) {
+    const code = String(row.종목코드 || '').trim()
+    if (!code) continue
+    counts[code] = (counts[code] || 0) + 1
+  }
+  return counts
+}
+
+export interface ScheduleAssetClassificationInput {
+  tickerCode: string
+  effectiveFrom: string
+  자산군: string
+  세부자산군: string
+  세부자산군2: string
+  reason?: string | null
+  confirmMidYear?: boolean
+}
+
+export async function scheduleAssetClassificationChange(
+  input: ScheduleAssetClassificationInput
+): Promise<AssetClassificationHistoryRow[]> {
+  const supabase = createAdminClient()
+  const tickerCode = String(input.tickerCode || '').trim()
+  const effectiveFrom = String(input.effectiveFrom || '').trim().slice(0, 10)
+  if (!tickerCode) throw new Error('종목코드는 필수입니다.')
+
+  const { count: tradeCount, error: cntErr } = await supabase
+    .from(TABLES.assets_daily)
+    .select('행번호', { count: 'exact', head: true })
+    .eq('종목코드', tickerCode)
+  if (cntErr) throw new Error(`[scheduleAssetClassificationChange:count] ${cntErr.message}`)
+
+  if ((tradeCount || 0) > 0 && !isYearBoundaryDate(effectiveFrom) && !input.confirmMidYear) {
+    throw new Error(
+      `거래 이력이 있는 종목(${tickerCode})에 연중 전환(${effectiveFrom})을 적용하려면 경고 확인 체크박스를 선택해 주세요.`
+    )
+  }
+
+  const [{ data: existingRows, error: exErr }, { data: masterRows, error: mErr }] = await Promise.all([
+    supabase
+      .from(TABLES.asset_classification_history)
+      .select('*')
+      .eq('ticker_code', tickerCode)
+      .order('effective_from', { ascending: true }),
+    supabase
+      .from(TABLES.assets)
+      .select('행번호, 종목코드, 자산군, 세부자산군, 세부자산군2')
+      .eq('종목코드', tickerCode),
+  ])
+  if (exErr) throw new Error(`[scheduleAssetClassificationChange:history] ${exErr.message}`)
+  if (mErr) throw new Error(`[scheduleAssetClassificationChange:assets] ${mErr.message}`)
+
+  const firstMaster = ((masterRows || [])[0] ?? {
+    자산군: input.자산군,
+    세부자산군: input.세부자산군,
+    세부자산군2: input.세부자산군2,
+  }) as unknown as { 자산군: string; 세부자산군: string; 세부자산군2: string }
+
+  const planned = planHistoryIntervalUpsert(
+    (existingRows || []) as AssetClassificationHistoryRow[],
+    {
+      ticker_code: tickerCode,
+      effective_from: effectiveFrom,
+      자산군: input.자산군,
+      세부자산군: input.세부자산군,
+      세부자산군2: input.세부자산군2,
+      reason: input.reason ?? null,
+    },
+    firstMaster
+  )
+
+  const nowIso = new Date().toISOString()
+  const upsertRows = planned.map((r) => ({
+    ticker_code: r.ticker_code,
+    effective_from: r.effective_from,
+    effective_to: r.effective_to,
+    자산군: r.자산군,
+    세부자산군: r.세부자산군,
+    세부자산군2: r.세부자산군2,
+    reason: r.reason,
+    updated_at: nowIso,
+  }))
+
+  const { data: savedRows, error: upErr } = await supabase
+    .from(TABLES.asset_classification_history)
+    .upsert(upsertRows, { onConflict: 'ticker_code,effective_from' })
+    .select('*')
+    .order('effective_from', { ascending: true })
+  if (upErr) throw new Error(`[scheduleAssetClassificationChange:upsert] ${upErr.message}`)
+
+  const todayStr = getKstTodayStr()
+  if (effectiveFrom <= todayStr) {
+    const idx = buildClassificationHistoryIndex((savedRows || []) as AssetClassificationHistoryRow[])
+    const rows = idx.get(tickerCode) || []
+    const active = [...rows].reverse().find(
+      (r) => r.effective_from <= todayStr && (r.effective_to === null || todayStr <= r.effective_to)
+    )
+    if (active) {
+      await supabase
+        .from(TABLES.assets)
+        .update({
+          자산군: active.자산군,
+          세부자산군: active.세부자산군,
+          세부자산군2: active.세부자산군2,
+        })
+        .eq('종목코드', tickerCode)
+    }
+    await fastRecalculatePortfolio()
+  }
+
+  return (savedRows || []) as AssetClassificationHistoryRow[]
+}
+
+export async function deleteScheduledClassificationChange(historyId: number): Promise<boolean> {
+  const supabase = createAdminClient()
+  const { data: target, error: tErr } = await supabase
+    .from(TABLES.asset_classification_history)
+    .select('*')
+    .eq('id', historyId)
+    .maybeSingle()
+  if (tErr) throw new Error(`[deleteScheduledClassificationChange:lookup] ${tErr.message}`)
+  if (!target) throw new Error('삭제할 분류 예약 이력을 찾을 수 없습니다.')
+
+  const row = target as AssetClassificationHistoryRow
+  const todayStr = getKstTodayStr()
+  if (row.effective_from <= todayStr) {
+    throw new Error('이미 발효되었거나 과거 이력인 구간은 삭제할 수 없습니다. 미래 예약만 취소할 수 있습니다.')
+  }
+
+  const { error: delErr } = await supabase
+    .from(TABLES.asset_classification_history)
+    .delete()
+    .eq('id', historyId)
+  if (delErr) throw new Error(`[deleteScheduledClassificationChange:delete] ${delErr.message}`)
+
+  const { data: remaining, error: rErr } = await supabase
+    .from(TABLES.asset_classification_history)
+    .select('*')
+    .eq('ticker_code', row.ticker_code)
+    .order('effective_from', { ascending: true })
+  if (rErr) throw new Error(`[deleteScheduledClassificationChange:remaining] ${rErr.message}`)
+
+  const remList = (remaining || []) as AssetClassificationHistoryRow[]
+  if (remList.length > 0) {
+    const nowIso = new Date().toISOString()
+    for (let i = 0; i < remList.length; i++) {
+      const nextTo =
+        i < remList.length - 1
+          ? new Date(Date.parse(`${remList[i + 1].effective_from}T00:00:00Z`) - 86400000)
+              .toISOString()
+              .slice(0, 10)
+          : null
+      if (remList[i].effective_to !== nextTo) {
+        await supabase
+          .from(TABLES.asset_classification_history)
+          .update({ effective_to: nextTo, updated_at: nowIso })
+          .eq('id', remList[i].id)
+      }
+    }
+  }
+
+  return true
+}
+
+// ==============================================================================
+// Rebalancing Execution Plans (TAA-scoped multi-scenario persistence) — Phase 4
+// ==============================================================================
+
+export async function getRebalancingExecutionPlans(
+  taaPolicyId?: number | null
+): Promise<RebalancingExecutionPlanRow[]> {
+  const supabase = createAdminClient()
+  let query = supabase
+    .from(TABLES.rebalancing_execution_plans)
+    .select('*')
+    .order('is_active', { ascending: false })
+    .order('updated_at', { ascending: false })
+
+  if (taaPolicyId !== undefined) {
+    if (taaPolicyId === null) {
+      query = query.is('taa_policy_id', null)
+    } else {
+      query = query.eq('taa_policy_id', taaPolicyId)
+    }
+  }
+
+  const { data, error } = await query
+  if (error) throw new Error(`[getRebalancingExecutionPlans] ${error.message}`)
+  return (data || []) as RebalancingExecutionPlanRow[]
+}
+
+export interface SaveRebalancingExecutionPlanInput {
+  id?: number | null
+  taaPolicyId: number | null
+  taaPeriodLabel: string
+  planName: string
+  memo?: string | null
+  setActive?: boolean
+  solverMode: 'no_sell' | 'tax_min_full'
+  expectedInflowKrw: number
+  snapshotTotalEvalKrw: number
+  targetDeltas9: Partial<Record<Major9Key, number>>
+  targetDeltaOverrides: Partial<Record<Major9Key, number>>
+  preCashTransferDeltas: Record<string, number>
+  matrixOverrides: Record<string, number>
+  solverSummaryJson?: Record<string, unknown> | null
+}
+
+export async function saveRebalancingExecutionPlan(
+  input: SaveRebalancingExecutionPlanInput
+): Promise<RebalancingExecutionPlanRow> {
+  const supabase = createAdminClient()
+  const planName = String(input.planName || '').trim()
+  if (!planName) throw new Error('배정안 이름은 필수입니다.')
+
+  const nowIso = new Date().toISOString()
+  const setActive = input.setActive !== false
+
+  if (setActive) {
+    let deactivateQuery = supabase
+      .from(TABLES.rebalancing_execution_plans)
+      .update({ is_active: false, updated_at: nowIso })
+      .eq('is_active', true)
+    deactivateQuery =
+      input.taaPolicyId === null
+        ? deactivateQuery.is('taa_policy_id', null)
+        : deactivateQuery.eq('taa_policy_id', input.taaPolicyId)
+    const { error: deErr } = await deactivateQuery
+    if (deErr) throw new Error(`[saveRebalancingExecutionPlan:deactivate] ${deErr.message}`)
+  }
+
+  const payload = {
+    taa_policy_id: input.taaPolicyId ?? null,
+    taa_period_label: String(input.taaPeriodLabel || '').trim(),
+    plan_name: planName,
+    memo: input.memo?.trim() || null,
+    is_active: setActive,
+    solver_mode: input.solverMode,
+    expected_inflow_krw: Math.round(Number(input.expectedInflowKrw) || 0),
+    snapshot_total_eval_krw: Math.round(Number(input.snapshotTotalEvalKrw) || 0),
+    target_deltas_9: input.targetDeltas9 || {},
+    target_delta_overrides: input.targetDeltaOverrides || {},
+    pre_cash_transfer_deltas: input.preCashTransferDeltas || {},
+    matrix_overrides: input.matrixOverrides || {},
+    solver_summary_json: input.solverSummaryJson ?? null,
+    updated_at: nowIso,
+  }
+
+  if (input.id) {
+    const { data, error } = await supabase
+      .from(TABLES.rebalancing_execution_plans)
+      .update(payload)
+      .eq('id', input.id)
+      .select('*')
+      .single()
+    if (error) throw new Error(`[saveRebalancingExecutionPlan:update] ${error.message}`)
+    return data as RebalancingExecutionPlanRow
+  }
+
+  const { data, error } = await supabase
+    .from(TABLES.rebalancing_execution_plans)
+    .insert({ ...payload, created_at: nowIso })
+    .select('*')
+    .single()
+  if (error) throw new Error(`[saveRebalancingExecutionPlan:insert] ${error.message}`)
+  return data as RebalancingExecutionPlanRow
+}
+
+export async function activateRebalancingExecutionPlan(
+  planId: number
+): Promise<RebalancingExecutionPlanRow> {
+  const supabase = createAdminClient()
+  const { data: target, error: tErr } = await supabase
+    .from(TABLES.rebalancing_execution_plans)
+    .select('*')
+    .eq('id', planId)
+    .maybeSingle()
+  if (tErr) throw new Error(`[activateRebalancingExecutionPlan:lookup] ${tErr.message}`)
+  if (!target) throw new Error('활성화할 배정안을 찾을 수 없습니다.')
+
+  const row = target as RebalancingExecutionPlanRow
+  const nowIso = new Date().toISOString()
+
+  let deactivateQuery = supabase
+    .from(TABLES.rebalancing_execution_plans)
+    .update({ is_active: false, updated_at: nowIso })
+    .eq('is_active', true)
+  deactivateQuery =
+    row.taa_policy_id === null
+      ? deactivateQuery.is('taa_policy_id', null)
+      : deactivateQuery.eq('taa_policy_id', row.taa_policy_id)
+  const { error: deErr } = await deactivateQuery
+  if (deErr) throw new Error(`[activateRebalancingExecutionPlan:deactivate] ${deErr.message}`)
+
+  const { data: updated, error: upErr } = await supabase
+    .from(TABLES.rebalancing_execution_plans)
+    .update({ is_active: true, updated_at: nowIso })
+    .eq('id', planId)
+    .select('*')
+    .single()
+  if (upErr) throw new Error(`[activateRebalancingExecutionPlan:activate] ${upErr.message}`)
+  return updated as RebalancingExecutionPlanRow
+}
+
+export async function deleteRebalancingExecutionPlan(planId: number): Promise<boolean> {
+  const supabase = createAdminClient()
+  const { error } = await supabase
+    .from(TABLES.rebalancing_execution_plans)
+    .delete()
+    .eq('id', planId)
+  if (error) throw new Error(`[deleteRebalancingExecutionPlan] ${error.message}`)
   return true
 }
