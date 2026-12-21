@@ -5,6 +5,9 @@ import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import {
   getTickers,
   getCategories,
+  getGroups,
+  getLatestPortfolioSummary,
+  getActiveParameterBundle,
   addTicker,
   updateTicker,
   deleteTicker,
@@ -32,9 +35,12 @@ import {
   MessageSquarePlus,
   ExternalLink,
   AlertTriangle,
+  Filter,
 } from 'lucide-react'
 import { format } from 'date-fns'
-import { ACCOUNT_ORDER } from '@/lib/engine/types'
+import { ACCOUNT_ORDER, type LatestPortfolioSummary } from '@/lib/engine/types'
+import { createAssetMasterOrderComparator } from '@/lib/engine/valuation'
+import type { AllocationParameterBundle } from '@/lib/engine/parameter-types'
 import {
   AssetClassificationHistoryRow,
   isYearBoundaryDate,
@@ -48,6 +54,7 @@ import {
   RiskFactorRow,
   STANDARD_FACTOR_PRESETS,
   StrategyRole,
+  classifyLeafToMajor9,
   formatPrimaryFactorSummary,
   validateMeceFactorWeights,
 } from '@/lib/engine/alm-tpa-types'
@@ -57,7 +64,11 @@ import {
   scheduleAssetClassificationChange,
   deleteScheduledClassificationChange,
 } from '@/lib/actions/db'
-import { useAssetSettingsStore, resetAssetSettingsForm } from '@/lib/stores/navigation-state'
+import {
+  useAssetSettingsStore,
+  useAssetSettingsOnlyHeldStore,
+  resetAssetSettingsForm,
+} from '@/lib/stores/navigation-state'
 import { useAgent } from '@/contexts/AgentContext'
 import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 import type { AssetStrategyTagDraftPayload } from '@/lib/agent/types'
@@ -85,6 +96,7 @@ export default function AssetSettingsPage() {
   const queryClient = useQueryClient()
   const { isDesktopAvailable, launchModule, prefillPrompt } = useAgent()
   const [form, setAssetSettingsForm] = useAssetSettingsStore()
+  const [onlyHeld, setOnlyHeld] = useAssetSettingsOnlyHeldStore()
   const todayStr = useMemo(() => getKstTodayStrLocal(), [])
   const scdCardRef = useRef<HTMLDivElement | null>(null)
   const {
@@ -147,6 +159,25 @@ export default function AssetSettingsPage() {
   const { data: categories } = useQuery({
     queryKey: ['categories-list'],
     queryFn: async () => await getCategories(),
+  })
+
+  const { data: groups } = useQuery({
+    queryKey: ['groups-list'],
+    queryFn: async () => await getGroups(),
+  })
+
+  const {
+    data: portfolioSummary,
+    isLoading: isSummaryLoading,
+    isError: isSummaryError,
+  } = useQuery({
+    queryKey: ['latest-portfolio-summary'],
+    queryFn: async () => (await getLatestPortfolioSummary()) as LatestPortfolioSummary | null,
+  })
+
+  const { data: activeBundle } = useQuery({
+    queryKey: ['active-parameter-bundle'],
+    queryFn: async () => (await getActiveParameterBundle()) as AllocationParameterBundle | null,
   })
 
   const { data: strategyTags = [] } = useQuery({
@@ -330,12 +361,68 @@ export default function AssetSettingsPage() {
     )
   }, [tagTicker, ticker, tickersData, account])
 
+  const heldKeySet = useMemo(() => {
+    const keys = new Set<string>()
+    for (const h of portfolioSummary?.t_comm2 || []) {
+      const code = String(h.종목코드 || '').trim()
+      if (!code || (Number(h.평가금액) || 0) <= 0) continue
+      const acct = String(h.계좌 || '').trim()
+      keys.add(`${acct}__${code}`)
+    }
+    return keys
+  }, [portfolioSummary])
+
+  const accountFilteredTickers = useMemo(() => {
+    const all = tickersData ? (tickersData as Array<Record<string, unknown>>) : []
+    const acctFilter = account.trim()
+    if (!acctFilter) return all
+    return all.filter((t) => String(t.계좌 || '').trim() === acctFilter)
+  }, [tickersData, account])
+
+  const displayedTickers = useMemo(() => {
+    let list = [...accountFilteredTickers]
+    if (onlyHeld && portfolioSummary && !isSummaryError) {
+      list = list.filter((t) =>
+        heldKeySet.has(`${String(t.계좌 || '').trim()}__${String(t.종목코드 || '').trim()}`)
+      )
+    }
+    const groupOrderSource =
+      groups && groups.length > 0 ? groups : portfolioSummary?.account_allocation
+    const comparator = createAssetMasterOrderComparator(groupOrderSource)
+    list.sort((a, b) =>
+      comparator(
+        {
+          자산군: String(a.자산군 || ''),
+          세부자산군: String(a.세부자산군 || ''),
+          세부자산군2: String(a.세부자산군2 || ''),
+          통화: String(a.통화 || ''),
+          계좌: String(a.계좌 || ''),
+          상품명: String(a.상품명 || ''),
+          종목명: String(a.종목명 || ''),
+          행번호: Number(a.행번호) || 0,
+        },
+        {
+          자산군: String(b.자산군 || ''),
+          세부자산군: String(b.세부자산군 || ''),
+          세부자산군2: String(b.세부자산군2 || ''),
+          통화: String(b.통화 || ''),
+          계좌: String(b.계좌 || ''),
+          상품명: String(b.상품명 || ''),
+          종목명: String(b.종목명 || ''),
+          행번호: Number(b.행번호) || 0,
+        }
+      )
+    )
+    return list
+  }, [accountFilteredTickers, onlyHeld, portfolioSummary, isSummaryError, heldKeySet, groups])
+
   useRegisterAgentPageContext({
     route: '/trading',
     page_title: '매매·종목 · 투자종목 관리',
     active_tab: 'asset',
     filters: {
       account: account || null,
+      only_held: onlyHeld,
       selected_ticker: (tagTicker || ticker || '').trim() || null,
       total_scheduled_scd2: totalScheduledCount,
     },
@@ -1465,18 +1552,53 @@ export default function AssetSettingsPage() {
       </Card>
 
       <Card>
-        <CardHeader title="등록된 투자종목 목록" />
+        <CardHeader
+          title="등록된 투자종목 목록"
+          action={
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {account && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-800 text-slate-200 border border-slate-700">
+                  계좌: {account}
+                </span>
+              )}
+              {onlyHeld && isSummaryError && (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                  보유현황 조회 실패 · 전체 표시
+                </span>
+              )}
+              <span className="text-[11px] text-slate-400 font-mono">
+                {onlyHeld && isSummaryLoading && !portfolioSummary
+                  ? `로딩중 / 전체 ${accountFilteredTickers.length}건`
+                  : `표시 ${displayedTickers.length}건 / 전체 ${accountFilteredTickers.length}건`}
+              </span>
+              <button
+                type="button"
+                aria-pressed={onlyHeld}
+                onClick={() => setOnlyHeld((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                  onlyHeld
+                    ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-600/30'
+                    : 'bg-slate-800/80 text-slate-400 border border-slate-700 hover:bg-slate-800 hover:text-slate-200'
+                }`}
+              >
+                <Filter className="w-3.5 h-3.5" />
+                현재 보유중만
+              </button>
+            </div>
+          }
+        />
         <CardBody className="p-0 overflow-auto max-h-[calc(100vh-350px)]">
           <table className="w-full text-xs sm:text-sm text-left border-collapse">
             <thead className="sticky top-0 z-10">
               <tr className="bg-slate-900 text-slate-400 border-b border-slate-800 font-medium whitespace-nowrap">
                 <th className="py-3 px-4 text-center">행번호</th>
+                <th className="py-3 px-4">종목명</th>
+                <th className="py-3 px-4">상품명</th>
                 <th className="py-3 px-4">계좌</th>
                 <th className="py-3 px-4">종목코드</th>
                 <th className="py-3 px-4">전략역할</th>
                 <th className="py-3 px-4">팩터 클러스터</th>
-                <th className="py-3 px-4">종목명</th>
-                <th className="py-3 px-4">상품명</th>
+                <th className="py-3 px-4 text-right whitespace-nowrap">주식등가베타</th>
                 <th className="py-3 px-4">자산군</th>
                 <th className="py-3 px-4">세부자산군</th>
                 <th className="py-3 px-4">세부자산군2</th>
@@ -1486,105 +1608,155 @@ export default function AssetSettingsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
-              {(() => {
-                let displayed = tickersData ? [...(tickersData as Array<Record<string, unknown>>)] : []
-                if (account) displayed = displayed.filter((t) => t.계좌 === account)
-                displayed.sort((a, b) => (Number(b.행번호) || 0) - (Number(a.행번호) || 0))
-                return displayed
-              })().map((t) => {
-                const rowId = Number(t.행번호)
-                const tickerCode = String(t.종목코드 || '')
-                const tag = tagMap.get(tickerCode)
-                const isSelected = editId === rowId
-                return (
-                  <tr
-                    key={rowId}
-                    onClick={() => handleEdit(t)}
-                    className={`cursor-pointer transition ${
-                      isSelected
-                        ? 'bg-emerald-500/20 border-l-4 border-l-emerald-500'
-                        : 'hover:bg-slate-800/40'
-                    }`}
-                  >
-                    <td className="py-2.5 px-4 text-center text-slate-500">{rowId}</td>
-                    <td className="py-2.5 px-4 font-semibold text-slate-200">{String(t.계좌 || '')}</td>
-                    <td className="py-2.5 px-4 font-mono text-emerald-400">{tickerCode}</td>
-                    <td className="py-2.5 px-4">
-                      {tag ? (
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                            tag.strategy_role === 'core'
-                              ? 'bg-sky-950/60 text-sky-300 border border-sky-700/40'
-                              : tag.strategy_role === 'satellite'
-                              ? 'bg-purple-950/60 text-purple-300 border border-purple-700/40'
-                              : 'bg-slate-800 text-slate-300'
-                          }`}
-                        >
-                          {tag.strategy_role}
-                        </span>
-                      ) : (
-                        <span className="text-slate-600 text-[10px]">미지정</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-400 text-xs">
-                      {(() => {
-                        const ws = weightsByTicker.get(tickerCode) ?? []
-                        if (ws.length === 0) {
-                          return (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-700/40 text-[10px]">
-                              {tag?.factor_cluster ? `${tag.factor_cluster} (미분해)` : '미분해'}
-                            </span>
-                          )
-                        }
-                        return (
-                          <div className="flex flex-wrap gap-1 max-w-[240px]">
-                            {ws.slice(0, 2).map((w) => (
-                              <span
-                                key={w.factor_code}
-                                className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[10px]"
-                              >
-                                {factorMetaMap.get(w.factor_code)?.display_name || w.factor_code}{' '}
-                                {Math.round(Number(w.weight_pct))}%
-                              </span>
-                            ))}
-                            {ws.length > 2 && (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 text-[10px]">
-                                +{ws.length - 2}
-                              </span>
-                            )}
-                          </div>
-                        )
-                      })()}
-                    </td>
-                    <td className="py-2.5 px-4 font-medium text-slate-100">{String(t.종목명 || '')}</td>
-                    <td className="py-2.5 px-4 text-slate-300">{String(t.상품명 || '')}</td>
-                    <td className="py-2.5 px-4 text-slate-400">{String(t.자산군 || '')}</td>
-                    <td className="py-2.5 px-4 text-slate-400">{String(t.세부자산군 || '')}</td>
-                    <td className="py-2.5 px-4 text-slate-400">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span>{String(t.세부자산군2 || '')}</span>
+              {onlyHeld && isSummaryLoading && !portfolioSummary ? (
+                <tr>
+                  <td colSpan={14} className="py-10 text-center text-slate-400 text-xs">
+                    최신 보유현황을 불러오는 중입니다...
+                  </td>
+                </tr>
+              ) : displayedTickers.length === 0 ? (
+                <tr>
+                  <td colSpan={14} className="py-10 text-center text-slate-500 text-xs">
+                    표시할 투자종목이 없습니다.
+                  </td>
+                </tr>
+              ) : (
+                displayedTickers.map((t) => {
+                  const rowId = Number(t.행번호)
+                  const tickerCode = String(t.종목코드 || '')
+                  const tag = tagMap.get(tickerCode)
+                  const isSelected = editId === rowId
+                  const major9 = classifyLeafToMajor9(
+                    String(t.자산군 || ''),
+                    String(t.세부자산군 || ''),
+                    String(t.세부자산군2 || '')
+                  )
+                  const bmBetaEq = activeBundle ? Number(activeBundle.betaEqMap[major9] ?? 0) : null
+                  const rawOverride = tag?.equity_beta_override
+                  const hasOverride =
+                    rawOverride !== null &&
+                    rawOverride !== undefined &&
+                    Number.isFinite(Number(rawOverride))
+                  const overrideVal = hasOverride ? Number(rawOverride) : null
+                  return (
+                    <tr
+                      key={rowId}
+                      onClick={() => handleEdit(t)}
+                      className={`cursor-pointer transition ${
+                        isSelected
+                          ? 'bg-emerald-500/20 border-l-4 border-l-emerald-500'
+                          : 'hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-2.5 px-4 text-center text-slate-500">{rowId}</td>
+                      <td className="py-2.5 px-4 font-medium text-slate-100">{String(t.종목명 || '')}</td>
+                      <td className="py-2.5 px-4 text-slate-300">{String(t.상품명 || '')}</td>
+                      <td className="py-2.5 px-4 font-semibold text-slate-200">{String(t.계좌 || '')}</td>
+                      <td className="py-2.5 px-4 font-mono text-emerald-400">{tickerCode}</td>
+                      <td className="py-2.5 px-4">
+                        {tag ? (
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                              tag.strategy_role === 'core'
+                                ? 'bg-sky-950/60 text-sky-300 border border-sky-700/40'
+                                : tag.strategy_role === 'satellite'
+                                ? 'bg-purple-950/60 text-purple-300 border border-purple-700/40'
+                                : 'bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            {tag.strategy_role}
+                          </span>
+                        ) : (
+                          <span className="text-slate-600 text-[10px]">미지정</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-400 text-xs">
                         {(() => {
-                          const next = futureTransitionByTicker.get(tickerCode)
-                          if (!next) return null
+                          const ws = weightsByTicker.get(tickerCode) ?? []
+                          if (ws.length === 0) {
+                            return (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-950/60 text-amber-300 border border-amber-700/40 text-[10px]">
+                                {tag?.factor_cluster ? `${tag.factor_cluster} (미분해)` : '미분해'}
+                              </span>
+                            )
+                          }
                           return (
-                            <span
-                              title={`${next.effective_from}부터 ${next.자산군} > ${next.세부자산군} > ${next.세부자산군2} 전환 예정`}
-                              className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[10px] whitespace-nowrap"
-                            >
-                              → {next.세부자산군2}({formatYyMm(next.effective_from)})
-                            </span>
+                            <div className="flex flex-wrap gap-1 max-w-[240px]">
+                              {ws.slice(0, 2).map((w) => (
+                                <span
+                                  key={w.factor_code}
+                                  className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-700 text-[10px]"
+                                >
+                                  {factorMetaMap.get(w.factor_code)?.display_name || w.factor_code}{' '}
+                                  {Math.round(Number(w.weight_pct))}%
+                                </span>
+                              ))}
+                              {ws.length > 2 && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-900 text-slate-400 text-[10px]">
+                                  +{ws.length - 2}
+                                </span>
+                              )}
+                            </div>
                           )
                         })()}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-400">{String(t.통화 || '')}</td>
-                    <td className="py-2.5 px-4 text-right font-mono">
-                      {formatKRW(Number(t.평가금액) || 0)}
-                    </td>
-                    <td className="py-2.5 px-4 text-right">{String(t.만기일 || '')}</td>
-                  </tr>
-                )
-              })}
+                      </td>
+                      <td
+                        className="py-2.5 px-4 text-right whitespace-nowrap"
+                        title={
+                          overrideVal !== null
+                            ? bmBetaEq !== null
+                              ? `오버라이드 ${overrideVal.toFixed(2)} (BM ${bmBetaEq.toFixed(2)}, Δ ${
+                                  overrideVal - bmBetaEq >= 0 ? '+' : ''
+                                }${(overrideVal - bmBetaEq).toFixed(2)})`
+                              : `오버라이드 ${overrideVal.toFixed(2)}`
+                            : bmBetaEq !== null
+                            ? `자산군 BM 기본값 ${bmBetaEq.toFixed(2)} (${major9} · 오버라이드 미입력)`
+                            : '파라미터 번들 미로드'
+                        }
+                      >
+                        {overrideVal !== null ? (
+                          <span className="font-mono font-semibold text-sky-300">
+                            {overrideVal.toFixed(2)}
+                          </span>
+                        ) : bmBetaEq !== null ? (
+                          <span className="inline-flex items-center justify-end gap-1 font-mono text-slate-400">
+                            <span>{bmBetaEq.toFixed(2)}</span>
+                            <span className="px-1 py-0.5 rounded bg-slate-800 text-slate-500 text-[9px] font-sans leading-none">
+                              BM
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-600">-</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-400">{String(t.자산군 || '')}</td>
+                      <td className="py-2.5 px-4 text-slate-400">{String(t.세부자산군 || '')}</td>
+                      <td className="py-2.5 px-4 text-slate-400">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{String(t.세부자산군2 || '')}</span>
+                          {(() => {
+                            const next = futureTransitionByTicker.get(tickerCode)
+                            if (!next) return null
+                            return (
+                              <span
+                                title={`${next.effective_from}부터 ${next.자산군} > ${next.세부자산군} > ${next.세부자산군2} 전환 예정`}
+                                className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[10px] whitespace-nowrap"
+                              >
+                                → {next.세부자산군2}({formatYyMm(next.effective_from)})
+                              </span>
+                            )
+                          })()}
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-4 text-slate-400">{String(t.통화 || '')}</td>
+                      <td className="py-2.5 px-4 text-right font-mono">
+                        {formatKRW(Number(t.평가금액) || 0)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right">{String(t.만기일 || '')}</td>
+                    </tr>
+                  )
+                })
+              )}
             </tbody>
           </table>
         </CardBody>

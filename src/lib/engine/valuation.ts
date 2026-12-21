@@ -105,17 +105,13 @@ export interface GroupOrderEntry {
 
 /**
  * groups 테이블 순서 및 CLASS_ORDER 체계를 기준으로
- * 자산군 -> 세부자산군 -> 세부자산군2 -> 평가금액 내림차순 -> 계좌 -> 상품명 순 비교 함수를 생성합니다.
+ * (자산군, 세부자산군, 세부자산군2) 비교 함수를 생성합니다.
  */
-export function createGroupOrderComparator<
+function createGroupTripleComparator<
   T extends {
-    자산군: string
+    자산군?: string | null
     세부자산군?: string | null
     세부자산군2?: string | null
-    평가금액?: number
-    계좌?: string
-    상품명?: string
-    종목명?: string
   }
 >(groupsMaster?: GroupOrderEntry[]) {
   const groupMap = new Map<string, number>()
@@ -163,16 +159,39 @@ export function createGroupOrderComparator<
 
     if (gA !== undefined && gB !== undefined) {
       if (gA !== gB) return gA - gB
-    } else {
-      const o1 = getOrder(c1A, classOrderMap, CLASS_ORDER) - getOrder(c1B, classOrderMap, CLASS_ORDER)
-      if (o1 !== 0) return o1
-
-      const o2 = getOrder(c2A, class2OrderMap, CLASS2_ORDER) - getOrder(c2B, class2OrderMap, CLASS2_ORDER)
-      if (o2 !== 0) return o2
-
-      const o3 = getOrder(c3A, class3OrderMap, CLASS3_ORDER) - getOrder(c3B, class3OrderMap, CLASS3_ORDER)
-      if (o3 !== 0) return o3
+      return 0
     }
+
+    const o1 = getOrder(c1A, classOrderMap, CLASS_ORDER) - getOrder(c1B, classOrderMap, CLASS_ORDER)
+    if (o1 !== 0) return o1
+
+    const o2 = getOrder(c2A, class2OrderMap, CLASS2_ORDER) - getOrder(c2B, class2OrderMap, CLASS2_ORDER)
+    if (o2 !== 0) return o2
+
+    return getOrder(c3A, class3OrderMap, CLASS3_ORDER) - getOrder(c3B, class3OrderMap, CLASS3_ORDER)
+  }
+}
+
+/**
+ * groups 테이블 순서 및 CLASS_ORDER 체계를 기준으로
+ * 자산군 -> 세부자산군 -> 세부자산군2 -> 평가금액 내림차순 -> 계좌 -> 상품명 순 비교 함수를 생성합니다.
+ */
+export function createGroupOrderComparator<
+  T extends {
+    자산군: string
+    세부자산군?: string | null
+    세부자산군2?: string | null
+    평가금액?: number
+    계좌?: string
+    상품명?: string
+    종목명?: string
+  }
+>(groupsMaster?: GroupOrderEntry[]) {
+  const compareTriple = createGroupTripleComparator<T>(groupsMaster)
+
+  return (a: T, b: T): number => {
+    const tripleDiff = compareTriple(a, b)
+    if (tripleDiff !== 0) return tripleDiff
 
     const evalDiff = (b.평가금액 || 0) - (a.평가금액 || 0)
     if (evalDiff !== 0) return evalDiff
@@ -182,6 +201,55 @@ export function createGroupOrderComparator<
     if (aIdx !== bIdx) return (aIdx === -1 ? 100000 : aIdx) - (bIdx === -1 ? 100000 : bIdx)
 
     return (a.상품명 || a.종목명 || '').localeCompare(b.상품명 || b.종목명 || '')
+  }
+}
+
+/**
+ * 투자종목 마스터 목록 전용 비교 함수
+ * 자산군 -> 세부자산군 -> 세부자산군2 -> 통화(원화→달러→엔화) 순으로 정렬하며,
+ * 동률 시 계좌(ACCOUNT_ORDER) -> 상품명/종목명(ko) -> 행번호 내림차순으로 정렬합니다.
+ * (평가금액은 정렬 기준에서 제외)
+ */
+export function createAssetMasterOrderComparator<
+  T extends {
+    자산군?: string | null
+    세부자산군?: string | null
+    세부자산군2?: string | null
+    통화?: string | null
+    계좌?: string | null
+    상품명?: string | null
+    종목명?: string | null
+    행번호?: number | null
+  }
+>(groupsMaster?: GroupOrderEntry[]) {
+  const compareTriple = createGroupTripleComparator<T>(groupsMaster)
+
+  return (a: T, b: T): number => {
+    const tripleDiff = compareTriple(a, b)
+    if (tripleDiff !== 0) return tripleDiff
+
+    const curA = a.통화 || ''
+    const curB = b.통화 || ''
+    const curIdxA = CURRENCY_ORDER.indexOf(curA)
+    const curIdxB = CURRENCY_ORDER.indexOf(curB)
+    const normCurA = curIdxA === -1 ? 100000 : curIdxA
+    const normCurB = curIdxB === -1 ? 100000 : curIdxB
+    if (normCurA !== normCurB) return normCurA - normCurB
+    if (curA !== curB) return curA.localeCompare(curB, 'ko')
+
+    const acctStrA = a.계좌 || ''
+    const acctStrB = b.계좌 || ''
+    const acctA = ACCOUNT_ORDER.indexOf(acctStrA)
+    const acctB = ACCOUNT_ORDER.indexOf(acctStrB)
+    const normAcctA = acctA === -1 ? 100000 : acctA
+    const normAcctB = acctB === -1 ? 100000 : acctB
+    if (normAcctA !== normAcctB) return normAcctA - normAcctB
+    if (acctStrA !== acctStrB) return acctStrA.localeCompare(acctStrB, 'ko')
+
+    const nameDiff = (a.상품명 || a.종목명 || '').localeCompare(b.상품명 || b.종목명 || '', 'ko')
+    if (nameDiff !== 0) return nameDiff
+
+    return (Number(b.행번호) || 0) - (Number(a.행번호) || 0)
   }
 }
 

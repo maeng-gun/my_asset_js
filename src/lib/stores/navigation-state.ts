@@ -60,6 +60,7 @@ export interface NavigationState {
   tradingFilters: TradingFiltersState
   tradingTab: TradingTab
   assetSettingsForm: AssetSettingsFormState
+  assetSettingsOnlyHeld: boolean
   holdingsTab: HoldingsTab
 }
 
@@ -110,6 +111,7 @@ export const DEFAULT_ASSET_SETTINGS_FORM: AssetSettingsFormState = {
   maturityDate: format(new Date(), 'yyyy-MM-dd'),
 }
 
+export const DEFAULT_ASSET_SETTINGS_ONLY_HELD = true
 export const DEFAULT_TRADING_TAB: TradingTab = 'history'
 export const DEFAULT_HOLDINGS_TAB: HoldingsTab = 'allocation'
 
@@ -118,6 +120,7 @@ export const DEFAULT_NAVIGATION_STATE: NavigationState = {
   tradingFilters: DEFAULT_TRADING_FILTERS,
   tradingTab: DEFAULT_TRADING_TAB,
   assetSettingsForm: DEFAULT_ASSET_SETTINGS_FORM,
+  assetSettingsOnlyHeld: DEFAULT_ASSET_SETTINGS_ONLY_HELD,
   holdingsTab: DEFAULT_HOLDINGS_TAB,
 }
 
@@ -136,6 +139,10 @@ function loadFromSessionStorage(): NavigationState {
       tradingFilters: { ...DEFAULT_TRADING_FILTERS, ...(parsed.tradingFilters || {}) },
       tradingTab: parsed.tradingTab ?? DEFAULT_TRADING_TAB,
       assetSettingsForm: { ...DEFAULT_ASSET_SETTINGS_FORM, ...(parsed.assetSettingsForm || {}) },
+      assetSettingsOnlyHeld:
+        typeof parsed.assetSettingsOnlyHeld === 'boolean'
+          ? parsed.assetSettingsOnlyHeld
+          : DEFAULT_ASSET_SETTINGS_ONLY_HELD,
       holdingsTab: parsed.holdingsTab ?? DEFAULT_HOLDINGS_TAB,
     }
   } catch {
@@ -257,6 +264,18 @@ export function resetAssetSettingsForm(keepTradeType = true) {
   }))
 }
 
+export function setAssetSettingsOnlyHeld(updater: boolean | ((prev: boolean) => boolean)) {
+  const nextVal =
+    typeof updater === 'function' ? updater(currentState.assetSettingsOnlyHeld) : updater
+  if (currentState.assetSettingsOnlyHeld === nextVal) return
+  currentState = {
+    ...currentState,
+    assetSettingsOnlyHeld: nextVal,
+  }
+  saveToSessionStorage(currentState)
+  notify()
+}
+
 export function setHoldingsTab(tab: HoldingsTab) {
   if (currentState.holdingsTab === tab) return
   currentState = {
@@ -298,6 +317,12 @@ export const assetSettingsStore = {
   getState: () => currentState.assetSettingsForm,
   setState: setAssetSettingsForm,
   reset: resetAssetSettingsForm,
+  subscribe,
+}
+
+export const assetSettingsOnlyHeldStore = {
+  getState: () => currentState.assetSettingsOnlyHeld,
+  setState: setAssetSettingsOnlyHeld,
   subscribe,
 }
 
@@ -386,6 +411,22 @@ export function useAssetSettingsStore() {
   }, [form])
 }
 
+export function useAssetSettingsOnlyHeldStore() {
+  const onlyHeld = useSyncExternalStore(
+    subscribe,
+    () => currentState.assetSettingsOnlyHeld,
+    () => DEFAULT_NAVIGATION_STATE.assetSettingsOnlyHeld
+  )
+
+  return useMemo(() => {
+    const tuple = [onlyHeld, setAssetSettingsOnlyHeld] as const
+    return Object.assign(tuple, {
+      onlyHeld,
+      setOnlyHeld: setAssetSettingsOnlyHeld,
+    })
+  }, [onlyHeld])
+}
+
 export function useHoldingsTabStore() {
   const tab = useSyncExternalStore(
     subscribe,
@@ -426,6 +467,8 @@ export function useNavigationStore() {
       assetSettingsForm: state.assetSettingsForm,
       setAssetSettingsForm,
       resetAssetSettingsForm,
+      assetSettingsOnlyHeld: state.assetSettingsOnlyHeld,
+      setAssetSettingsOnlyHeld,
       holdingsTab: state.holdingsTab,
       setHoldingsTab,
     }
