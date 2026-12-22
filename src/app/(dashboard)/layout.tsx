@@ -2,16 +2,16 @@ import { Navbar } from '@/components/layout/navbar'
 import { RealtimeProvider } from '@/components/providers/realtime-provider'
 import { AgentProvider } from '@/contexts/AgentContext'
 import { AgentWingDrawer } from '@/components/agent/AgentWingDrawer'
-import { isLocalGuideAvailable } from '@/lib/local-guide'
+import { isGuideAvailable } from '@/lib/local-guide'
 
 export const dynamic = 'force-dynamic'
 
-export default function DashboardLayout({
+export default async function DashboardLayout({
   children,
 }: {
   children: React.ReactNode
 }) {
-  const showLocalGuide = isLocalGuideAvailable()
+  const showLocalGuide = await isGuideAvailable()
 
   return (
     <RealtimeProvider>

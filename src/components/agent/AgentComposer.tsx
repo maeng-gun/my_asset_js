@@ -93,6 +93,8 @@ export function AgentComposer({
   usage,
   isLoadingUsage,
   onRefreshUsage,
+  showUsageBadge = true,
+  showScreenshot = true,
   onSend,
   onAbort,
 }: {
@@ -105,6 +107,8 @@ export function AgentComposer({
   usage?: AgentUsageResponse | null
   isLoadingUsage?: boolean
   onRefreshUsage?: () => void
+  showUsageBadge?: boolean
+  showScreenshot?: boolean
   onSend: (text: string, screenshotBase64?: string | null) => Promise<void>
   onAbort: () => Promise<void>
 }) {
@@ -164,7 +168,7 @@ export function AgentComposer({
             <span>화면 컨텍스트 {contextEnabled ? 'ON' : 'OFF'}</span>
           </button>
 
-          {(() => {
+          {showUsageBadge && (() => {
             const five = usage?.five_hour
             const week = usage?.weekly
             const hasData = Boolean(usage?.available && (five || week))
@@ -214,16 +218,18 @@ export function AgentComposer({
           })()}
         </div>
 
-        <button
-          type="button"
-          onClick={handleCapture}
-          disabled={capturing || isStreaming}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-50 shrink-0"
-          title="현재 메인 화면 스크린샷을 멀티모달 이미지로 첨부합니다."
-        >
-          <Camera className="w-3 h-3 text-sky-400" />
-          <span>{capturing ? '캡처 중...' : '화면 캡처'}</span>
-        </button>
+        {showScreenshot && (
+          <button
+            type="button"
+            onClick={handleCapture}
+            disabled={capturing || isStreaming}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 disabled:opacity-50 shrink-0"
+            title="현재 메인 화면 스크린샷을 멀티모달 이미지로 첨부합니다."
+          >
+            <Camera className="w-3 h-3 text-sky-400" />
+            <span>{capturing ? '캡처 중...' : '화면 캡처'}</span>
+          </button>
+        )}
       </div>
 
       {/* Screenshot preview */}

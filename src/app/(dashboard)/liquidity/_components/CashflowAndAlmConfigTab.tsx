@@ -1,6 +1,10 @@
 'use client'
 
 import { useState } from 'react'
+import {
+  useLiquidityUiStore,
+  type LiquidityScheduleFormState,
+} from '@/lib/stores/navigation-state'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import {
@@ -183,9 +187,26 @@ export function CashflowAndAlmConfigTab({
   const [configDraft, setConfigDraft] = useState<AlmConfigRow | null>(null)
   const activeConfig = configDraft ?? almConfig ?? DEFAULT_ALM_CONFIG
 
-  const [schedForm, setSchedForm] = useState<ScheduleFormState>(EMPTY_SCHEDULE_FORM)
-  const [schedFilter, setSchedFilter] = useState<'all' | 'recurring' | 'one_off' | 'active'>('all')
-  const [showRepaidLiabilities, setShowRepaidLiabilities] = useState(false)
+  const [liquidityUi, setLiquidityUi] = useLiquidityUiStore()
+  const schedForm = liquidityUi.schedForm as unknown as ScheduleFormState
+  const setSchedForm = (
+    updater: ScheduleFormState | ((prev: ScheduleFormState) => ScheduleFormState)
+  ) =>
+    setLiquidityUi((prev) => ({
+      ...prev,
+      schedForm: (typeof updater === 'function'
+        ? updater(prev.schedForm as unknown as ScheduleFormState)
+        : updater) as unknown as LiquidityScheduleFormState,
+    }))
+  const schedFilter = liquidityUi.schedFilter
+  const setSchedFilter = (f: 'all' | 'recurring' | 'one_off' | 'active') =>
+    setLiquidityUi({ schedFilter: f })
+  const showRepaidLiabilities = liquidityUi.showRepaidLiabilities
+  const setShowRepaidLiabilities = (v: boolean | ((prev: boolean) => boolean)) =>
+    setLiquidityUi((prev) => ({
+      ...prev,
+      showRepaidLiabilities: typeof v === 'function' ? v(prev.showRepaidLiabilities) : v,
+    }))
   const [liabDrafts, setLiabDrafts] = useState<Record<number, Partial<LiabilityWithSummary>>>({})
 
   const invalidateAllCashflowQueries = () => {

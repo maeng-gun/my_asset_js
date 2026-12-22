@@ -22,7 +22,15 @@ import {
 } from 'lucide-react'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import { getDesktopAgentConfig, revealLocalFile } from '@/lib/agent/client'
-import { setHoldingsTab, setTradingTab } from '@/lib/stores/navigation-state'
+import {
+  setAllocationUi,
+  setGuideTab,
+  setHoldingsTab,
+  setInvestmentUi,
+  setLiquidityUi,
+  setProfitUi,
+  setTradingTab,
+} from '@/lib/stores/navigation-state'
 import type {
   AgentMessage,
   EnvelopeChart,
@@ -485,7 +493,7 @@ export function AgentMessageList({
   const handleRevealFile = async (target: string) => {
     const cfg = getDesktopAgentConfig()
     if (!cfg) {
-      toast.error('데스크톱 에이전트 연결을 찾을 수 없습니다.')
+      toast.info('로컬 파일 탐색기 열기는 데스크톱 앱(MyAsset)에서만 지원됩니다.')
       return
     }
     try {
@@ -502,6 +510,16 @@ export function AgentMessageList({
         setHoldingsTab(dl.tab)
       } else if (dl.route.startsWith('/trading')) {
         setTradingTab(dl.tab)
+      } else if (dl.route.startsWith('/liquidity')) {
+        setLiquidityUi({ activeTab: dl.tab })
+      } else if (dl.route.startsWith('/profit')) {
+        setProfitUi({ activeTab: dl.tab })
+      } else if (dl.route.startsWith('/strategy/allocation')) {
+        setAllocationUi({ activeTab: dl.tab })
+      } else if (dl.route.startsWith('/strategy/investment')) {
+        setInvestmentUi({ activeTab: dl.tab })
+      } else if (dl.route.startsWith('/guide')) {
+        setGuideTab(dl.tab)
       }
     }
     const targetUrl = dl.tab && dl.route.startsWith('/strategy') ? `${dl.route}?tab=${encodeURIComponent(dl.tab)}` : dl.route

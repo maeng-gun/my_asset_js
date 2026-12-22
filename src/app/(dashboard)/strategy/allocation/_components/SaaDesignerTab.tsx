@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useMemo } from 'react'
+import { useAllocationUiStore } from '@/lib/stores/navigation-state'
 import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import {
@@ -138,7 +139,13 @@ export function SaaDesignerTab({
   onGoToParameters,
   isFetchingBoundParams = false,
 }: SaaDesignerTabProps) {
-  const [showLtcmaEditor, setShowLtcmaEditor] = useState(false)
+  const [allocationUi, setAllocationUi] = useAllocationUiStore()
+  const showLtcmaEditor = allocationUi.showLtcmaEditor
+  const setShowLtcmaEditor = (v: boolean | ((prev: boolean) => boolean)) =>
+    setAllocationUi((prev) => ({
+      ...prev,
+      showLtcmaEditor: typeof v === 'function' ? v(prev.showLtcmaEditor) : v,
+    }))
   const [manualBlState, setManualBlState] = useState<{
     signature: string
     result: ReturnType<typeof computeBlackLittermanSAA>

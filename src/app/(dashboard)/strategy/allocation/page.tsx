@@ -1,8 +1,13 @@
 'use client'
 
-import { useState, useMemo, useSyncExternalStore, useCallback } from 'react'
+import { useState, useMemo, useSyncExternalStore, useCallback, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Tabs, TabItem } from '@/components/ui/tabs'
+import {
+  useAllocationUiStore,
+  type WorkspaceSubTab as StoreWorkspaceSubTab,
+} from '@/lib/stores/navigation-state'
+import { useRestoreScrollPosition } from '@/hooks/useRestoreScrollPosition'
 import {
   getLatestPortfolioSummary,
   getAlloTableRows,
@@ -270,15 +275,68 @@ function midpointDate(startDate: string, endDate: string): string {
 
 export default function AllocationStrategyPage() {
   const queryClient = useQueryClient()
-  const [activeTab, setActiveTab] = useState('taa')
-  const [refSubTab, setRefSubTab] = useState<WorkspaceSubTab>('main')
-  const [saaSubTab, setSaaSubTab] = useState<WorkspaceSubTab>('main')
-  const [taaSubTab, setTaaSubTab] = useState<WorkspaceSubTab>('main')
-  const [matrixSubTab, setMatrixSubTab] = useState<WorkspaceSubTab>('main')
-  const [unitMode, setUnitMode] = useState<'won' | 'man'>('man')
-  const [selectedSetIdsByDomain, setSelectedSetIdsByDomain] = useState<
-    Partial<Record<ParameterDomain, number>>
-  >({})
+  const [allocationUi, setAllocationUi] = useAllocationUiStore()
+  const activeTab = allocationUi.activeTab
+  const setActiveTab = useCallback(
+    (tab: string) => setAllocationUi({ activeTab: tab }),
+    [setAllocationUi]
+  )
+  const refSubTab: WorkspaceSubTab = allocationUi.refSubTab
+  const setRefSubTab = useCallback(
+    (sub: WorkspaceSubTab) => setAllocationUi({ refSubTab: sub as StoreWorkspaceSubTab }),
+    [setAllocationUi]
+  )
+  const saaSubTab: WorkspaceSubTab = allocationUi.saaSubTab
+  const setSaaSubTab = useCallback(
+    (sub: WorkspaceSubTab) => setAllocationUi({ saaSubTab: sub as StoreWorkspaceSubTab }),
+    [setAllocationUi]
+  )
+  const taaSubTab: WorkspaceSubTab = allocationUi.taaSubTab
+  const setTaaSubTab = useCallback(
+    (sub: WorkspaceSubTab) => setAllocationUi({ taaSubTab: sub as StoreWorkspaceSubTab }),
+    [setAllocationUi]
+  )
+  const matrixSubTab: WorkspaceSubTab = allocationUi.matrixSubTab
+  const setMatrixSubTab = useCallback(
+    (sub: WorkspaceSubTab) => setAllocationUi({ matrixSubTab: sub as StoreWorkspaceSubTab }),
+    [setAllocationUi]
+  )
+  const unitMode = allocationUi.unitMode
+  const setUnitMode = useCallback(
+    (m: 'won' | 'man') => setAllocationUi({ unitMode: m }),
+    [setAllocationUi]
+  )
+  const selectedSetIdsByDomain = allocationUi.selectedSetIdsByDomain as Partial<
+    Record<ParameterDomain, number>
+  >
+  const setSelectedSetIdsByDomain = useCallback(
+    (
+      updater:
+        | Partial<Record<ParameterDomain, number>>
+        | ((
+            prev: Partial<Record<ParameterDomain, number>>
+          ) => Partial<Record<ParameterDomain, number>>)
+    ) =>
+      setAllocationUi((prev) => ({
+        ...prev,
+        selectedSetIdsByDomain:
+          typeof updater === 'function'
+            ? updater(prev.selectedSetIdsByDomain as Partial<Record<ParameterDomain, number>>)
+            : updater,
+      })),
+    [setAllocationUi]
+  )
+
+  useRestoreScrollPosition(`/strategy/allocation::${activeTab}`)
+
+  // Deep-link precedence: honor explicit ?tab= query param on mount/navigation
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const tabParam = new URLSearchParams(window.location.search).get('tab')
+    if (tabParam && TABS.some((t) => t.id === tabParam)) {
+      setAllocationUi({ activeTab: tabParam })
+    }
+  }, [setAllocationUi])
 
   const activeParamDomain: ParameterDomain =
     activeTab === 'ref'
@@ -665,7 +723,11 @@ export default function AllocationStrategyPage() {
     () => getQuarterFromDate(todayStr),
     [todayStr]
   )
-  const [selectedQuarterOverride, setSelectedQuarterOverride] = useState<QuarterKey | null>(null)
+  const selectedQuarterOverride = (allocationUi.selectedQuarterOverride as QuarterKey | null) ?? null
+  const setSelectedQuarterOverride = useCallback(
+    (q: QuarterKey | null) => setAllocationUi({ selectedQuarterOverride: q }),
+    [setAllocationUi]
+  )
   const selectedComparisonQuarter = selectedQuarterOverride ?? currentQuarterKey
 
   const availableComparisonYears = useMemo(() => {
@@ -1471,8 +1533,10 @@ export default function AllocationStrategyPage() {
   )
   const defaultOperationalTaaId =
     operationalSummary?.taa.policyId ?? taaPoliciesSorted[0]?.id ?? null
-  const [selectedExecutionTaaIdState, setSelectedExecutionTaaIdState] = useState<number | null>(
-    null
+  const selectedExecutionTaaIdState = allocationUi.selectedExecutionTaaId
+  const setSelectedExecutionTaaIdState = useCallback(
+    (id: number | null) => setAllocationUi({ selectedExecutionTaaId: id }),
+    [setAllocationUi]
   )
   const selectedExecutionTaaId = useMemo(() => {
     if (

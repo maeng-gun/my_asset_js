@@ -14,12 +14,19 @@ import {
   getSessionMessages,
   listAgentSessions,
   streamAgentChat,
+  webCreateAgentSession,
+  webDeleteAgentSession,
+  webFetchAlertsSummary,
+  webGetSessionMessages,
+  webListAgentSessions,
+  webStreamAgentChat,
 } from '@/lib/agent/client'
 import type {
   AgentAlertsSummary,
   AgentHealthResponse,
   AgentMessage,
   AgentModelOption,
+  AgentRuntimeMode,
   AgentSession,
   AgentStreamState,
   AgentUsageResponse,
@@ -27,6 +34,7 @@ import type {
   OutputEnvelope,
   ScreenContextSnapshot,
 } from '@/lib/agent/types'
+import { getAgentUiSnapshot, setAgentUi } from '@/lib/stores/navigation-state'
 
 export interface LaunchModulePayload {
   moduleId?: string
@@ -36,8 +44,28 @@ export interface LaunchModulePayload {
   includeScreenContext?: boolean
 }
 
+const HELIUM_MODELS: AgentModelOption[] = [
+  { id: 'gemini-helium-low', label: 'Helium Low', tier: 'pro' },
+  { id: 'gemini-helium-medium', label: 'Helium Medium', tier: 'pro' },
+  { id: 'gemini-helium-high', label: 'Helium High', tier: 'pro' },
+  { id: 'gemini-4-neon-low', label: 'Neon Low', tier: 'flash' },
+  { id: 'gemini-4-neon-medium', label: 'Neon Medium', tier: 'flash' },
+  { id: 'gemini-4-neon-high', label: 'Neon High', tier: 'flash' },
+]
+
+function normalizeLegacyModel(model?: string | null): string {
+  if (!model) return 'gemini-helium-medium'
+  const lower = model.toLowerCase()
+  if (lower.startsWith('gemini-4-hydrogen')) {
+    return lower.replace('gemini-4-hydrogen', 'gemini-helium')
+  }
+  return model
+}
+
 interface AgentContextValue {
+  agentMode: AgentRuntimeMode
   isDesktopAvailable: boolean
+  isAgentAvailable: boolean
   health: AgentHealthResponse | null
   alertsSummary: AgentAlertsSummary | null
   usage: AgentUsageResponse | null
@@ -105,23 +133,37 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
   const [alertsSummary, setAlertsSummary] = useState<AgentAlertsSummary | null>(null)
   const [usage, setUsage] = useState<AgentUsageResponse | null>(null)
   const [isLoadingUsage, setIsLoadingUsage] = useState<boolean>(false)
-  const [isOpen, setIsOpenState] = useState(false)
-  const [drawerWidth, setDrawerWidth] = useState(460)
-  const [isExpanded, setIsExpanded] = useState(false)
+  const [isOpen, setIsOpenState] = useState<boolean>(false)
+  const [drawerWidth, setDrawerWidthState] = useState<number>(460)
+  const [isExpanded, setIsExpanded] = useState<boolean>(false)
+
+  // Hydrate drawer UI state from sessionStorage after mount (prevents SSR hydration mismatch)
+  useEffect(() => {
+    const saved = getAgentUiSnapshot()
+    if (saved.isOpen) setIsOpenState(true)
+    if (saved.drawerWidth >= 360) setDrawerWidthState(saved.drawerWidth)
+  }, [])
 
   const setIsOpen = useCallback((open: boolean) => {
     setIsOpenState(open)
+    setAgentUi({ isOpen: open })
     if (!open) {
       setIsExpanded(false)
     }
   }, [])
+
+  const setDrawerWidth = useCallback((width: number) => {
+    setDrawerWidthState(width)
+    setAgentUi({ drawerWidth: width })
+  }, [])
+
   const [sessions, setSessions] = useState<AgentSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<AgentMessage[]>([])
   const [isLoadingMessages, setIsLoadingMessages] = useState<boolean>(false)
   const [sessionError, setSessionError] = useState<string | null>(null)
   const [streamState, setStreamState] = useState<AgentStreamState>('idle')
-  const [selectedModel, setSelectedModel] = useState<string>('gemini-3.1-pro')
+  const [selectedModel, setSelectedModel] = useState<string>('gemini-helium-medium')
   const [contextEnabled, setContextEnabled] = useState<boolean>(true)
   const [authError, setAuthError] = useState<string | null>(null)
   const [composerText, setComposerText] = useState<string>('')
@@ -134,17 +176,28 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
 
   const isStreaming = streamState !== 'idle'
   const isDesktopAvailable = Boolean(desktopCfg && health?.status === 'ok')
+  const agentMode: AgentRuntimeMode = isDesktopAvailable ? 'desktop' : 'web'
+  const isAgentAvailable = true
 
   const loadSessionMessages = useCallback(
-    async (cfg: DesktopAgentConfig, sessionId: string, isCancelled?: () => boolean) => {
+    async (
+      mode: AgentRuntimeMode,
+      cfg: DesktopAgentConfig | null,
+      sessionId: string,
+      isCancelled?: () => boolean
+    ) => {
       const seq = ++sessionFetchSeqRef.current
       activeSessionIdRef.current = sessionId
       setActiveSessionId(sessionId)
+      setAgentUi({ activeSessionId: sessionId })
       setSessionError(null)
       setIsLoadingMessages(true)
       setMessages([])
       try {
-        const msgs = await getSessionMessages(cfg, sessionId)
+        const msgs =
+          mode === 'desktop' && cfg
+            ? await getSessionMessages(cfg, sessionId)
+            : await webGetSessionMessages(sessionId)
         if (isCancelled?.() || seq !== sessionFetchSeqRef.current) return
         setMessages(msgs)
       } catch (err) {
@@ -196,7 +249,7 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
     [desktopCfg]
   )
 
-  // Bootstrap health, alerts badge, usage, and sessions once desktop config is ready
+  // Bootstrap Desktop sidecar when injected
   useEffect(() => {
     if (!desktopCfg) return
     let cancelled = false
@@ -206,10 +259,9 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         if (cancelled) return
         setHealth(h)
         if (h.config?.default_model) {
-          setSelectedModel(h.config.default_model)
+          setSelectedModel(normalizeLegacyModel(h.config.default_model))
         }
 
-        // Fetch alerts & usage independently so slow calls never block session history
         void fetchAlertsSummary(desktopCfg)
           .then((alerts) => {
             if (!cancelled && alerts) setAlertsSummary(alerts)
@@ -230,14 +282,53 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         if (cancelled) return
         setSessions(sessList)
         setSessionError(null)
-        if (sessList.length > 0 && !activeSessionIdRef.current) {
-          if (sessList[0].model) setSelectedModel(sessList[0].model)
-          await loadSessionMessages(desktopCfg, sessList[0].id, () => cancelled)
+        const savedSid = getAgentUiSnapshot().activeSessionId
+        const preferred =
+          (savedSid && sessList.find((s) => s.id === savedSid)) || sessList[0]
+        if (preferred && !activeSessionIdRef.current) {
+          if (preferred.model) setSelectedModel(normalizeLegacyModel(preferred.model))
+          await loadSessionMessages('desktop', desktopCfg, preferred.id, () => cancelled)
         }
       } catch (err) {
         if (cancelled) return
         if (err instanceof Error && !err.message.startsWith('Health check failed')) {
           setSessionError(`대화 목록 조회 실패: ${err.message}`)
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [desktopCfg, loadSessionMessages])
+
+  // Bootstrap Web (Vercel / Browser) mode from Supabase via /api/agent/*
+  useEffect(() => {
+    if (desktopCfg) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        void webFetchAlertsSummary()
+          .then((alerts) => {
+            if (!cancelled && alerts) setAlertsSummary(alerts)
+          })
+          .catch(() => {})
+
+        const sessList = await webListAgentSessions()
+        if (cancelled) return
+        setSessions(sessList)
+        setSessionError(null)
+        const savedSid = getAgentUiSnapshot().activeSessionId
+        const preferred =
+          (savedSid && sessList.find((s) => s.id === savedSid)) || sessList[0]
+        if (preferred && !activeSessionIdRef.current) {
+          await loadSessionMessages('web', null, preferred.id, () => cancelled)
+        }
+      } catch (err) {
+        if (cancelled) return
+        // Ignore unauthenticated errors silently on login transitions
+        const msg = err instanceof Error ? err.message : ''
+        if (!msg.includes('401')) {
+          setSessionError(`대화 목록 조회 실패: ${msg}`)
         }
       }
     })()
@@ -256,64 +347,76 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
 
   const selectSession = useCallback(
     async (sessionId: string) => {
-      if (!desktopCfg || !sessionId) return
+      if (!sessionId) return
       const found = sessions.find((s) => s.id === sessionId)
-      if (found?.model) setSelectedModel(found.model)
-      await loadSessionMessages(desktopCfg, sessionId)
+      if (isDesktopAvailable && found?.model) {
+        setSelectedModel(normalizeLegacyModel(found.model))
+      }
+      await loadSessionMessages(agentMode, desktopCfg, sessionId)
     },
-    [desktopCfg, sessions, loadSessionMessages]
+    [agentMode, desktopCfg, isDesktopAvailable, sessions, loadSessionMessages]
   )
 
   const startNewSession = useCallback(
     async (title?: string, model?: string): Promise<AgentSession | null> => {
-      if (!desktopCfg) return null
-      const created = await createAgentSession(desktopCfg, {
-        title: title || '새 대화',
-        model: model || selectedModel,
-      })
+      const created =
+        agentMode === 'desktop' && desktopCfg
+          ? await createAgentSession(desktopCfg, {
+              title: title || '새 대화',
+              model: normalizeLegacyModel(model || selectedModel),
+            })
+          : await webCreateAgentSession({ title: title || '새 대화' })
+
       sessionFetchSeqRef.current += 1
       activeSessionIdRef.current = created.id
       setSessions((prev) => [created, ...prev])
       setActiveSessionId(created.id)
+      setAgentUi({ activeSessionId: created.id })
       setSessionError(null)
       setIsLoadingMessages(false)
       setMessages([])
       return created
     },
-    [desktopCfg, selectedModel]
+    [agentMode, desktopCfg, selectedModel]
   )
 
   const removeSession = useCallback(
     async (sessionId: string) => {
-      if (!desktopCfg) return
-      await deleteAgentSession(desktopCfg, sessionId)
+      if (agentMode === 'desktop' && desktopCfg) {
+        await deleteAgentSession(desktopCfg, sessionId)
+      } else {
+        await webDeleteAgentSession(sessionId)
+      }
       const remaining = sessions.filter((s) => s.id !== sessionId)
       setSessions(remaining)
       if (activeSessionIdRef.current === sessionId) {
         if (remaining.length > 0) {
-          if (remaining[0].model) setSelectedModel(remaining[0].model)
-          await loadSessionMessages(desktopCfg, remaining[0].id)
+          if (isDesktopAvailable && remaining[0].model) {
+            setSelectedModel(normalizeLegacyModel(remaining[0].model))
+          }
+          await loadSessionMessages(agentMode, desktopCfg, remaining[0].id)
         } else {
           sessionFetchSeqRef.current += 1
           activeSessionIdRef.current = null
           setActiveSessionId(null)
+          setAgentUi({ activeSessionId: null })
           setSessionError(null)
           setIsLoadingMessages(false)
           setMessages([])
         }
       }
     },
-    [desktopCfg, sessions, loadSessionMessages]
+    [agentMode, desktopCfg, isDesktopAvailable, sessions, loadSessionMessages]
   )
 
   const abortActiveStream = useCallback(async () => {
     abortControllerRef.current?.abort()
     abortControllerRef.current = null
-    if (desktopCfg && activeSessionId) {
+    if (agentMode === 'desktop' && desktopCfg && activeSessionId) {
       await abortAgentChat(desktopCfg, activeSessionId).catch(() => {})
     }
     setStreamState('idle')
-  }, [desktopCfg, activeSessionId])
+  }, [agentMode, desktopCfg, activeSessionId])
 
   const sendMessage = useCallback(
     async (
@@ -325,10 +428,13 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         forceContext?: boolean
       }
     ) => {
-      if (!desktopCfg || !text.trim()) return
+      if (!text.trim()) return
 
       let targetSessionId = opts?.overrideSessionId || activeSessionId
-      const targetModel = opts?.overrideModel || selectedModel
+      const targetModel =
+        agentMode === 'desktop'
+          ? normalizeLegacyModel(opts?.overrideModel || selectedModel)
+          : 'gemini-helium-medium'
 
       if (!targetSessionId) {
         const created = await startNewSession(text.trim().slice(0, 32), targetModel)
@@ -369,135 +475,149 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
       const ctrl = new AbortController()
       abortControllerRef.current = ctrl
 
-      await streamAgentChat(
-        desktopCfg,
-        {
-          session_id: targetSessionId,
-          message: text,
-          model: targetModel,
-          screen_context: screenCtx,
-          screenshot_base64: opts?.screenshotBase64 || null,
-        },
-        {
-          onEvent: (eventName, data) => {
-            if (eventName === 'status') {
-              const st = String(data.state || 'running') as AgentStreamState
-              setStreamState(st)
-            } else if (eventName === 'token') {
-              const chunk = String(data.text || '')
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + chunk } : m))
-              )
-            } else if (eventName === 'tool_call') {
-              setStreamState('tool_running')
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantId
-                    ? {
-                        ...m,
-                        tool_calls: [
-                          ...(m.tool_calls || []),
-                          {
-                            call_id: String(data.call_id || ''),
-                            tool_name: String(data.tool_name || 'tool'),
-                            args_summary: String(data.args_summary || ''),
-                            auto_approved: Boolean(data.auto_approved),
-                            status: 'running',
-                          },
-                        ],
-                      }
-                    : m
-                )
-              )
-            } else if (eventName === 'tool_result') {
-              const tName = String(data.tool_name || '')
-              const ok = Boolean(data.ok)
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantId
-                    ? {
-                        ...m,
-                        tool_calls: (m.tool_calls || []).map((tc) =>
-                          tc.tool_name === tName && tc.status === 'running'
-                            ? { ...tc, status: ok ? 'done' : 'blocked', preview: String(data.preview || '') }
-                            : tc
-                        ),
-                      }
-                    : m
-                )
-              )
-            } else if (eventName === 'tool_approval_required') {
-              setStreamState('waiting_approval')
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantId
-                    ? {
-                        ...m,
-                        approvals: [
-                          ...(m.approvals || []),
-                          {
-                            approval_id: String(data.approval_id || ''),
-                            tool_name: String(data.tool_name || ''),
-                            args_summary: String(data.args_summary || ''),
-                            reason: String(data.reason || ''),
-                          },
-                        ],
-                      }
-                    : m
-                )
-              )
-            } else if (eventName === 'envelope') {
-              const env = data as unknown as OutputEnvelope
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantId ? { ...m, envelopes: [...(m.envelopes || []), env] } : m
-                )
-              )
-            } else if (eventName === 'error') {
-              const code = String(data.code || 'RUNTIME_ERROR')
-              const msg = String(data.message || '알 수 없는 오류')
-              if (code === 'AUTH_EXPIRED') {
-                setAuthError('Antigravity OAuth 로그인이 만료되었습니다. 터미널에서 `agy login` 실행 후 새로고침하세요.')
-              }
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === assistantId
-                    ? { ...m, content: m.content + `\n\n> ⚠️ **오류 (${code})**: ${msg}` }
-                    : m
-                )
-              )
-            }
-          },
-          onError: (err) => {
+      const callbacks = {
+        onEvent: (eventName: string, data: Record<string, unknown>) => {
+          if (eventName === 'status') {
+            const st = String(data.state || 'running') as AgentStreamState
+            setStreamState(st)
+          } else if (eventName === 'token') {
+            const chunk = String(data.text || '')
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + chunk } : m))
+            )
+          } else if (eventName === 'tool_call') {
+            setStreamState('tool_running')
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
-                  ? { ...m, content: m.content + `\n\n> ⚠️ **연결 오류**: ${err.message}` }
+                  ? {
+                      ...m,
+                      tool_calls: [
+                        ...(m.tool_calls || []),
+                        {
+                          call_id: String(data.call_id || ''),
+                          tool_name: String(data.tool_name || 'tool'),
+                          args_summary: String(data.args_summary || ''),
+                          auto_approved: Boolean(data.auto_approved),
+                          status: 'running',
+                        },
+                      ],
+                    }
                   : m
               )
             )
-            setStreamState('idle')
-          },
-          onComplete: () => {
-            setStreamState('idle')
-            abortControllerRef.current = null
-            if (desktopCfg) {
-              listAgentSessions(desktopCfg)
-                .then(setSessions)
-                .catch(() => {})
-              void refreshUsage(true)
+          } else if (eventName === 'tool_result') {
+            const tName = String(data.tool_name || '')
+            const ok = Boolean(data.ok)
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      tool_calls: (m.tool_calls || []).map((tc) =>
+                        tc.tool_name === tName && tc.status === 'running'
+                          ? { ...tc, status: ok ? 'done' : 'blocked', preview: String(data.preview || '') }
+                          : tc
+                      ),
+                    }
+                  : m
+              )
+            )
+          } else if (eventName === 'tool_approval_required') {
+            setStreamState('waiting_approval')
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      approvals: [
+                        ...(m.approvals || []),
+                        {
+                          approval_id: String(data.approval_id || ''),
+                          tool_name: String(data.tool_name || ''),
+                          args_summary: String(data.args_summary || ''),
+                          reason: String(data.reason || ''),
+                        },
+                      ],
+                    }
+                  : m
+              )
+            )
+          } else if (eventName === 'envelope') {
+            const env = data as unknown as OutputEnvelope
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, envelopes: [...(m.envelopes || []), env] } : m
+              )
+            )
+          } else if (eventName === 'error') {
+            const code = String(data.code || 'RUNTIME_ERROR')
+            const msg = String(data.message || '알 수 없는 오류')
+            if (code === 'AUTH_EXPIRED') {
+              setAuthError('Antigravity OAuth 로그인이 만료되었습니다. 터미널에서 `agy login` 실행 후 새로고침하세요.')
             }
-          },
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, content: m.content + `\n\n> ⚠️ **오류 (${code})**: ${msg}` }
+                  : m
+              )
+            )
+          }
         },
-        ctrl.signal
-      )
+        onError: (err: Error) => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, content: m.content + `\n\n> ⚠️ **연결 오류**: ${err.message}` }
+                : m
+            )
+          )
+          setStreamState('idle')
+        },
+        onComplete: () => {
+          setStreamState('idle')
+          abortControllerRef.current = null
+          if (agentMode === 'desktop' && desktopCfg) {
+            listAgentSessions(desktopCfg).then(setSessions).catch(() => {})
+            void refreshUsage(true)
+          } else {
+            webListAgentSessions().then(setSessions).catch(() => {})
+          }
+        },
+      }
+
+      if (agentMode === 'desktop' && desktopCfg) {
+        await streamAgentChat(
+          desktopCfg,
+          {
+            session_id: targetSessionId,
+            message: text,
+            model: targetModel,
+            screen_context: screenCtx,
+            screenshot_base64: opts?.screenshotBase64 || null,
+          },
+          callbacks,
+          ctrl.signal
+        )
+      } else {
+        await webStreamAgentChat(
+          {
+            session_id: targetSessionId,
+            message: text,
+            screen_context: screenCtx,
+          },
+          callbacks,
+          ctrl.signal
+        )
+      }
     },
-    [desktopCfg, activeSessionId, selectedModel, contextEnabled, pathname, startNewSession, refreshUsage]
+    [agentMode, desktopCfg, activeSessionId, selectedModel, contextEnabled, pathname, startNewSession, refreshUsage]
   )
 
   const respondApproval = useCallback(
     async (approvalId: string, decision: 'approve' | 'reject') => {
-      if (!desktopCfg || !activeSessionId) return
+      if (agentMode !== 'desktop' || !desktopCfg || !activeSessionId) return
       await approveToolExecution(desktopCfg, {
         session_id: activeSessionId,
         approval_id: approvalId,
@@ -514,19 +634,21 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         }))
       )
     },
-    [desktopCfg, activeSessionId]
+    [agentMode, desktopCfg, activeSessionId]
   )
 
   const launchModule = useCallback(
     async (payload: LaunchModulePayload) => {
-      if (!desktopCfg) return
       setIsOpen(true)
       if (isStreaming) {
         const ok = window.confirm('진행 중인 답변을 중단하고 선택한 분석 모듈을 실행할까요?')
         if (!ok) return
         await abortActiveStream()
       }
-      const targetModel = payload.preferredModel || selectedModel
+      const targetModel =
+        agentMode === 'desktop'
+          ? normalizeLegacyModel(payload.preferredModel || selectedModel)
+          : 'gemini-helium-medium'
       let targetSessionId = activeSessionId
       if (!targetSessionId) {
         const created = await startNewSession(payload.title, targetModel)
@@ -539,23 +661,24 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         forceContext: payload.includeScreenContext ?? false,
       })
     },
-    [desktopCfg, isStreaming, abortActiveStream, selectedModel, activeSessionId, startNewSession, sendMessage, setIsOpen]
+    [agentMode, isStreaming, abortActiveStream, selectedModel, activeSessionId, startNewSession, sendMessage, setIsOpen]
   )
 
   const prefillPrompt = useCallback(
     (text: string) => {
-      if (!desktopCfg) return
       setIsOpen(true)
       setComposerText(text)
       setComposerFocusSeq((seq) => seq + 1)
     },
-    [desktopCfg, setIsOpen]
+    [setIsOpen]
   )
 
   return (
     <AgentContext.Provider
       value={{
+        agentMode,
         isDesktopAvailable,
+        isAgentAvailable,
         health,
         alertsSummary,
         usage,
@@ -579,14 +702,7 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
         isStreaming,
         selectedModel,
         setSelectedModel,
-        models: health?.models || [
-          { id: 'gemini-4-hydrogen-low', label: 'Hydrogen Low', tier: 'pro' },
-          { id: 'gemini-4-hydrogen-medium', label: 'Hydrogen Medium', tier: 'pro' },
-          { id: 'gemini-4-hydrogen-high', label: 'Hydrogen High', tier: 'pro' },
-          { id: 'gemini-4-neon-low', label: 'Neon Low', tier: 'flash' },
-          { id: 'gemini-4-neon-medium', label: 'Neon Medium', tier: 'flash' },
-          { id: 'gemini-4-neon-high', label: 'Neon High', tier: 'flash' },
-        ],
+        models: health?.models || HELIUM_MODELS,
         contextEnabled,
         setContextEnabled,
         authError,

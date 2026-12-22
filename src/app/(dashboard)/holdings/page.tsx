@@ -18,6 +18,7 @@ import {
 import { LatestPortfolioSummary, ALLOCATION_ACCOUNTS } from '@/lib/engine/types'
 import { createGroupOrderComparator } from '@/lib/engine/valuation'
 import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
+import { useRestoreScrollPosition } from '@/hooks/useRestoreScrollPosition'
 
 const TABS: TabItem[] = [
   { id: 'allocation', label: '계좌별 자산배분', icon: Grid },
@@ -29,6 +30,7 @@ const TABS: TabItem[] = [
 
 export default function HoldingsPage() {
   const [activeTab, setActiveTab] = useHoldingsTabStore()
+  useRestoreScrollPosition(`/holdings::${activeTab}`)
   // 1. 최신 포트폴리오 스냅샷 쿼리 (0.01초 로드)
   const { data: summary } = useQuery({
     queryKey: ['latest-portfolio-summary'],

@@ -9,6 +9,7 @@ from typing import Any, AsyncIterator
 from .acp_client import AcpBridgeClient
 from .config_loader import AgentRuntimeConfig
 from .policy_hooks import ApprovalCoordinator
+from .supabase_store import SupabaseAgentStore, normalize_model_id
 
 
 def _now_iso() -> str:
@@ -22,6 +23,7 @@ class AgentSessionManager:
         self,
         cfg: AgentRuntimeConfig,
         acp_command_override: list[str] | None = None,
+        store: SupabaseAgentStore | None = None,
     ) -> None:
         self.cfg = cfg
         self.index_path = cfg.sessions_save_dir / "sessions_index.json"
@@ -31,10 +33,17 @@ class AgentSessionManager:
             approvals=self.approvals,
             command_override=acp_command_override,
         )
+        if store is not None:
+            self.store = store
+        elif acp_command_override is not None:
+            # Keep unit tests isolated from production Supabase unless explicitly injected
+            self.store = SupabaseAgentStore(project_root=cfg.project_root, enabled=False)
+        else:
+            self.store = SupabaseAgentStore(project_root=cfg.project_root)
         self._active_tasks: dict[str, asyncio.Task[Any]] = {}
         self._active_acp_sessions: dict[str, str] = {}
         self._index_mtime_ns: int | None = None
-        self._sessions: dict[str, dict[str, Any]] = self._load_index()
+        self._sessions: dict[str, dict[str, Any]] = {} if self.store.enabled else self._load_index()
 
     def _load_index(self) -> dict[str, dict[str, Any]]:
         if not self.index_path.exists():
@@ -104,13 +113,21 @@ class AgentSessionManager:
         )
         return "\n".join(parts)
 
+    def has_session(self, session_id: str) -> bool:
+        if self.store.enabled:
+            return self.store.get_session(session_id) is not None
+        self._reload_if_stale()
+        return session_id in self._sessions
+
     def list_sessions(self) -> list[dict[str, Any]]:
+        if self.store.enabled:
+            return self.store.list_sessions()
         self._reload_if_stale()
         items = [
             {
                 "id": s["id"],
                 "title": s["title"],
-                "model": s["model"],
+                "model": normalize_model_id(s["model"]),
                 "updated_at": s["updated_at"],
                 "message_count": len(s.get("messages", [])),
             }
@@ -120,12 +137,15 @@ class AgentSessionManager:
         return items
 
     def create_session(self, title: str | None = None, model: str | None = None) -> dict[str, Any]:
+        chosen_model = normalize_model_id(model or self.cfg.default_model)
+        if self.store.enabled:
+            return self.store.create_session(title=title, model=chosen_model, source="desktop")
         sid = str(uuid.uuid4())
         now = _now_iso()
         session = {
             "id": sid,
             "title": (title or "새 대화").strip() or "새 대화",
-            "model": model or self.cfg.default_model,
+            "model": chosen_model,
             "created_at": now,
             "updated_at": now,
             "messages": [],
@@ -141,6 +161,8 @@ class AgentSessionManager:
         }
 
     def get_messages(self, session_id: str) -> list[dict[str, Any]]:
+        if self.store.enabled:
+            return self.store.get_messages(session_id)
         self._reload_if_stale()
         session = self._sessions.get(session_id)
         if not session:
@@ -148,6 +170,11 @@ class AgentSessionManager:
         return list(session.get("messages", []))
 
     def delete_session(self, session_id: str) -> bool:
+        if self.store.enabled:
+            ok = self.store.delete_session(session_id)
+            if ok:
+                self._active_acp_sessions.pop(session_id, None)
+            return ok
         if session_id not in self._sessions:
             return False
         self._sessions.pop(session_id, None)
@@ -180,25 +207,38 @@ class AgentSessionManager:
         screen_context: dict[str, Any] | None = None,
         screenshot_base64: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        if session_id not in self._sessions:
-            raise KeyError(session_id)
+        use_db = self.store.enabled
+        if use_db:
+            session = self.store.get_session(session_id)
+            if session is None:
+                raise KeyError(session_id)
+        else:
+            if session_id not in self._sessions:
+                raise KeyError(session_id)
+            session = self._sessions[session_id]
 
-        session = self._sessions[session_id]
-        chosen_model = model or session.get("model") or self.cfg.default_model
-        session["model"] = chosen_model
+        chosen_model = normalize_model_id(model or session.get("model") or self.cfg.default_model)
+        new_title: str | None = None
+        if session.get("title") == "새 대화" and message.strip():
+            new_title = message.strip().splitlines()[0][:36]
 
-        if session["title"] == "새 대화" and message.strip():
-            session["title"] = message.strip().splitlines()[0][:36]
-
-        user_msg = {
-            "id": str(uuid.uuid4()),
-            "role": "user",
-            "content": message,
-            "timestamp": _now_iso(),
-        }
-        session["messages"].append(user_msg)
-        session["updated_at"] = _now_iso()
-        self._save_index()
+        now = _now_iso()
+        if use_db:
+            self.store.update_session(session_id, title=new_title, model=chosen_model, updated_at=now)
+            self.store.append_message(session_id, "user", message, created_at=now)
+        else:
+            session["model"] = chosen_model
+            if new_title:
+                session["title"] = new_title
+            user_msg = {
+                "id": str(uuid.uuid4()),
+                "role": "user",
+                "content": message,
+                "timestamp": now,
+            }
+            session["messages"].append(user_msg)
+            session["updated_at"] = now
+            self._save_index()
 
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
@@ -257,34 +297,59 @@ class AgentSessionManager:
 
                 full_text = "".join(assistant_chunks).strip()
                 if full_text or envelopes:
-                    session["messages"].append(
-                        {
-                            "id": str(uuid.uuid4()),
-                            "role": "assistant",
-                            "content": full_text,
-                            "envelopes": envelopes,
-                            "tool_calls": tool_calls_log,
-                            "timestamp": _now_iso(),
-                        }
-                    )
-                    session["updated_at"] = _now_iso()
-                    self._save_index()
+                    done_ts = _now_iso()
+                    if use_db:
+                        self.store.append_message(
+                            session_id,
+                            "assistant",
+                            full_text,
+                            envelopes=envelopes,
+                            tool_calls=tool_calls_log,
+                            created_at=done_ts,
+                        )
+                        self.store.update_session(session_id, updated_at=done_ts)
+                    else:
+                        session["messages"].append(
+                            {
+                                "id": str(uuid.uuid4()),
+                                "role": "assistant",
+                                "content": full_text,
+                                "envelopes": envelopes,
+                                "tool_calls": tool_calls_log,
+                                "timestamp": done_ts,
+                            }
+                        )
+                        session["updated_at"] = done_ts
+                        self._save_index()
 
                 await emit({"event": "done", "data": {"session_id": session_id}})
 
             except asyncio.CancelledError:
                 partial = "".join(assistant_chunks).strip()
                 if partial:
-                    session["messages"].append(
-                        {
-                            "id": str(uuid.uuid4()),
-                            "role": "assistant",
-                            "content": partial + "\n\n*(응답이 사용자에 의해 중단되었습니다)*",
-                            "timestamp": _now_iso(),
-                        }
-                    )
-                    session["updated_at"] = _now_iso()
-                    self._save_index()
+                    cancel_ts = _now_iso()
+                    cancel_text = partial + "\n\n*(응답이 사용자에 의해 중단되었습니다)*"
+                    if use_db:
+                        self.store.append_message(
+                            session_id,
+                            "assistant",
+                            cancel_text,
+                            envelopes=envelopes,
+                            tool_calls=tool_calls_log,
+                            created_at=cancel_ts,
+                        )
+                        self.store.update_session(session_id, updated_at=cancel_ts)
+                    else:
+                        session["messages"].append(
+                            {
+                                "id": str(uuid.uuid4()),
+                                "role": "assistant",
+                                "content": cancel_text,
+                                "timestamp": cancel_ts,
+                            }
+                        )
+                        session["updated_at"] = cancel_ts
+                        self._save_index()
                 await emit({"event": "done", "data": {"session_id": session_id, "aborted": True}})
             except FileNotFoundError as exc:
                 await emit({"event": "error", "data": {"code": "CLI_NOT_FOUND", "message": str(exc)}})

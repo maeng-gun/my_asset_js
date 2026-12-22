@@ -1,7 +1,9 @@
 'use client'
 
-import { useState, useSyncExternalStore } from 'react'
+import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useInvestmentUiStore } from '@/lib/stores/navigation-state'
+import { useRestoreScrollPosition } from '@/hooks/useRestoreScrollPosition'
 import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import { Tabs, TabItem } from '@/components/ui/tabs'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
@@ -59,25 +61,35 @@ function getTabFromSearchServerSnapshot(): string | null {
 }
 
 export default function InvestmentStrategyPage() {
-  const urlTab = useSyncExternalStore(
-    subscribeLocationSearch,
-    getTabFromSearchSnapshot,
-    getTabFromSearchServerSnapshot
-  )
-  const [selectedTabState, setSelectedTabState] = useState<string | null>(null)
-  const activeTab = selectedTabState ?? urlTab ?? 'attribution'
+  const [investmentUi, setInvestmentUi] = useInvestmentUiStore()
+  const activeTab = investmentUi.activeTab
 
   const setActiveTab = (tabId: string) => {
-    setSelectedTabState(tabId)
+    setInvestmentUi({ activeTab: tabId })
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href)
       url.searchParams.set('tab', tabId)
       window.history.replaceState(null, '', url.toString())
     }
   }
-  const [selectedAsset, setSelectedAsset] = useState<AssetClassType>('전체')
-  const [startDate, setStartDate] = useState(format(new Date(new Date().getFullYear(), 0, 1), 'yyyy-MM-dd'))
-  const [endDate, setEndDate] = useState(format(new Date(), 'yyyy-MM-dd'))
+
+  // Deep-link precedence: honor explicit ?tab= param once on mount
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const tabParam = new URLSearchParams(window.location.search).get('tab')
+    if (tabParam && VALID_TAB_IDS.has(tabParam)) {
+      setInvestmentUi({ activeTab: tabParam })
+    }
+  }, [setInvestmentUi])
+
+  useRestoreScrollPosition(`/strategy/investment::${activeTab}`)
+
+  const selectedAsset = investmentUi.selectedAsset as AssetClassType
+  const setSelectedAsset = (a: AssetClassType) => setInvestmentUi({ selectedAsset: a })
+  const startDate = investmentUi.perfStartDate
+  const setStartDate = (d: string) => setInvestmentUi({ perfStartDate: d })
+  const endDate = investmentUi.perfEndDate
+  const setEndDate = (d: string) => setInvestmentUi({ perfEndDate: d })
 
   const setQuickDate = (type: string) => {
     const end = new Date()
@@ -106,13 +118,20 @@ export default function InvestmentStrategyPage() {
   }
 
   // 종목 탐색 상태
-  const [searchTicker, setSearchTicker] = useState('')
-  const [searchBm, setSearchBm] = useState('226490.KS')
-  const [activeSearchTicker, setActiveSearchTicker] = useState('')
-  const [searchStartDate, setSearchStartDate] = useState(format(new Date(new Date().getFullYear() - 5, 0, 1), 'yyyy-MM-dd'))
-  const [searchEndDate, setSearchEndDate] = useState(format(new Date(), 'yyyy-MM-dd'))
-  const [activeSearchStartDate, setActiveSearchStartDate] = useState(format(new Date(new Date().getFullYear() - 5, 0, 1), 'yyyy-MM-dd'))
-  const [activeSearchEndDate, setActiveSearchEndDate] = useState(format(new Date(), 'yyyy-MM-dd'))
+  const searchTicker = investmentUi.searchTicker
+  const setSearchTicker = (v: string) => setInvestmentUi({ searchTicker: v })
+  const searchBm = investmentUi.searchBm
+  const setSearchBm = (v: string) => setInvestmentUi({ searchBm: v })
+  const activeSearchTicker = investmentUi.activeSearchTicker
+  const setActiveSearchTicker = (v: string) => setInvestmentUi({ activeSearchTicker: v })
+  const searchStartDate = investmentUi.searchStartDate
+  const setSearchStartDate = (v: string) => setInvestmentUi({ searchStartDate: v })
+  const searchEndDate = investmentUi.searchEndDate
+  const setSearchEndDate = (v: string) => setInvestmentUi({ searchEndDate: v })
+  const activeSearchStartDate = investmentUi.activeSearchStartDate
+  const setActiveSearchStartDate = (v: string) => setInvestmentUi({ activeSearchStartDate: v })
+  const activeSearchEndDate = investmentUi.activeSearchEndDate
+  const setActiveSearchEndDate = (v: string) => setInvestmentUi({ activeSearchEndDate: v })
 
   useRegisterAgentPageContext({
     route: '/strategy/investment',

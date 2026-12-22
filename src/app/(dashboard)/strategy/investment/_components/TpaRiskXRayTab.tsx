@@ -1,6 +1,7 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
+import { useInvestmentUiStore } from '@/lib/stores/navigation-state'
 import { useQuery } from '@tanstack/react-query'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
@@ -44,9 +45,22 @@ import { AlertTriangle, Layers, ShieldAlert, ShieldCheck, Sliders } from 'lucide
 import { RiskParametersSubTab } from './RiskParametersSubTab'
 
 export function TpaRiskXRayTab() {
-  const [subTab, setSubTab] = useState<'xray' | 'params'>('xray')
-  const [roleFilter, setRoleFilter] = useState<'all' | 'core' | 'satellite' | 'cash' | 'untagged' | 'unmapped'>('all')
-  const [selectedFactorCode, setSelectedFactorCode] = useState<string | null>(null)
+  const [investmentUi, setInvestmentUi] = useInvestmentUiStore()
+  const subTab = investmentUi.xraySubTab
+  const setSubTab = (t: 'xray' | 'params') => setInvestmentUi({ xraySubTab: t })
+  const roleFilter = investmentUi.xrayRoleFilter
+  const setRoleFilter = (
+    r: 'all' | 'core' | 'satellite' | 'cash' | 'untagged' | 'unmapped'
+  ) => setInvestmentUi({ xrayRoleFilter: r })
+  const selectedFactorCode = investmentUi.xraySelectedFactorCode
+  const setSelectedFactorCode = (
+    code: string | null | ((prev: string | null) => string | null)
+  ) =>
+    setInvestmentUi((prev) => ({
+      ...prev,
+      xraySelectedFactorCode:
+        typeof code === 'function' ? code(prev.xraySelectedFactorCode) : code,
+    }))
 
   const { data: summary } = useQuery({
     queryKey: ['latest-portfolio-summary'],

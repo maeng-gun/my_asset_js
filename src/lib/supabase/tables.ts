@@ -28,4 +28,7 @@ export const TABLES = {
   parameter_values: 'parameter_values',
   asset_classification_history: 'asset_classification_history',
   rebalancing_execution_plans: 'rebalancing_execution_plans',
+  cio_agent_sessions: 'cio_agent_sessions',
+  cio_agent_messages: 'cio_agent_messages',
+  cio_runtime_snapshots: 'cio_runtime_snapshots',
 } as const

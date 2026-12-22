@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Bell, Bot, Maximize2, MessageSquare, Minimize2, Plus, Trash2, X } from 'lucide-react'
-import { useAgent, useDesktopAgentGate } from '@/contexts/AgentContext'
+import { useAgent } from '@/contexts/AgentContext'
 import type { AgentAlertItem } from '@/lib/agent/types'
 import { AgentComposer } from './AgentComposer'
 import { AgentMessageList } from './AgentMessageList'
@@ -15,8 +15,9 @@ const SEV_STYLE: Record<string, string> = {
 }
 
 export function AgentWingDrawer() {
-  const isDesktop = useDesktopAgentGate()
   const {
+    agentMode,
+    isDesktopAvailable,
     health,
     alertsSummary,
     usage,
@@ -107,10 +108,7 @@ export function AgentWingDrawer() {
       .sort((a, b) => a.minSev - b.minSev || b.items.length - a.items.length)
   }, [alertsSummary?.alerts])
 
-  // Strict desktop-only gate: render nothing on web/Vercel
-  if (!isDesktop) {
-    return null
-  }
+  // Render on both Desktop (full agy) and Web/Vercel (lightweight Helium Medium)
 
   return (
     <>
@@ -239,27 +237,43 @@ export function AgentWingDrawer() {
                 </button>
               )}
 
-              <select
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
-                className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-sky-300 focus:outline-none focus:border-emerald-500"
-              >
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
+              {isDesktopAvailable ? (
+                <select
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-sky-300 focus:outline-none focus:border-emerald-500"
+                >
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span
+                  className="px-2 py-1 rounded-lg bg-slate-950 border border-sky-500/30 text-[10px] font-semibold text-sky-300 whitespace-nowrap shrink-0"
+                  title="웹/배포 환경은 Gemini Helium (Medium) 경량 모드로 고정됩니다."
+                >
+                  Helium Medium
+                </span>
+              )}
             </div>
           </div>
 
           {/* Alerts Panel (when badge clicked) */}
           {showAlerts && alertCount > 0 && (
             <div className="px-3.5 py-2.5 bg-slate-900/95 border-b border-amber-500/30 text-[11px] space-y-2.5 max-h-80 overflow-y-auto">
-              <div className="flex items-center justify-between sticky top-0 bg-slate-900/95 py-0.5 z-10">
-                <span className="font-semibold text-amber-300">
-                  포트폴리오 점검 경보 ({alertCount}건 · 클릭하여 해결방법 질문)
-                </span>
+              <div className="flex items-center justify-between gap-2 sticky top-0 bg-slate-900/95 py-0.5 z-10">
+                <div className="min-w-0">
+                  <span className="font-semibold text-amber-300">
+                    포트폴리오 점검 경보 ({alertCount}건 · 클릭하여 해결방법 질문)
+                  </span>
+                  {agentMode === 'web' && alertsSummary?.checked_at && (
+                    <p className="text-[10px] text-slate-400">
+                      최근 데스크톱 동기화: {new Date(alertsSummary.checked_at).toLocaleString('ko-KR')}
+                    </p>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -371,6 +385,8 @@ export function AgentWingDrawer() {
             onRefreshUsage={() => {
               void refreshUsage(true)
             }}
+            showUsageBadge={isDesktopAvailable}
+            showScreenshot={isDesktopAvailable}
             onSend={(txt, shot) => sendMessage(txt, { screenshotBase64: shot })}
             onAbort={abortActiveStream}
           />

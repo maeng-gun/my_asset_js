@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import { useAllocationUiStore } from '@/lib/stores/navigation-state'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import {
   AccountIpsRule,
@@ -156,7 +157,9 @@ export function ParameterManagerTab({
   onSubTabChange,
   fixedDomain,
 }: ParameterManagerTabProps) {
-  const [internalSubTab, setInternalSubTab] = useState<SubTabKey>('saa')
+  const [allocationUi, setAllocationUi] = useAllocationUiStore()
+  const internalSubTab: SubTabKey = allocationUi.paramSubTab
+  const setInternalSubTab = (tab: SubTabKey) => setAllocationUi({ paramSubTab: tab })
   const fixedSubTab: SubTabKey | undefined = fixedDomain
     ? fixedDomain === 'REF'
       ? 'ref'

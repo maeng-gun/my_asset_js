@@ -4,7 +4,6 @@ import { useState, useEffect, useRef } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { useDesktopAgentGate } from '@/contexts/AgentContext'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { format } from 'date-fns'
@@ -38,11 +37,9 @@ const NAV_ITEMS = [
 ]
 
 export function Navbar({ showLocalGuide = false }: { showLocalGuide?: boolean }) {
-  const isDesktop = useDesktopAgentGate()
-  const navItems =
-    showLocalGuide && isDesktop
-      ? [...NAV_ITEMS, { name: 'CIO 가이드', href: '/guide', icon: BookOpen }]
-      : NAV_ITEMS
+  const navItems = showLocalGuide
+    ? [...NAV_ITEMS, { name: 'CIO 가이드', href: '/guide', icon: BookOpen }]
+    : NAV_ITEMS
   const pathname = usePathname()
   const queryClient = useQueryClient()
   const supabase = createClient()

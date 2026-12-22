@@ -32,7 +32,7 @@ for line in sys.stdin:
             "id": req_id,
             "result": {
                 "sessionId": "acp-sess-1",
-                "models": {"availableModels": [{"modelId": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"}]}
+                "models": {"availableModels": [{"modelId": "gemini-helium-medium", "name": "Gemini Helium (Medium)"}]}
             }
         }), flush=True)
     elif method == "session/set_model":
@@ -113,8 +113,8 @@ def acp_cfg(tmp_path: Path) -> AgentRuntimeConfig:
         obsidian_vault_path=vault,
         skills_paths=[],
         sessions_save_dir=sessions,
-        default_model="gemini-4-hydrogen",
-        fast_model="gemini-4-neon",
+        default_model="gemini-helium-medium",
+        fast_model="gemini-4-neon-low",
         portfolio_cio_cli_prefix="python -m portfolio_cio",
         allowed_write_globs=["000. Inbox/*.md"],
         agy_cli_path="mock-agy",

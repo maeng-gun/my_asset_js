@@ -1,6 +1,7 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
+import { useInvestmentUiStore } from '@/lib/stores/navigation-state'
 import { useQuery } from '@tanstack/react-query'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
@@ -56,11 +57,14 @@ interface AllocationBacktestResponse {
 }
 
 export function FiveStageAttributionTab() {
-  const [startDate, setStartDate] = useState(
-    format(new Date(new Date().getFullYear(), 0, 1), 'yyyy-MM-dd')
-  )
-  const [endDate, setEndDate] = useState(format(new Date(), 'yyyy-MM-dd'))
-  const [segmentViewMode, setSegmentViewMode] = useState<'linked' | 'standalone'>('linked')
+  const [investmentUi, setInvestmentUi] = useInvestmentUiStore()
+  const startDate = investmentUi.attrStartDate
+  const setStartDate = (d: string) => setInvestmentUi({ attrStartDate: d })
+  const endDate = investmentUi.attrEndDate
+  const setEndDate = (d: string) => setInvestmentUi({ attrEndDate: d })
+  const segmentViewMode = investmentUi.segmentViewMode
+  const setSegmentViewMode = (m: 'linked' | 'standalone') =>
+    setInvestmentUi({ segmentViewMode: m })
 
   const setQuickRange = (key: string) => {
     const end = new Date()

@@ -7,6 +7,7 @@ import {
   Activity,
   BookOpen,
   Coins,
+  Copy,
   ExternalLink,
   Layers,
   LayoutDashboard,
@@ -33,7 +34,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
 }
 
 export function GuidePromptDirectoryTab({ sections }: { sections: GuideMenuSection[] }) {
-  const { launchModule, prefillPrompt } = useAgent()
+  const { isDesktopAvailable, launchModule, prefillPrompt } = useAgent()
 
   const orderedSections = useMemo(
     () =>
@@ -63,6 +64,15 @@ export function GuidePromptDirectoryTab({ sections }: { sections: GuideMenuSecti
   const handlePrefill = (item: GuidePromptItem) => {
     prefillPrompt(item.prompt)
     toast.info('CIO 대화창 입력창에 질문을 채웠습니다. 조건을 수정해 전송하세요.')
+  }
+
+  const handleCopyPrompt = async (item: GuidePromptItem) => {
+    try {
+      await navigator.clipboard.writeText(item.prompt)
+      toast.success('질문 문구를 클립보드에 복사했습니다.')
+    } catch {
+      toast.error('클립보드 복사에 실패했습니다.')
+    }
   }
 
   const scrollToAnchor = (id: string) => {
@@ -237,46 +247,58 @@ export function GuidePromptDirectoryTab({ sections }: { sections: GuideMenuSecti
                               </div>
 
                               <div className="flex items-center gap-2 shrink-0">
-                                {isTemplate ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => handlePrefill(item)}
-                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white shadow-sm transition cursor-pointer"
-                                    >
-                                      <MessageSquarePlus className="w-3.5 h-3.5" />
-                                      <span>입력창 채우기</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleInstantAsk(item)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 transition cursor-pointer"
-                                      title="예시 문구 그대로 즉시 실행합니다"
-                                    >
-                                      <Play className="w-3 h-3 text-emerald-400" />
-                                      <span>예시 실행</span>
-                                    </button>
-                                  </>
+                                {isDesktopAvailable ? (
+                                  isTemplate ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePrefill(item)}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white shadow-sm transition cursor-pointer"
+                                      >
+                                        <MessageSquarePlus className="w-3.5 h-3.5" />
+                                        <span>입력창 채우기</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleInstantAsk(item)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 transition cursor-pointer"
+                                        title="예시 문구 그대로 즉시 실행합니다"
+                                      >
+                                        <Play className="w-3 h-3 text-emerald-400" />
+                                        <span>예시 실행</span>
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleInstantAsk(item)}
+                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition cursor-pointer"
+                                      >
+                                        <Play className="w-3.5 h-3.5 fill-current" />
+                                        <span>바로 질문</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePrefill(item)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 transition cursor-pointer"
+                                        title="질문을 CIO 대화창 입력창에 채워 수정한 뒤 보냅니다"
+                                      >
+                                        <MessageSquarePlus className="w-3.5 h-3.5 text-sky-400" />
+                                        <span>입력창</span>
+                                      </button>
+                                    </>
+                                  )
                                 ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleInstantAsk(item)}
-                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm transition cursor-pointer"
-                                    >
-                                      <Play className="w-3.5 h-3.5 fill-current" />
-                                      <span>바로 질문</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handlePrefill(item)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 transition cursor-pointer"
-                                      title="질문을 CIO 대화창 입력창에 채워 수정한 뒤 보냅니다"
-                                    >
-                                      <MessageSquarePlus className="w-3.5 h-3.5 text-sky-400" />
-                                      <span>입력창</span>
-                                    </button>
-                                  </>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopyPrompt(item)}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-700 transition cursor-pointer"
+                                    title="질문 문구를 클립보드에 복사합니다"
+                                  >
+                                    <Copy className="w-3.5 h-3.5 text-emerald-400" />
+                                    <span>복사</span>
+                                  </button>
                                 )}
                               </div>
                             </div>

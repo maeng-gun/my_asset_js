@@ -29,6 +29,7 @@ import {
   resetTradingForm,
 } from '@/lib/stores/navigation-state'
 import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
+import { useRestoreScrollPosition } from '@/hooks/useRestoreScrollPosition'
 
 const TABS: TabItem[] = [
   { id: 'history', label: '거래내역', icon: Receipt },
@@ -40,6 +41,7 @@ const TABS: TabItem[] = [
 
 export default function TradingPage() {
   const [activeTab, setActiveTab] = useTradingTabStore()
+  useRestoreScrollPosition(`/trading::${activeTab}`)
   const queryClient = useQueryClient()
 
   // 1. 거래내역 입력 폼 상태 (navigation-state store 연동)

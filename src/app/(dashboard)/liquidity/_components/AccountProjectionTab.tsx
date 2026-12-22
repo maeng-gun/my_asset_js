@@ -1,6 +1,7 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
+import { useLiquidityUiStore } from '@/lib/stores/navigation-state'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { buildAccountMonthlyProjection } from '@/lib/engine/alm-projection'
 import { AlmCashflowScheduleRow } from '@/lib/engine/alm-tpa-types'
@@ -37,7 +38,9 @@ export function AccountProjectionTab({
   setHorizonMonths,
   isLoading,
 }: AccountProjectionTabProps) {
-  const [unitMode, setUnitMode] = useState<'won' | 'man'>('man')
+  const [liquidityUi, setLiquidityUi] = useLiquidityUiStore()
+  const unitMode = liquidityUi.accountUnitMode
+  const setUnitMode = (m: 'won' | 'man') => setLiquidityUi({ accountUnitMode: m })
 
   const computedProjection = useMemo(() => {
     if (!summary?.t_comm2) return null

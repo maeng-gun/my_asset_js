@@ -1,7 +1,8 @@
 'use client'
 
-import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useCompareUiStore } from '@/lib/stores/navigation-state'
+import { useRestoreScrollPosition } from '@/hooks/useRestoreScrollPosition'
 import { createClient } from '@/lib/supabase/client'
 import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import { formatKRW, formatPercent } from '@/lib/utils'
@@ -31,8 +32,16 @@ interface AccountCashComparison {
 export default function ComparePage() {
   const queryClient = useQueryClient()
   const supabase = createClient()
-  const [filterDiffOnly, setFilterDiffOnly] = useState(false)
-  const [selectedCurrency, setSelectedCurrency] = useState<'전체' | '원화' | '외화'>('전체')
+  const [compareUi, setCompareUi] = useCompareUiStore()
+  const filterDiffOnly = compareUi.filterDiffOnly
+  const setFilterDiffOnly = (v: boolean | ((prev: boolean) => boolean)) =>
+    setCompareUi((prev) => ({
+      ...prev,
+      filterDiffOnly: typeof v === 'function' ? v(prev.filterDiffOnly) : v,
+    }))
+  const selectedCurrency = compareUi.selectedCurrency
+  const setSelectedCurrency = (c: '전체' | '원화' | '외화') => setCompareUi({ selectedCurrency: c })
+  useRestoreScrollPosition('/compare')
 
   useRegisterAgentPageContext({
     route: '/compare',

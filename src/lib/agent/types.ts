@@ -1,3 +1,5 @@
+export type AgentRuntimeMode = 'desktop' | 'web'
+
 export interface DesktopAgentConfig {
   baseUrl: string
   token: string
@@ -39,6 +41,7 @@ export interface AgentAlertsSummary {
   count: number
   alerts: AgentAlertItem[]
   available: boolean
+  checked_at?: string | null
   error?: string
 }
 
@@ -63,6 +66,7 @@ export interface AgentSession {
   id: string
   title: string
   model: string
+  source?: 'desktop' | 'web' | string
   updated_at: string
   message_count: number
 }

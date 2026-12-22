@@ -1,6 +1,7 @@
 'use client'
 
 import { Fragment, useMemo, useState } from 'react'
+import { useAllocationUiStore } from '@/lib/stores/navigation-state'
 import { Card, CardBody } from '@/components/ui/card'
 import {
   AccountAllocationLike,
@@ -130,7 +131,10 @@ export function AccountMatrixTab({
 }: AccountMatrixTabProps) {
   const accountIpsRules = activeParams.accountIpsRules
   const nonPensionMortgageAccounts = activeParams.nonPensionMortgageAccounts
-  const [matrixViewMode, setMatrixViewMode] = useState<'combined' | 'deltaOnly'>('combined')
+  const [allocationUi, setAllocationUi] = useAllocationUiStore()
+  const matrixViewMode = allocationUi.matrixViewMode
+  const setMatrixViewMode = (m: 'combined' | 'deltaOnly') =>
+    setAllocationUi({ matrixViewMode: m })
   const [editingCell, setEditingCell] = useState<{
     rowKey: string
     rowLabel: string
@@ -141,7 +145,12 @@ export function AccountMatrixTab({
   } | null>(null)
   const [editInputVal, setEditInputVal] = useState('')
   const [editDeltaInputVal, setEditDeltaInputVal] = useState('')
-  const [step4Open, setStep4Open] = useState(true)
+  const step4Open = allocationUi.step4Open
+  const setStep4Open = (v: boolean | ((prev: boolean) => boolean)) =>
+    setAllocationUi((prev) => ({
+      ...prev,
+      step4Open: typeof v === 'function' ? v(prev.step4Open) : v,
+    }))
   const [saveDialogMode, setSaveDialogMode] = useState<'new' | 'saveAs' | null>(null)
   const [planNameInput, setPlanNameInput] = useState('')
   const [planMemoInput, setPlanMemoInput] = useState('')

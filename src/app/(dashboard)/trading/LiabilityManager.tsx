@@ -1,6 +1,7 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
+import { useLiabilityUiStore } from '@/lib/stores/navigation-state'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import {
@@ -21,22 +22,35 @@ const TX_TYPE_LABELS: Record<LiabilityTxType, string> = {
 
 export default function LiabilityManager() {
   const queryClient = useQueryClient()
+  const [liabUi, setLiabUi] = useLiabilityUiStore()
 
-  // 부채 종목 폼 상태
-  const [editLiabilityId, setEditLiabilityId] = useState<number | null>(null)
-  const [liabTitle, setLiabTitle] = useState('')
-  const [liabLender, setLiabLender] = useState('')
-  const [liabMaturityDate, setLiabMaturityDate] = useState('')
-  const [liabNote, setLiabNote] = useState('')
+  // 부채 종목 폼 상태 (sessionStorage 유지)
+  const editLiabilityId = liabUi.editLiabilityId
+  const setEditLiabilityId = (v: number | null) => setLiabUi({ editLiabilityId: v })
+  const liabTitle = liabUi.liabTitle
+  const setLiabTitle = (v: string) => setLiabUi({ liabTitle: v })
+  const liabLender = liabUi.liabLender
+  const setLiabLender = (v: string) => setLiabUi({ liabLender: v })
+  const liabMaturityDate = liabUi.liabMaturityDate
+  const setLiabMaturityDate = (v: string) => setLiabUi({ liabMaturityDate: v })
+  const liabNote = liabUi.liabNote
+  const setLiabNote = (v: string) => setLiabUi({ liabNote: v })
 
-  // 부채 거래 폼 상태
-  const [editTxId, setEditTxId] = useState<number | null>(null)
-  const [txLiabilityId, setTxLiabilityId] = useState<number | ''>('')
-  const [txDate, setTxDate] = useState(format(new Date(), 'yyyy-MM-dd'))
-  const [txType, setTxType] = useState<LiabilityTxType>('drawdown')
-  const [txAmount, setTxAmount] = useState<number>(0)
-  const [txNote, setTxNote] = useState('')
-  const [filterLiabilityId, setFilterLiabilityId] = useState<string>('ALL')
+  // 부채 거래 폼 상태 (sessionStorage 유지)
+  const editTxId = liabUi.editTxId
+  const setEditTxId = (v: number | null) => setLiabUi({ editTxId: v })
+  const txLiabilityId = liabUi.txLiabilityId
+  const setTxLiabilityId = (v: number | '') => setLiabUi({ txLiabilityId: v })
+  const txDate = liabUi.txDate
+  const setTxDate = (v: string) => setLiabUi({ txDate: v })
+  const txType = liabUi.txType as LiabilityTxType
+  const setTxType = (v: LiabilityTxType) => setLiabUi({ txType: v })
+  const txAmount = liabUi.txAmount
+  const setTxAmount = (v: number) => setLiabUi({ txAmount: v })
+  const txNote = liabUi.txNote
+  const setTxNote = (v: string) => setLiabUi({ txNote: v })
+  const filterLiabilityId = liabUi.filterLiabilityId
+  const setFilterLiabilityId = (v: string) => setLiabUi({ filterLiabilityId: v })
 
   const { data: liabRes, isLoading: isLiabLoading } = useQuery({
     queryKey: ['liabilities'],

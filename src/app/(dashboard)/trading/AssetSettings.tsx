@@ -67,6 +67,7 @@ import {
 import {
   useAssetSettingsStore,
   useAssetSettingsOnlyHeldStore,
+  useAssetTagUiStore,
   resetAssetSettingsForm,
 } from '@/lib/stores/navigation-state'
 import { useAgent } from '@/contexts/AgentContext'
@@ -94,9 +95,10 @@ function formatYyMm(dateStr: string): string {
 
 export default function AssetSettingsPage() {
   const queryClient = useQueryClient()
-  const { isDesktopAvailable, launchModule, prefillPrompt } = useAgent()
+  const { isAgentAvailable, launchModule, prefillPrompt } = useAgent()
   const [form, setAssetSettingsForm] = useAssetSettingsStore()
   const [onlyHeld, setOnlyHeld] = useAssetSettingsOnlyHeldStore()
+  const [tagUi, setTagUi] = useAssetTagUiStore()
   const todayStr = useMemo(() => getKstTodayStrLocal(), [])
   const scdCardRef = useRef<HTMLDivElement | null>(null)
   const {
@@ -115,8 +117,13 @@ export default function AssetSettingsPage() {
     maturityDate,
   } = form
 
-  // SCD Type 2 분류 이력·예약 상태 (기본 접힘)
-  const [scdExpanded, setScdExpanded] = useState(false)
+  // SCD Type 2 분류 이력·예약 상태 (기본 접힘 · sessionStorage 유지)
+  const scdExpanded = tagUi.scdExpanded
+  const setScdExpanded = (v: boolean | ((prev: boolean) => boolean)) =>
+    setTagUi((prev) => ({
+      ...prev,
+      scdExpanded: typeof v === 'function' ? v(prev.scdExpanded) : v,
+    }))
   const [scdTicker, setScdTicker] = useState('')
   const [scdEffectiveFrom, setScdEffectiveFrom] = useState(() => getNextYearJan1(getKstTodayStrLocal()))
   const [scdClass, setScdClass] = useState('')
@@ -125,14 +132,21 @@ export default function AssetSettingsPage() {
   const [scdReason, setScdReason] = useState('')
   const [scdConfirmMidYear, setScdConfirmMidYear] = useState(false)
 
-  // 비파괴 보조 태그 편집 상태 (asset_strategy_tags)
-  const [tagTicker, setTagTicker] = useState('')
-  const [tagAssetName, setTagAssetName] = useState('')
-  const [strategyRole, setStrategyRole] = useState<StrategyRole>('core')
-  const [factorCluster, setFactorCluster] = useState('')
-  const [economicCurrency, setEconomicCurrency] = useState('KRW')
-  const [isPensionSafeOverride, setIsPensionSafeOverride] = useState(false)
-  const [equityBetaOverride, setEquityBetaOverride] = useState('')
+  // 비파괴 보조 태그 편집 상태 (asset_strategy_tags · sessionStorage 유지)
+  const tagTicker = tagUi.tagTicker
+  const setTagTicker = (v: string) => setTagUi({ tagTicker: v })
+  const tagAssetName = tagUi.tagAssetName
+  const setTagAssetName = (v: string) => setTagUi({ tagAssetName: v })
+  const strategyRole = tagUi.strategyRole as StrategyRole
+  const setStrategyRole = (v: StrategyRole) => setTagUi({ strategyRole: v })
+  const factorCluster = tagUi.factorCluster
+  const setFactorCluster = (v: string) => setTagUi({ factorCluster: v })
+  const economicCurrency = tagUi.economicCurrency
+  const setEconomicCurrency = (v: string) => setTagUi({ economicCurrency: v })
+  const isPensionSafeOverride = tagUi.isPensionSafeOverride
+  const setIsPensionSafeOverride = (v: boolean) => setTagUi({ isPensionSafeOverride: v })
+  const equityBetaOverride = tagUi.equityBetaOverride
+  const setEquityBetaOverride = (v: string) => setTagUi({ equityBetaOverride: v })
   const [draftSourceType, setDraftSourceType] = useState<'manual' | 'agent_research'>('manual')
   const [draftBanner, setDraftBanner] = useState<{
     tickerCode: string
@@ -1213,7 +1227,7 @@ export default function AssetSettingsPage() {
           }
           subtitle="원장 세부자산군2 및 return 테이블을 수정하지 않고 종목코드 기준 공유 태그로 Core/Satellite, 15개 직교 팩터, 연금 안전자산 특례를 관리합니다"
           action={
-            isDesktopAvailable ? (
+            isAgentAvailable ? (
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"

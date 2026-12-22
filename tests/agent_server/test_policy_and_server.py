@@ -12,6 +12,11 @@ from agent_server.server import create_app
 from agent_server.tools.portfolio_db import ALLOWED_READ_TABLES, query_portfolio_db, validate_readonly_sql
 
 
+@pytest.fixture(autouse=True)
+def _disable_supabase_in_tests(monkeypatch):
+    monkeypatch.setenv("AGENT_DISABLE_SUPABASE", "1")
+
+
 @pytest.fixture
 def sample_cfg(tmp_path: Path) -> AgentRuntimeConfig:
     proj = tmp_path / "my_asset_js"
@@ -201,7 +206,13 @@ def test_sidecar_reloads_external_sessions_index_updates(sample_cfg: AgentRuntim
 
     listed = client.get("/sessions", headers=headers)
     assert listed.status_code == 200
-    assert any(s["id"] == ext_sid and s["message_count"] == 2 for s in listed.json())
+    assert any(s["id"] == ext_sid and s["message_count"] == 2 and s["model"] == "gemini-helium-medium" for s in listed.json())
+
+    health = client.get("/health")
+    assert health.status_code == 200
+    model_ids = [m["id"] for m in health.json()["models"]]
+    assert "gemini-helium-medium" in model_ids
+    assert all("hydrogen" not in mid for mid in model_ids)
 
     msgs = client.get(f"/sessions/{ext_sid}/messages", headers=headers)
     assert msgs.status_code == 200

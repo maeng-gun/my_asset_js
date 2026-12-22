@@ -1,7 +1,8 @@
 'use client'
 
-import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useLiquidityUiStore } from '@/lib/stores/navigation-state'
+import { useRestoreScrollPosition } from '@/hooks/useRestoreScrollPosition'
 import { Tabs, TabItem } from '@/components/ui/tabs'
 import {
   getActiveParameterBundle,
@@ -30,8 +31,12 @@ const TABS: TabItem[] = [
 ]
 
 export default function LiquidityPage() {
-  const [activeTab, setActiveTab] = useState('overview')
-  const [horizonMonths, setHorizonMonths] = useState<12 | 24 | 36>(12)
+  const [liquidityUi, setLiquidityUi] = useLiquidityUiStore()
+  const activeTab = liquidityUi.activeTab
+  const setActiveTab = (tab: string) => setLiquidityUi({ activeTab: tab })
+  const horizonMonths = liquidityUi.horizonMonths
+  const setHorizonMonths = (m: 12 | 24 | 36) => setLiquidityUi({ horizonMonths: m })
+  useRestoreScrollPosition(`/liquidity::${activeTab}`)
 
   useRegisterAgentPageContext({
     route: '/liquidity',

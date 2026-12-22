@@ -1,7 +1,8 @@
 'use client'
 
-import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useDashboardUiStore } from '@/lib/stores/navigation-state'
+import { useRestoreScrollPosition } from '@/hooks/useRestoreScrollPosition'
 import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import { formatKRW, formatPercent } from '@/lib/utils'
@@ -21,7 +22,10 @@ import { LatestPortfolioSummary } from '@/lib/engine/types'
 import { useRegisterAgentPageContext } from '@/hooks/useRegisterAgentPageContext'
 
 export default function DashboardPage() {
-  const [scheduleTab, setScheduleTab] = useState<'all' | 'inflow' | 'maturity'>('all')
+  const [dashboardUi, setDashboardUi] = useDashboardUiStore()
+  const scheduleTab = dashboardUi.scheduleTab
+  const setScheduleTab = (tab: 'all' | 'inflow' | 'maturity') => setDashboardUi({ scheduleTab: tab })
+  useRestoreScrollPosition('/dashboard')
 
   const startDate = `${new Date().getFullYear() - 1}-12-31`
   const todayStr = format(new Date(), 'yyyy-MM-dd')

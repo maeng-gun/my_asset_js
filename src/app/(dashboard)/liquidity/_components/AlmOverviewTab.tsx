@@ -1,6 +1,7 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
+import { useLiquidityUiStore } from '@/lib/stores/navigation-state'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
 import {
@@ -51,10 +52,15 @@ export function AlmOverviewTab({
   bondMaturityMap,
   onGoToScheduleTab,
 }: AlmOverviewTabProps) {
-  const [projectionMode, setProjectionMode] = useState<'net' | 'gross'>('net')
-  const [pessRatePct, setPessRatePct] = useState(4.0)
-  const [baseRatePct, setBaseRatePct] = useState(6.5)
-  const [optRatePct, setOptRatePct] = useState(8.5)
+  const [liquidityUi, setLiquidityUi] = useLiquidityUiStore()
+  const projectionMode = liquidityUi.projectionMode
+  const setProjectionMode = (m: 'net' | 'gross') => setLiquidityUi({ projectionMode: m })
+  const pessRatePct = liquidityUi.pessRatePct
+  const setPessRatePct = (v: number) => setLiquidityUi({ pessRatePct: v })
+  const baseRatePct = liquidityUi.baseRatePct
+  const setBaseRatePct = (v: number) => setLiquidityUi({ baseRatePct: v })
+  const optRatePct = liquidityUi.optRatePct
+  const setOptRatePct = (v: number) => setLiquidityUi({ optRatePct: v })
 
   const accountAllo = useMemo(
     () => ((summary?.account_allocation || []) as unknown) as AccountAllocationLike[],

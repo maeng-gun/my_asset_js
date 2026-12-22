@@ -1,7 +1,8 @@
 'use client'
 
-import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useProfitUiStore } from '@/lib/stores/navigation-state'
+import { useRestoreScrollPosition } from '@/hooks/useRestoreScrollPosition'
 import { Card, CardHeader, CardBody } from '@/components/ui/card'
 import { Tabs, TabItem } from '@/components/ui/tabs'
 import { EChartsWrapper } from '@/components/charts/echarts-wrapper'
@@ -41,11 +42,14 @@ const TABS: TabItem[] = [
 ]
 
 export default function ProfitPage() {
-  const [activeTab, setActiveTab] = useState('total')
-  const [startDate, setStartDate] = useState(
-    `${new Date().getFullYear() - 1}-12-31`
-  )
-  const [endDate, setEndDate] = useState(format(new Date(), 'yyyy-MM-dd'))
+  const [profitUi, setProfitUi] = useProfitUiStore()
+  const activeTab = profitUi.activeTab
+  const setActiveTab = (tab: string) => setProfitUi({ activeTab: tab })
+  const startDate = profitUi.startDate
+  const setStartDate = (d: string) => setProfitUi({ startDate: d })
+  const endDate = profitUi.endDate
+  const setEndDate = (d: string) => setProfitUi({ endDate: d })
+  useRestoreScrollPosition(`/profit::${activeTab}`)
 
   useRegisterAgentPageContext({
     route: '/profit',

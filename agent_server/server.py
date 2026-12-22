@@ -23,6 +23,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from .agent_manager import AgentSessionManager
 from .config_loader import AgentRuntimeConfig, load_agent_config
+from .supabase_store import SupabaseAgentStore, _normalize_alerts_result
 from .tools.portfolio_db import _ensure_cio_engine_on_path
 
 
@@ -214,10 +215,21 @@ def create_app(
 ) -> FastAPI:
     runtime_cfg = cfg or load_agent_config()
     expected_token = token or os.getenv("DESKTOP_AGENT_TOKEN") or secrets.token_urlsafe(32)
-    manager = AgentSessionManager(runtime_cfg, acp_command_override=acp_command_override)
+    store = SupabaseAgentStore(
+        project_root=runtime_cfg.project_root,
+        enabled=False if acp_command_override is not None else None,
+    )
+    manager = AgentSessionManager(runtime_cfg, acp_command_override=acp_command_override, store=store)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        if store.enabled:
+            async def _sync_guide_bg() -> None:
+                try:
+                    await asyncio.to_thread(store.sync_guide_snapshot)
+                except Exception:
+                    pass
+            asyncio.create_task(_sync_guide_bg())
         yield
         await manager.shutdown()
 
@@ -252,9 +264,9 @@ def create_app(
     @app.get("/health")
     async def health() -> dict[str, Any]:
         models = [
-            {"id": "gemini-4-hydrogen-low", "label": "Hydrogen Low", "tier": "pro"},
-            {"id": "gemini-4-hydrogen-medium", "label": "Hydrogen Medium", "tier": "pro"},
-            {"id": "gemini-4-hydrogen-high", "label": "Hydrogen High", "tier": "pro"},
+            {"id": "gemini-helium-low", "label": "Helium Low", "tier": "pro"},
+            {"id": "gemini-helium-medium", "label": "Helium Medium", "tier": "pro"},
+            {"id": "gemini-helium-high", "label": "Helium High", "tier": "pro"},
             {"id": "gemini-4-neon-low", "label": "Neon Low", "tier": "flash"},
             {"id": "gemini-4-neon-medium", "label": "Neon Medium", "tier": "flash"},
             {"id": "gemini-4-neon-high", "label": "Neon High", "tier": "flash"},
@@ -347,31 +359,18 @@ def create_app(
     def alerts_summary() -> dict[str, Any]:
         cio_engine = _ensure_cio_engine_on_path(runtime_cfg.project_root)
         if cio_engine is None or not hasattr(cio_engine, "run_alerts"):
-            return {"count": 0, "alerts": [], "available": False}
+            return {"count": 0, "alerts": [], "available": False, "checked_at": datetime.now(timezone.utc).isoformat()}
         try:
             res = cio_engine.run_alerts()
-            summary = res.get("summary", {}) if isinstance(res, dict) else {}
-            tables = res.get("tables", []) if isinstance(res, dict) else []
-            rows = tables[0].get("rows", []) if tables else []
-            sev_rank = {"Critical": 0, "Warning": 1, "Info": 2}
-            normalized = []
-            for r in rows:
-                sev = str(r.get("심각도") or r.get("severity") or "Info")
-                normalized.append(
-                    {
-                        "severity": sev,
-                        "category": str(r.get("영역") or r.get("category") or "기타"),
-                        "title": str(r.get("경보제목") or r.get("title") or ""),
-                        "detail": str(r.get("상세내용") or r.get("detail") or r.get("message") or ""),
-                        "route": str(r.get("추천화면") or r.get("route") or ""),
-                        "tab": str(r.get("추천탭") or r.get("tab") or ""),
-                    }
-                )
-            normalized.sort(key=lambda a: (sev_rank.get(a["severity"], 9), a["category"], a["title"]))
-            count = int(summary.get("total_alerts") or summary.get("alert_count") or len(normalized))
-            return {"count": count, "alerts": normalized, "summary": summary, "available": True}
+            payload = _normalize_alerts_result(res)
+            if store.enabled and payload.get("available"):
+                try:
+                    store.upsert_runtime_snapshot("alerts_summary", payload)
+                except Exception:
+                    pass
+            return payload
         except Exception as exc:
-            return {"count": 0, "alerts": [], "available": False, "error": str(exc)}
+            return {"count": 0, "alerts": [], "available": False, "error": str(exc), "checked_at": datetime.now(timezone.utc).isoformat()}
 
     @app.get("/sessions")
     async def list_sessions() -> list[dict[str, Any]]:
@@ -396,7 +395,7 @@ def create_app(
 
     @app.post("/chat/stream")
     async def chat_stream(req: ChatStreamReq):
-        if req.session_id not in manager._sessions:
+        if not manager.has_session(req.session_id):
             raise HTTPException(status_code=404, detail="Session not found")
 
         async def event_generator():

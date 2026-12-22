@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import { useInvestmentUiStore } from '@/lib/stores/navigation-state'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Card, CardBody, CardHeader } from '@/components/ui/card'
 import {
@@ -46,7 +47,9 @@ export function RiskParametersSubTab() {
     () => parameterSets.find((s) => s.status === 'active') ?? parameterSets[0] ?? null,
     [parameterSets]
   )
-  const [selectedSetId, setSelectedSetId] = useState<number | null>(null)
+  const [investmentUi, setInvestmentUi] = useInvestmentUiStore()
+  const selectedSetId = investmentUi.riskParamSetId
+  const setSelectedSetId = (id: number | null) => setInvestmentUi({ riskParamSetId: id })
   const targetSetId = selectedSetId ?? activeSet?.id ?? null
 
   const { data: setDetail } = useQuery({

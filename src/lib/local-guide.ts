@@ -1,5 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { createClient } from '@/lib/supabase/server'
+import { TABLES } from '@/lib/supabase/tables'
 
 const RELATIVE_CATALOG_PARTS = '.agents|skills|portfolio_cio|docs|guide_catalog.json'
 const RELATIVE_ALERTS_PARTS = '.agents|skills|portfolio_cio|references|alert_rules.json'
@@ -222,5 +224,48 @@ export function loadLocalGuidePayload(): LocalGuidePayload | null {
     alertRules,
     accountTaxMeta,
     taggedTickersCount: rawTags?.tickers ? Object.keys(rawTags.tickers).length : 0,
+  }
+}
+
+/**
+ * 로컬 JSON 우선 -> Supabase cio_runtime_snapshots('guide_payload') 폴백으로
+ * 데스크톱과 Vercel 배포 환경 모두에서 CIO 가이드 페이로드를 로드합니다.
+ */
+export async function loadGuidePayload(): Promise<LocalGuidePayload | null> {
+  const local = loadLocalGuidePayload()
+  if (local) return local
+
+  try {
+    const supabase = await createClient()
+    const { data, error } = await supabase
+      .from(TABLES.cio_runtime_snapshots)
+      .select('payload')
+      .eq('key', 'guide_payload')
+      .maybeSingle()
+
+    if (error || !data?.payload) return null
+    const payload = data.payload as LocalGuidePayload
+    if (!payload?.catalog || !Array.isArray(payload.catalog.sections)) return null
+    return payload
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 로컬 또는 Supabase 스냅샷에 CIO 가이드 데이터가 존재하는지 확인합니다.
+ */
+export async function isGuideAvailable(): Promise<boolean> {
+  if (isLocalGuideAvailable()) return true
+  try {
+    const supabase = await createClient()
+    const { data, error } = await supabase
+      .from(TABLES.cio_runtime_snapshots)
+      .select('key')
+      .eq('key', 'guide_payload')
+      .maybeSingle()
+    return !error && Boolean(data?.key)
+  } catch {
+    return false
   }
 }
