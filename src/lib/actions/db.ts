@@ -23,6 +23,7 @@ import {
   FactorPillarCode,
   FactorWeightDraft,
   LtcmaModelInputs,
+  MAJOR_9_KEYS,
   Major9Key,
   PolicyPeriodType,
   RebalancingExecutionPlanRow,
@@ -739,6 +740,12 @@ export async function upsertAllocationPolicy(input: UpsertAllocationPolicyInput)
   const weightSum = sumWeights9(input.weights9)
   if (Math.abs(weightSum - 100) > 0.05) {
     throw new Error(`${input.policyType} 비중 합계가 100.00%여야 합니다. (현재 ${weightSum.toFixed(2)}%)`)
+  }
+  const negativeKey = MAJOR_9_KEYS.find((k) => (Number(input.weights9[k]) || 0) < -1e-6)
+  if (negativeKey) {
+    throw new Error(
+      `${input.policyType}의 ${negativeKey} 비중(${Number(input.weights9[negativeKey]).toFixed(2)}%)은 0% 미만일 수 없습니다.`
+    )
   }
 
   // Overlap check against existing policies of the same policy_type

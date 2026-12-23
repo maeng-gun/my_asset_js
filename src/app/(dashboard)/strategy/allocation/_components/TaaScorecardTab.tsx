@@ -15,7 +15,10 @@ import {
   buildPeriodPreset,
   computeEquityEqBeta,
   formatPolicyPeriodLabel,
+  sumNonCashWeights8,
   sumWeights9,
+  updateWeightWithCashResidual,
+  withResidualCashWeight9,
 } from '@/lib/engine/alm-tpa-types'
 import {
   AllocationParameterBundle,
@@ -139,10 +142,15 @@ export function TaaScorecardTab({
     return `${sign}${fmtMoney(val, withUnit)}`
   }
 
-  const taaSum = useMemo(() => Number(sumWeights9(taaWeights).toFixed(2)), [taaWeights])
+  const effectiveTaaWeights = useMemo(() => withResidualCashWeight9(taaWeights), [taaWeights])
+  const taaNonCashSum = useMemo(() => sumNonCashWeights8(effectiveTaaWeights), [effectiveTaaWeights])
+  const taaCashPct = effectiveTaaWeights.현금성자산
+  const isTaaCashNegative = taaCashPct < -1e-6
+  const taaSum = useMemo(() => Number(sumWeights9(effectiveTaaWeights).toFixed(2)), [effectiveTaaWeights])
+  const canSaveTaa = !isSaving && Math.abs(taaSum - 100) <= 0.05 && !isTaaCashNegative
   const taaBeta = useMemo(
-    () => computeEquityEqBeta(taaWeights, activeParams.betaEqMap),
-    [taaWeights, activeParams.betaEqMap]
+    () => computeEquityEqBeta(effectiveTaaWeights, activeParams.betaEqMap),
+    [effectiveTaaWeights, activeParams.betaEqMap]
   )
   const refBetaEqPct = useMemo(
     () => computeEquityEqBeta(refWeights, activeParams.betaEqMap),
@@ -150,7 +158,7 @@ export function TaaScorecardTab({
   )
   const taaRisk = useMemo(
     () =>
-      evaluateTpaRiskMetrics(taaWeights, refWeights, activeParams, {
+      evaluateTpaRiskMetrics(effectiveTaaWeights, refWeights, activeParams, {
         ltcmaOverride: ltcmaInputs,
         targetBetaEqPct: refBetaEqPct,
         betaTolerancePct: activeParams.guardrails.taaBetaTolPct,
@@ -159,12 +167,12 @@ export function TaaScorecardTab({
         enforcePolicy: carveOutSummary?.enforcePolicy,
         carveOutEnabled: carveOutSummary?.carveOutEnabled,
       }),
-    [taaWeights, refWeights, refBetaEqPct, activeParams, ltcmaInputs, carveOutSummary]
+    [effectiveTaaWeights, refWeights, refBetaEqPct, activeParams, ltcmaInputs, carveOutSummary]
   )
 
   const corridors = useMemo(
-    () => evaluateCorridors(currentWeights, taaWeights, corridorRule),
-    [currentWeights, taaWeights, corridorRule]
+    () => evaluateCorridors(currentWeights, effectiveTaaWeights, corridorRule),
+    [currentWeights, effectiveTaaWeights, corridorRule]
   )
 
   const handleComputeFromScorecard = (useManual = false) => {
@@ -176,7 +184,7 @@ export function TaaScorecardTab({
       refWeightsOverride: refWeights,
       targetBetaEqPct: refBetaEqPct,
     })
-    setTaaWeights(res.weights9)
+    setTaaWeights(withResidualCashWeight9(res.weights9))
     toast.success(
       `4축 스코어카드 기반 TAA 산출 완료 (β_eq ${res.riskMetrics.equityEqBetaPct}%, E[R] ${res.riskMetrics.expectedReturnPct}%)`
     )
@@ -258,12 +266,12 @@ export function TaaScorecardTab({
         {
           name: '3층 TAA',
           type: 'bar',
-          data: MAJOR_9_KEYS.map((k) => Number((taaWeights[k] || 0).toFixed(2))),
+          data: MAJOR_9_KEYS.map((k) => Number((effectiveTaaWeights[k] || 0).toFixed(2))),
           itemStyle: { color: '#38bdf8', borderRadius: [3, 3, 0, 0] },
         },
       ],
     }
-  }, [currentWeights, refWeights, saaWeights, taaWeights])
+  }, [currentWeights, refWeights, saaWeights, effectiveTaaWeights])
 
   const tradeChartOption = useMemo(() => {
     const categories = MAJOR_9_ASSETS.map((m) => m.shortLabel)
@@ -271,7 +279,7 @@ export function TaaScorecardTab({
       Math.round((currentTotalEval * ((saaWeights[k] || 0) / 100) - (currentAmounts[k] || 0)) / 10_000)
     )
     const taaTrades = MAJOR_9_KEYS.map((k) =>
-      Math.round((currentTotalEval * ((taaWeights[k] || 0) / 100) - (currentAmounts[k] || 0)) / 10_000)
+      Math.round((currentTotalEval * ((effectiveTaaWeights[k] || 0) / 100) - (currentAmounts[k] || 0)) / 10_000)
     )
 
     return {
@@ -313,7 +321,7 @@ export function TaaScorecardTab({
         },
       ],
     }
-  }, [currentTotalEval, currentAmounts, saaWeights, taaWeights])
+  }, [currentTotalEval, currentAmounts, saaWeights, effectiveTaaWeights])
 
   const taaBetaTolPct = activeParams.guardrails.taaBetaTolPct
   const betaLow = Number((refBetaEqPct - taaBetaTolPct).toFixed(1))
@@ -494,7 +502,7 @@ export function TaaScorecardTab({
               )}
               <button
                 onClick={onSaveTaaPolicy}
-                disabled={isSaving || Math.abs(taaSum - 100) > 0.05}
+                disabled={!canSaveTaa}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
@@ -534,7 +542,7 @@ export function TaaScorecardTab({
                     policyEvent: 0,
                     manualTilts: undefined,
                   })
-                  setTaaWeights({ ...saaWeights })
+                  setTaaWeights(withResidualCashWeight9({ ...saaWeights }))
                   toast.success('스코어카드를 중립(0)으로 초기화했습니다.')
                 }}
                 className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300"
@@ -614,12 +622,14 @@ export function TaaScorecardTab({
               </span>
               <span
                 className={`px-2.5 py-1 rounded-lg border ${
-                  Math.abs(taaSum - 100) < 0.05
+                  !isTaaCashNegative
                     ? 'bg-emerald-950/40 text-emerald-300 border-emerald-700/40'
                     : 'bg-rose-950/40 text-rose-300 border-rose-700/40'
                 }`}
               >
-                합계: {taaSum.toFixed(2)}%
+                {!isTaaCashNegative
+                  ? `합계: ${taaSum.toFixed(2)}% (현금성 잔여 ${taaCashPct.toFixed(2)}%)`
+                  : `8대 초과: ${taaNonCashSum.toFixed(2)}% (현금성 ${taaCashPct.toFixed(2)}% · 저장 불가)`}
               </span>
             </div>
           </div>
@@ -635,7 +645,7 @@ export function TaaScorecardTab({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => {
-                  setTaaWeights({ ...saaWeights })
+                  setTaaWeights(withResidualCashWeight9({ ...saaWeights }))
                   toast.success('SAA 비중을 TAA에 그대로 복사했습니다.')
                 }}
                 className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300"
@@ -650,7 +660,7 @@ export function TaaScorecardTab({
               </button>
               <button
                 onClick={onSaveTaaPolicy}
-                disabled={isSaving || Math.abs(taaSum - 100) > 0.05}
+                disabled={!canSaveTaa}
                 className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-950/40 disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" /> [{taaForm.periodLabel}] TAA 정책 저장
@@ -684,7 +694,7 @@ export function TaaScorecardTab({
                 const curAmt = currentAmounts[asset.key] || 0
                 const curPct = currentWeights[asset.key] || 0
                 const saaPct = saaWeights[asset.key] || 0
-                const taaPct = taaWeights[asset.key] || 0
+                const taaPct = effectiveTaaWeights[asset.key] || 0
                 const tilt = taaPct - saaPct
                 const corr = corridors[idx]
                 const targetAmt = currentTotalEval * (taaPct / 100)
@@ -707,42 +717,63 @@ export function TaaScorecardTab({
                     </td>
                     <td className="py-2.5 px-3 text-right text-sky-400">{saaPct.toFixed(2)}%</td>
                     <td className="py-2 px-3 bg-emerald-950/10">
-                      <div className="flex items-center justify-center gap-1 font-sans">
-                        <button
-                          onClick={() =>
-                            setTaaWeights((prev) => ({
-                              ...prev,
-                              [asset.key]: Math.max(0, Number(((prev[asset.key] || 0) - 0.5).toFixed(2))),
-                            }))
-                          }
-                          className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
-                        >
-                          -
-                        </button>
-                        <input
-                          type="number"
-                          step={0.5}
-                          min={0}
-                          max={100}
-                          value={taaPct}
-                          onChange={(e) => {
-                            const v = Math.max(0, Math.min(100, parseFloat(e.target.value) || 0))
-                            setTaaWeights((prev) => ({ ...prev, [asset.key]: v }))
-                          }}
-                          className="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-center text-xs font-mono text-emerald-300 font-bold"
-                        />
-                        <button
-                          onClick={() =>
-                            setTaaWeights((prev) => ({
-                              ...prev,
-                              [asset.key]: Math.min(100, Number(((prev[asset.key] || 0) + 0.5).toFixed(2))),
-                            }))
-                          }
-                          className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
-                        >
-                          +
-                        </button>
-                      </div>
+                      {asset.key === '현금성자산' ? (
+                        <div className="flex flex-col items-center justify-center leading-tight">
+                          <span
+                            className={`font-mono text-xs font-bold ${
+                              isTaaCashNegative ? 'text-rose-400' : 'text-amber-300'
+                            }`}
+                          >
+                            {taaPct.toFixed(2)}%
+                          </span>
+                          <span
+                            className={`text-[10px] font-sans ${
+                              isTaaCashNegative ? 'text-rose-400 font-semibold' : 'text-slate-400'
+                            }`}
+                            title="100%에서 나머지 8대 자산 비중 합계를 차감한 자동 잔여 비중"
+                          >
+                            {isTaaCashNegative ? '잔여 부족 (8대 초과)' : '잔여 자동 (100%-8대)'}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-center gap-1 font-sans">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTaaWeights((prev) =>
+                                updateWeightWithCashResidual(prev, asset.key, (prev[asset.key] || 0) - 0.5)
+                              )
+                            }
+                            className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
+                          >
+                            -
+                          </button>
+                          <input
+                            type="number"
+                            step={0.5}
+                            min={0}
+                            max={100}
+                            value={taaPct}
+                            onChange={(e) => {
+                              const parsed = parseFloat(e.target.value)
+                              const v = Number.isFinite(parsed) ? parsed : 0
+                              setTaaWeights((prev) => updateWeightWithCashResidual(prev, asset.key, v))
+                            }}
+                            className="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-center text-xs font-mono text-emerald-300 font-bold"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTaaWeights((prev) =>
+                                updateWeightWithCashResidual(prev, asset.key, (prev[asset.key] || 0) + 0.5)
+                              )
+                            }
+                            className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
+                          >
+                            +
+                          </button>
+                        </div>
+                      )}
                     </td>
                     <td
                       className={`py-2.5 px-3 text-right ${
@@ -856,7 +887,7 @@ export function TaaScorecardTab({
       {carveOutSummary && (
         <LdiCarveOutVerificationPanel
           title="TAA 기준"
-          targetWeights9={taaWeights}
+          targetWeights9={effectiveTaaWeights}
           totalAssetsKrw={carveOutSummary.grossTotalEval}
           currentBufferKrw={carveOutSummary.currentBufferKrw}
           targetBufferKrw={carveOutSummary.targetBufferKrw}

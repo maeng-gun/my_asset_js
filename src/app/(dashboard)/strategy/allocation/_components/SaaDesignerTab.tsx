@@ -18,7 +18,10 @@ import {
   buildPeriodPreset,
   computeEquityEqBeta,
   formatPolicyPeriodLabel,
+  sumNonCashWeights8,
   sumWeights9,
+  updateWeightWithCashResidual,
+  withResidualCashWeight9,
 } from '@/lib/engine/alm-tpa-types'
 import {
   AllocationParameterBundle,
@@ -180,7 +183,12 @@ export function SaaDesignerTab({
     return `${sign}${fmtMoney(val)}`
   }
 
-  const saaSum = useMemo(() => Number(sumWeights9(saaWeights).toFixed(2)), [saaWeights])
+  const effectiveSaaWeights = useMemo(() => withResidualCashWeight9(saaWeights), [saaWeights])
+  const saaNonCashSum = useMemo(() => sumNonCashWeights8(effectiveSaaWeights), [effectiveSaaWeights])
+  const saaCashPct = effectiveSaaWeights.현금성자산
+  const isSaaCashNegative = saaCashPct < -1e-6
+  const saaSum = useMemo(() => Number(sumWeights9(effectiveSaaWeights).toFixed(2)), [effectiveSaaWeights])
+  const canSaveSaa = !isSaving && Math.abs(saaSum - 100) <= 0.05 && !isSaaCashNegative
   const refBetaEqPct = useMemo(
     () => computeEquityEqBeta(refWeights, activeParams.betaEqMap),
     [refWeights, activeParams.betaEqMap]
@@ -230,7 +238,7 @@ export function SaaDesignerTab({
 
   const saaRisk = useMemo(
     () =>
-      evaluateTpaRiskMetrics(saaWeights, refWeights, activeParams, {
+      evaluateTpaRiskMetrics(effectiveSaaWeights, refWeights, activeParams, {
         ltcmaOverride: ltcmaInputs,
         targetBetaEqPct: refBetaEqPct,
         betaTolerancePct: activeParams.guardrails.saaBetaTolPct,
@@ -242,7 +250,7 @@ export function SaaDesignerTab({
         carveOutEnabled: carveOutSummary?.carveOutEnabled,
         ...satelliteMetrics,
       }),
-    [saaWeights, refWeights, refBetaEqPct, activeParams, ltcmaInputs, satelliteMetrics, carveOutSummary]
+    [effectiveSaaWeights, refWeights, refBetaEqPct, activeParams, ltcmaInputs, satelliteMetrics, carveOutSummary]
   )
 
   const handleRunBlackLitterman = () => {
@@ -259,13 +267,13 @@ export function SaaDesignerTab({
   }
 
   const handleApplyBlToSaa = () => {
-    setSaaWeights({ ...blResult.roundedWeights9 })
+    setSaaWeights(withResidualCashWeight9({ ...blResult.roundedWeights9 }))
     toast.success('BL 최적화 비중(0.5%p 라운딩)을 SAA 편집표에 반영했습니다.')
   }
 
   const rcChartOption = useMemo(() => {
     const categories = MAJOR_9_ASSETS.map((a) => a.shortLabel)
-    const capData = MAJOR_9_KEYS.map((k) => Number((saaWeights[k] || 0).toFixed(2)))
+    const capData = MAJOR_9_KEYS.map((k) => Number((effectiveSaaWeights[k] || 0).toFixed(2)))
     const rcData = MAJOR_9_KEYS.map((k) => Number((saaRisk.riskContributionsPct[k] || 0).toFixed(2)))
 
     return {
@@ -307,7 +315,7 @@ export function SaaDesignerTab({
         },
       ],
     }
-  }, [saaWeights, saaRisk])
+  }, [effectiveSaaWeights, saaRisk])
 
   return (
     <div className="space-y-6">
@@ -719,12 +727,14 @@ export function SaaDesignerTab({
             <div className="flex items-center gap-2">
               <span
                 className={`font-mono font-bold px-2.5 py-0.5 rounded-full border ${
-                  Math.abs(saaSum - 100) < 0.05
+                  !isSaaCashNegative
                     ? 'bg-emerald-950/50 text-emerald-300 border-emerald-600/40'
                     : 'bg-rose-950/50 text-rose-300 border-rose-600/40'
                 }`}
               >
-                SAA 비중 합계: {saaSum.toFixed(2)}%
+                {!isSaaCashNegative
+                  ? `SAA 합계: ${saaSum.toFixed(2)}% (8대 ${saaNonCashSum.toFixed(2)}% + 현금성 ${saaCashPct.toFixed(2)}%)`
+                  : `8대 합계 초과: ${saaNonCashSum.toFixed(2)}% (현금성 잔여 ${saaCashPct.toFixed(2)}% · 저장 불가)`}
               </span>
               {saaForm.id !== null && (
                 <button
@@ -742,7 +752,7 @@ export function SaaDesignerTab({
               )}
               <button
                 onClick={onSaveSaaPolicy}
-                disabled={isSaving || Math.abs(saaSum - 100) > 0.05}
+                disabled={!canSaveSaa}
                 className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-50 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
@@ -771,7 +781,7 @@ export function SaaDesignerTab({
                 const curAmt = currentAmounts[asset.key] || 0
                 const curPct = currentWeights[asset.key] || 0
                 const blRaw = blResult.rawOptimalWeights9[asset.key] || 0
-                const saaPct = saaWeights[asset.key] || 0
+                const saaPct = effectiveSaaWeights[asset.key] || 0
                 const band = computeProportionalCorridor(saaPct, corridorRule)
                 const targetAmt = currentTotalEval * (saaPct / 100)
                 const tradeAmt = targetAmt - curAmt
@@ -798,42 +808,63 @@ export function SaaDesignerTab({
                     </td>
                     <td className="py-2.5 px-3 text-right text-purple-300">{blRaw.toFixed(2)}%</td>
                     <td className="py-2 px-3 bg-sky-950/10">
-                      <div className="flex items-center justify-center gap-1 font-sans">
-                        <button
-                          onClick={() =>
-                            setSaaWeights((prev) => ({
-                              ...prev,
-                              [asset.key]: Math.max(0, Number(((prev[asset.key] || 0) - 0.5).toFixed(2))),
-                            }))
-                          }
-                          className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
-                        >
-                          -
-                        </button>
-                        <input
-                          type="number"
-                          step={0.5}
-                          min={0}
-                          max={100}
-                          value={saaPct}
-                          onChange={(e) => {
-                            const v = Math.max(0, Math.min(100, parseFloat(e.target.value) || 0))
-                            setSaaWeights((prev) => ({ ...prev, [asset.key]: v }))
-                          }}
-                          className="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-center text-xs font-mono text-sky-300 font-bold"
-                        />
-                        <button
-                          onClick={() =>
-                            setSaaWeights((prev) => ({
-                              ...prev,
-                              [asset.key]: Math.min(100, Number(((prev[asset.key] || 0) + 0.5).toFixed(2))),
-                            }))
-                          }
-                          className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
-                        >
-                          +
-                        </button>
-                      </div>
+                      {asset.key === '현금성자산' ? (
+                        <div className="flex flex-col items-center justify-center leading-tight">
+                          <span
+                            className={`font-mono text-xs font-bold ${
+                              isSaaCashNegative ? 'text-rose-400' : 'text-amber-300'
+                            }`}
+                          >
+                            {saaPct.toFixed(2)}%
+                          </span>
+                          <span
+                            className={`text-[10px] font-sans ${
+                              isSaaCashNegative ? 'text-rose-400 font-semibold' : 'text-slate-400'
+                            }`}
+                            title="100%에서 나머지 8대 자산 비중 합계를 차감한 자동 잔여 비중"
+                          >
+                            {isSaaCashNegative ? '잔여 부족 (8대 초과)' : '잔여 자동 (100%-8대)'}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-center gap-1 font-sans">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSaaWeights((prev) =>
+                                updateWeightWithCashResidual(prev, asset.key, (prev[asset.key] || 0) - 0.5)
+                              )
+                            }
+                            className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
+                          >
+                            -
+                          </button>
+                          <input
+                            type="number"
+                            step={0.5}
+                            min={0}
+                            max={100}
+                            value={saaPct}
+                            onChange={(e) => {
+                              const parsed = parseFloat(e.target.value)
+                              const v = Number.isFinite(parsed) ? parsed : 0
+                              setSaaWeights((prev) => updateWeightWithCashResidual(prev, asset.key, v))
+                            }}
+                            className="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-center text-xs font-mono text-sky-300 font-bold"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSaaWeights((prev) =>
+                                updateWeightWithCashResidual(prev, asset.key, (prev[asset.key] || 0) + 0.5)
+                              )
+                            }
+                            className="w-5 h-5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center justify-center"
+                          >
+                            +
+                          </button>
+                        </div>
+                      )}
                     </td>
                     <td className="py-2.5 px-3 text-right text-slate-400">±{band.toFixed(2)}%p</td>
                     <td className="py-2.5 px-3 text-right text-slate-200">{fmtMoney(targetAmt)}</td>
@@ -985,7 +1016,7 @@ export function SaaDesignerTab({
       {carveOutSummary && (
         <LdiCarveOutVerificationPanel
           title="SAA 기준"
-          targetWeights9={saaWeights}
+          targetWeights9={effectiveSaaWeights}
           totalAssetsKrw={carveOutSummary.grossTotalEval}
           currentBufferKrw={carveOutSummary.currentBufferKrw}
           targetBufferKrw={carveOutSummary.targetBufferKrw}

@@ -56,6 +56,7 @@ import {
   normalizeMaturityBufferPolicy,
   normalizeWeights9,
   sumWeights9,
+  withResidualCashWeight9,
 } from '@/lib/engine/alm-tpa-types'
 import {
   computeCarveOutInvestmentAmounts,
@@ -1364,7 +1365,16 @@ export default function AllocationStrategyPage() {
       toast.error('활성화된 모델 파라미터 세트가 없어 저장할 수 없습니다.')
       return
     }
-    const saaSum = sumWeights9(saaWeights)
+    const normalizedSaaWeights = withResidualCashWeight9(saaWeights)
+    if ((normalizedSaaWeights.현금성자산 ?? 0) < -1e-6) {
+      toast.error(
+        `현금성자산 잔여 비중(${(normalizedSaaWeights.현금성자산 ?? 0).toFixed(
+          2
+        )}%)이 0% 이상이어야 저장할 수 있습니다. (8대 자산 합계가 100%를 초과했습니다.)`
+      )
+      return
+    }
+    const saaSum = sumWeights9(normalizedSaaWeights)
     if (Math.abs(saaSum - 100) > 0.05) {
       toast.error(`SAA 비중 합계(${saaSum.toFixed(2)}%)가 100.00%여야 저장할 수 있습니다.`)
       return
@@ -1382,11 +1392,11 @@ export default function AllocationStrategyPage() {
       }
       if (
         !bufferPolicy.carve_out_enabled &&
-        saaWeights.만기보유채권 + saaWeights.현금성자산 + 0.01 < nonPensionDebtFloorPct
+        normalizedSaaWeights.만기보유채권 + normalizedSaaWeights.현금성자산 + 0.01 < nonPensionDebtFloorPct
       ) {
         toast.error(
           `[저장 차단] SAA 만기보유채권+현금성 합계(${(
-            saaWeights.만기보유채권 + saaWeights.현금성자산
+            normalizedSaaWeights.만기보유채권 + normalizedSaaWeights.현금성자산
           ).toFixed(2)}%)가 만기부채 하한(${nonPensionDebtFloorPct.toFixed(2)}%)에 미달합니다.`
         )
         return
@@ -1403,7 +1413,7 @@ export default function AllocationStrategyPage() {
         endDate: saaForm.endDate,
         periodLabel: saaForm.periodLabel,
         parameterSetId: saaForm.parameterSetId ?? paramsToUse.domainSets.SAA.id,
-        weights9: saaWeights,
+        weights9: normalizedSaaWeights,
         corridorRule,
         betaEqMap: paramsToUse.betaEqMap,
         ltcmaInputs: ltcmaInputs ?? paramsToUse.ltcma,
@@ -1437,7 +1447,16 @@ export default function AllocationStrategyPage() {
       toast.error('활성화된 모델 파라미터 세트가 없어 저장할 수 없습니다.')
       return
     }
-    const taaSum = sumWeights9(taaWeights)
+    const normalizedTaaWeights = withResidualCashWeight9(taaWeights)
+    if ((normalizedTaaWeights.현금성자산 ?? 0) < -1e-6) {
+      toast.error(
+        `현금성자산 잔여 비중(${(normalizedTaaWeights.현금성자산 ?? 0).toFixed(
+          2
+        )}%)이 0% 이상이어야 저장할 수 있습니다. (8대 자산 합계가 100%를 초과했습니다.)`
+      )
+      return
+    }
+    const taaSum = sumWeights9(normalizedTaaWeights)
     if (Math.abs(taaSum - 100) > 0.05) {
       toast.error(`TAA 비중 합계(${taaSum.toFixed(2)}%)가 100.00%여야 저장할 수 있습니다.`)
       return
@@ -1455,11 +1474,11 @@ export default function AllocationStrategyPage() {
       }
       if (
         !bufferPolicy.carve_out_enabled &&
-        taaWeights.만기보유채권 + taaWeights.현금성자산 + 0.01 < nonPensionDebtFloorPct
+        normalizedTaaWeights.만기보유채권 + normalizedTaaWeights.현금성자산 + 0.01 < nonPensionDebtFloorPct
       ) {
         toast.error(
           `[저장 차단] TAA 만기보유채권+현금성 합계(${(
-            taaWeights.만기보유채권 + taaWeights.현금성자산
+            normalizedTaaWeights.만기보유채권 + normalizedTaaWeights.현금성자산
           ).toFixed(2)}%)가 만기부채 하한(${nonPensionDebtFloorPct.toFixed(2)}%)에 미달합니다.`
         )
         return
@@ -1476,7 +1495,7 @@ export default function AllocationStrategyPage() {
         endDate: taaForm.endDate,
         periodLabel: taaForm.periodLabel,
         parameterSetId: taaForm.parameterSetId ?? paramsToUse.domainSets.TAA.id,
-        weights9: taaWeights,
+        weights9: normalizedTaaWeights,
         corridorRule,
         betaEqMap: paramsToUse.betaEqMap,
         taaScorecard: scorecard,

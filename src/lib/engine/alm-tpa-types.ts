@@ -219,6 +219,46 @@ export function sumWeights9(weights: Weights9): number {
   return MAJOR_9_KEYS.reduce((acc, k) => acc + (Number(weights[k]) || 0), 0)
 }
 
+export const NON_CASH_8_KEYS = [
+  '선진국주식',
+  '신흥국주식',
+  '국내주식',
+  '귀금속',
+  '원자재',
+  '인컴자산',
+  '만기보유채권',
+  '시장형채권',
+] as const
+
+export function sumNonCashWeights8(weights: Weights9): number {
+  const sum = NON_CASH_8_KEYS.reduce((acc, k) => acc + (Number(weights[k]) || 0), 0)
+  return Number(sum.toFixed(2))
+}
+
+export function withResidualCashWeight9(weights: Weights9): Weights9 {
+  const out = normalizeWeights9(weights)
+  const nonCashSum = sumNonCashWeights8(out)
+  const rawCash = Number((100 - nonCashSum).toFixed(2))
+  out.현금성자산 = Math.abs(rawCash) < 1e-9 ? 0 : rawCash
+  return out
+}
+
+export function updateWeightWithCashResidual(
+  prev: Weights9,
+  key: Major9Key,
+  nextValue: number
+): Weights9 {
+  if (key === '현금성자산') {
+    return withResidualCashWeight9(prev)
+  }
+  const safeVal = Number.isFinite(nextValue) ? nextValue : 0
+  const clamped = Number(Math.max(0, Math.min(100, safeVal)).toFixed(2))
+  return withResidualCashWeight9({
+    ...prev,
+    [key]: clamped,
+  })
+}
+
 export function computeEquityEqBeta(
   weights: Weights9,
   betaEqMap: Record<Major9Key, number>
