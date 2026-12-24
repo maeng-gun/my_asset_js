@@ -357,7 +357,10 @@ export function AccountMatrixTab({
   ])
 
   const handleAutoBalanceAccountCash = (acct: string) => {
-    const cashRowKey = '현금성_현금_원화'
+    const isFx = Boolean(accountIpsRules[acct]?.fxOnly)
+    const cashSub1 = '현금'
+    const cashSub2 = isFx ? '외환' : '원화'
+    const cashRowKey = `현금성_${cashSub1}_${cashSub2}`
     let otherDeltas = 0
     for (const major of MAJOR_9_ASSETS) {
       for (const sub of major.subRows) {
@@ -378,17 +381,22 @@ export function AccountMatrixTab({
     }
 
     const cashFound = accountAllo.find(
-      (r) => r.자산군 === '현금성' && r.세부자산군 === '현금' && r.세부자산군2 === '원화'
+      (r) => r.자산군 === '현금성' && r.세부자산군 === cashSub1 && r.세부자산군2 === cashSub2
     )
     const currentCashVal = Number(cashFound?.[acct] ?? 0) || 0
-    const newCashTarget = currentCashVal - otherDeltas
+    const targetNetFlow = accountCashInfo.preTransfer[acct] ?? 0
+    const newCashTarget = currentCashVal + targetNetFlow - otherDeltas
     if (newCashTarget < 0) {
       toast.warning(
-        `[${acct}] 매수 금액이 계좌 내 현금보다 많아 잔고가 음수(${fmtMoney(newCashTarget, true)})가 됩니다.`
+        `[${acct}] 매수 금액이 가용 현금보다 많아 잔고가 음수(${fmtMoney(newCashTarget, true)})가 됩니다.`
       )
     }
     updateMatrixOverride(`${cashRowKey}_${acct}`, newCashTarget, currentCashVal)
-    toast.success(`[${acct}] 계좌 내 현금(원화)으로 상계 정산되었습니다.`)
+    toast.success(
+      targetNetFlow !== 0
+        ? `[${acct}] 사전 이체(${fmtDelta(targetNetFlow, true)}) 기준으로 계좌 내 현금(${cashSub2}) 상계 정산되었습니다.`
+        : `[${acct}] 계좌 내 현금(${cashSub2})으로 상계 정산되었습니다.`
+    )
   }
 
   const openCellEditor = (
@@ -404,7 +412,7 @@ export function AccountMatrixTab({
     setEditDeltaInputVal(String(Math.round(targetVal - currentVal)))
   }
 
-  const handleLoadScheduledMonthlyInflow = () => {
+  const handleLoadScheduledQuarterlyInflow = () => {
     const monthlyPositive = cashflowSchedules
       .filter((s) => s.is_active && s.cadence === 'monthly' && s.amount_krw > 0)
       .reduce((acc, s) => acc + Number(s.amount_krw), 0)
@@ -413,9 +421,10 @@ export function AccountMatrixTab({
       toast.info('등록된 정기 월간 현금 유입 스케줄이 없습니다.')
       return
     }
-    setExpectedInflow(monthlyPositive)
+    const quarterlyPositive = Math.round(monthlyPositive * 3)
+    setExpectedInflow(quarterlyPositive)
     toast.success(
-      `정기 월간 유입 합계(+${Math.round(monthlyPositive / 10_000).toLocaleString()}만 원)를 반영했습니다.`
+      `3개월 누적 정기 유입(+${Math.round(quarterlyPositive / 10_000).toLocaleString()}만 원, 월 ${Math.round(monthlyPositive / 10_000).toLocaleString()}만×3)을 반영했습니다.`
     )
   }
 
@@ -468,8 +477,8 @@ export function AccountMatrixTab({
                   className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-sm font-mono text-slate-100 focus:outline-none focus:border-emerald-500"
                 />
                 <button
-                  onClick={handleLoadScheduledMonthlyInflow}
-                  title="ALM 스케줄의 월간 정기 유입 불러오기"
+                  onClick={handleLoadScheduledQuarterlyInflow}
+                  title="ALM 스케줄의 월간 정기 유입 3개월 누적(TAA 기준) 불러오기"
                   className="shrink-0 flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-sky-950/60 hover:bg-sky-900/60 text-sky-300 border border-sky-700/40 cursor-pointer"
                 >
                   <CalendarPlus className="w-3.5 h-3.5" />
@@ -699,7 +708,7 @@ export function AccountMatrixTab({
 
           <button
             onClick={onRunAutoSolve}
-            title="Step 4 사전 현금배정 한도 내 배분 · 현금여유 큰 계좌 우선 · 1순위 세부자산군 집중 · 추가 자동 허브이체 없음"
+            title="Step 4 사전 현금배정 한도 내 배분 · 자산군별 계좌 우선순위(COMMON) 우선(동점 시 가용현금 순) · 1순위 세부자산군 집중 · 추가 자동 허브이체 없음"
             className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-sky-600 to-emerald-600 hover:from-sky-500 hover:to-emerald-500 text-white shadow-lg"
           >
             <Wand2 className="w-3.5 h-3.5" />
@@ -1341,11 +1350,14 @@ export function AccountMatrixTab({
               <tr className="whitespace-nowrap bg-slate-950/90 font-bold border-t border-slate-800">
                 <td className="py-3 px-3 font-sans sticky left-0 z-10 bg-slate-950 border-r border-slate-800 text-sky-400">
                   <div>계좌 순증감 (입출금)</div>
-                  <div className="text-[10px] text-slate-500 font-normal">0원 = 자체 리밸런싱</div>
+                  <div className="text-[10px] text-slate-500 font-normal">Step 4 사전이체 기준 정산</div>
                 </td>
                 {ALLOCATION_ACCOUNTS.map((acct) => {
                   const netDelta = accountDeltas.deltaMap[acct] || 0
+                  const preTarget = accountCashInfo.preTransfer[acct] ?? 0
+                  const settleGap = netDelta - preTarget
                   const isZero = Math.abs(netDelta) < 1000
+                  const isBalanced = Math.abs(settleGap) < 1000
                   return (
                     <td key={acct} className="py-2.5 px-2 text-right">
                       <div
@@ -1359,9 +1371,16 @@ export function AccountMatrixTab({
                       >
                         {isZero ? '0' : fmtDelta(netDelta)}
                       </div>
-                      {!isZero && (
+                      {isBalanced ? (
+                        preTarget !== 0 && (
+                          <div className="mt-1 text-[9px] font-sans font-normal text-emerald-400/80">
+                            이체일치
+                          </div>
+                        )
+                      ) : (
                         <button
                           onClick={() => handleAutoBalanceAccountCash(acct)}
+                          title={`사전 이체(${fmtDelta(preTarget, true)}) 대비 차액 ${fmtDelta(settleGap, true)} 현금 정산`}
                           className="mt-1 text-[9px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 font-sans font-normal border border-slate-700"
                         >
                           현금정산

@@ -481,14 +481,31 @@ function SimpleMarkdown({
 export function AgentMessageList({
   messages,
   isLoading = false,
+  isStreaming = false,
   onRespondApproval,
 }: {
   messages: AgentMessage[]
   isLoading?: boolean
+  isStreaming?: boolean
   onRespondApproval: (approvalId: string, decision: 'approve' | 'reject') => Promise<void>
 }) {
   const router = useRouter()
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({})
+  const [submittingApprovals, setSubmittingApprovals] = useState<Record<string, boolean>>({})
+
+  const handleApprovalClick = async (approvalId: string, decision: 'approve' | 'reject') => {
+    if (submittingApprovals[approvalId]) return
+    setSubmittingApprovals((prev) => ({ ...prev, [approvalId]: true }))
+    try {
+      await onRespondApproval(approvalId, decision)
+    } finally {
+      setSubmittingApprovals((prev) => {
+        const next = { ...prev }
+        delete next[approvalId]
+        return next
+      })
+    }
+  }
 
   const handleRevealFile = async (target: string) => {
     const cfg = getDesktopAgentConfig()
@@ -569,9 +586,10 @@ export function AgentMessageList({
 
   return (
     <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5">
-      {messages.map((msg) => {
+      {messages.map((msg, msgIdx) => {
         const isUser = msg.role === 'user'
         const toolsOpen = expandedTools[msg.id] ?? false
+        const isActivelyStreamingMsg = Boolean(isStreaming && msgIdx === messages.length - 1)
 
         return (
           <div key={msg.id} className={`flex flex-col min-w-0 w-full ${isUser ? 'items-end' : 'items-start'}`}>
@@ -650,18 +668,24 @@ export function AgentMessageList({
                       <div className="flex items-center gap-2 justify-end">
                         <button
                           type="button"
-                          onClick={() => onRespondApproval(ap.approval_id, 'reject')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px]"
+                          disabled={Boolean(submittingApprovals[ap.approval_id])}
+                          onClick={() => void handleApprovalClick(ap.approval_id, 'reject')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <X className="w-3 h-3" /> 거절
                         </button>
                         <button
                           type="button"
-                          onClick={() => onRespondApproval(ap.approval_id, 'approve')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold"
+                          disabled={Boolean(submittingApprovals[ap.approval_id])}
+                          onClick={() => void handleApprovalClick(ap.approval_id, 'approve')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <Check className="w-3 h-3" /> 승인
                         </button>
+                      </div>
+                    ) : ap.resolved === 'expired' ? (
+                      <div className="text-[11px] text-right font-semibold text-amber-300">
+                        ⏱️ 승인 시간 만료 (자동 거절됨)
                       </div>
                     ) : (
                       <div className="text-[11px] text-right font-semibold text-slate-300">
@@ -676,11 +700,19 @@ export function AgentMessageList({
                 <div className="whitespace-pre-wrap leading-relaxed">{msg.content}</div>
               ) : msg.content ? (
                 <SimpleMarkdown content={msg.content} onRevealFile={handleRevealFile} />
-              ) : (
+              ) : isActivelyStreamingMsg ? (
                 <div className="flex items-center gap-1.5 text-xs text-slate-400 py-1">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
                   <span>응답 생성 중...</span>
                 </div>
+              ) : (msg.envelopes && msg.envelopes.length > 0) ||
+                (msg.tool_calls && msg.tool_calls.length > 0) ||
+                (msg.approvals && msg.approvals.length > 0) ? (
+                <div className="text-xs text-slate-400 py-1">
+                  작업이 종료되었습니다. (추가 텍스트 응답 없음)
+                </div>
+              ) : (
+                <div className="text-xs text-slate-500 py-1">응답 내용이 없습니다.</div>
               )}
 
               {/* Level 3 Output Envelopes */}

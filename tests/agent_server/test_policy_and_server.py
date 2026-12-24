@@ -137,9 +137,19 @@ def test_hitl_approval_coordinator():
         assert coord.resolve(approval_id, True) is True
         assert await task is True
 
-        # Timeout case
-        timed_out = await coord.request_approval("s1", "run_command", "dir", "needs approval", emit)
+        # Timeout case emits tool_approval_expired
+        timeout_events = []
+
+        async def emit_timeout(ev):
+            timeout_events.append(ev)
+
+        timed_out = await coord.request_approval("s1", "run_command", "dir", "needs approval", emit_timeout)
         assert timed_out is False
+        assert len(timeout_events) == 2
+        assert timeout_events[0]["event"] == "tool_approval_required"
+        assert timeout_events[0]["data"]["timeout_seconds"] == 0.2
+        assert timeout_events[1]["event"] == "tool_approval_expired"
+        assert timeout_events[1]["data"]["approval_id"] == timeout_events[0]["data"]["approval_id"]
 
     asyncio.run(_run())
 

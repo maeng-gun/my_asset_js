@@ -147,7 +147,8 @@ export interface PendingApproval {
   tool_name: string
   args_summary: string
   reason: string
-  resolved?: 'approved' | 'rejected'
+  timeout_seconds?: number
+  resolved?: 'approved' | 'rejected' | 'expired'
 }
 
 export interface AgentMessage {

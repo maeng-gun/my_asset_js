@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { usePathname } from 'next/navigation'
+import { toast } from 'sonner'
 import {
   abortAgentChat,
   approveToolExecution,
@@ -507,21 +508,26 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
               )
             )
           } else if (eventName === 'tool_result') {
+            const callId = String(data.call_id || '')
             const tName = String(data.tool_name || '')
             const ok = Boolean(data.ok)
+            const preview = String(data.preview || '')
             setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantId
-                  ? {
-                      ...m,
-                      tool_calls: (m.tool_calls || []).map((tc) =>
-                        tc.tool_name === tName && tc.status === 'running'
-                          ? { ...tc, status: ok ? 'done' : 'blocked', preview: String(data.preview || '') }
-                          : tc
-                      ),
-                    }
-                  : m
-              )
+              prev.map((m) => {
+                if (m.id !== assistantId) return m
+                const list = m.tool_calls || []
+                const hasCallIdMatch = callId !== '' && list.some((tc) => tc.call_id === callId)
+                let updated = false
+                const nextTools = list.map((tc) => {
+                  if (updated) return tc
+                  if (hasCallIdMatch ? tc.call_id === callId : tc.status === 'running' && (tc.tool_name === tName || (tc.call_id && tc.call_id === tName))) {
+                    updated = true
+                    return { ...tc, status: (ok ? 'done' : 'blocked') as 'done' | 'blocked', preview }
+                  }
+                  return tc
+                })
+                return { ...m, tool_calls: nextTools }
+              })
             )
           } else if (eventName === 'tool_approval_required') {
             setStreamState('waiting_approval')
@@ -537,12 +543,29 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
                           tool_name: String(data.tool_name || ''),
                           args_summary: String(data.args_summary || ''),
                           reason: String(data.reason || ''),
+                          timeout_seconds:
+                            typeof data.timeout_seconds === 'number' ? data.timeout_seconds : undefined,
                         },
                       ],
                     }
                   : m
               )
             )
+          } else if (eventName === 'tool_approval_expired') {
+            const approvalId = String(data.approval_id || '')
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      approvals: (m.approvals || []).map((a) =>
+                        a.approval_id === approvalId ? { ...a, resolved: 'expired' as const } : a
+                      ),
+                    }
+                  : m
+              )
+            )
+            toast.warning(String(data.reason || '도구 실행 승인 대기 시간이 만료되어 자동 거절되었습니다.'))
           } else if (eventName === 'envelope') {
             const env = data as unknown as OutputEnvelope
             setMessages((prev) =>
@@ -569,13 +592,38 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId
-                ? { ...m, content: m.content + `\n\n> ⚠️ **연결 오류**: ${err.message}` }
+                ? {
+                    ...m,
+                    content: m.content + `\n\n> ⚠️ **연결 오류**: ${err.message}`,
+                    tool_calls: (m.tool_calls || []).map((tc) =>
+                      tc.status === 'running' ? { ...tc, status: 'blocked' as const } : tc
+                    ),
+                    approvals: (m.approvals || []).map((a) =>
+                      !a.resolved ? { ...a, resolved: 'expired' as const } : a
+                    ),
+                  }
                 : m
             )
           )
           setStreamState('idle')
+          abortControllerRef.current = null
         },
         onComplete: () => {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    tool_calls: (m.tool_calls || []).map((tc) =>
+                      tc.status === 'running' ? { ...tc, status: 'done' as const } : tc
+                    ),
+                    approvals: (m.approvals || []).map((a) =>
+                      !a.resolved ? { ...a, resolved: 'expired' as const } : a
+                    ),
+                  }
+                : m
+            )
+          )
           setStreamState('idle')
           abortControllerRef.current = null
           if (agentMode === 'desktop' && desktopCfg) {
@@ -618,21 +666,38 @@ export function AgentProvider({ children }: { children: React.ReactNode }) {
   const respondApproval = useCallback(
     async (approvalId: string, decision: 'approve' | 'reject') => {
       if (agentMode !== 'desktop' || !desktopCfg || !activeSessionId) return
-      await approveToolExecution(desktopCfg, {
-        session_id: activeSessionId,
-        approval_id: approvalId,
-        decision,
-      })
-      setMessages((prev) =>
-        prev.map((m) => ({
-          ...m,
-          approvals: (m.approvals || []).map((a) =>
-            a.approval_id === approvalId
-              ? { ...a, resolved: decision === 'approve' ? 'approved' : 'rejected' }
-              : a
-          ),
-        }))
-      )
+      try {
+        await approveToolExecution(desktopCfg, {
+          session_id: activeSessionId,
+          approval_id: approvalId,
+          decision,
+        })
+        setMessages((prev) =>
+          prev.map((m) => ({
+            ...m,
+            approvals: (m.approvals || []).map((a) =>
+              a.approval_id === approvalId
+                ? { ...a, resolved: decision === 'approve' ? 'approved' : 'rejected' }
+                : a
+            ),
+          }))
+        )
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (/404|expired|not found/i.test(msg)) {
+          setMessages((prev) =>
+            prev.map((m) => ({
+              ...m,
+              approvals: (m.approvals || []).map((a) =>
+                a.approval_id === approvalId ? { ...a, resolved: 'expired' as const } : a
+              ),
+            }))
+          )
+          toast.warning('승인 요청이 이미 만료되었거나 종료되었습니다. 필요 시 다시 요청해 주세요.')
+        } else {
+          toast.error(`승인 처리 실패: ${msg}`)
+        }
+      }
     },
     [agentMode, desktopCfg, activeSessionId]
   )

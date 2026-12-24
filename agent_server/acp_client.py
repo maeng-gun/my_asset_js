@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import uuid
 from typing import Any, Awaitable, Callable
 
@@ -57,18 +58,25 @@ class AcpBridgeClient:
         cfg: AgentRuntimeConfig,
         approvals: ApprovalCoordinator,
         command_override: list[str] | None = None,
+        idle_timeout_seconds: float = 300.0,
     ) -> None:
         self.cfg = cfg
         self.approvals = approvals
         self._command_override = command_override
+        self.idle_timeout_seconds = idle_timeout_seconds
         self._proc: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._stderr_tail: list[str] = []
         self._write_lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
         self._next_id = 1
         self._pending_rpc: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._session_emitters: dict[str, Callable[[dict[str, Any]], Awaitable[None]]] = {}
         self._session_local_ids: dict[str, str] = {}
+        self._tool_call_names: dict[str, str] = {}
+        self._last_activity_ts: dict[str, float] = {}
+        self._in_approval_sessions: set[str] = set()
         self.discovered_models: list[dict[str, Any]] = []
         self.initialized = False
 
@@ -104,6 +112,7 @@ class AcpBridgeClient:
                 creationflags=creationflags,
             )
             self._reader_task = asyncio.create_task(self._read_loop())
+            self._stderr_task = asyncio.create_task(self._drain_stderr())
 
             init_res = await self._request(
                 "initialize",
@@ -115,6 +124,7 @@ class AcpBridgeClient:
                     },
                     "clientInfo": {"name": "my_asset_desktop_agent", "version": "1.0.0"},
                 },
+                timeout=30.0,
             )
             self.initialized = True
             if isinstance(init_res, dict) and isinstance(init_res.get("models"), list):
@@ -128,23 +138,31 @@ class AcpBridgeClient:
             self._proc.stdin.write(line.encode("utf-8"))
             await self._proc.stdin.drain()
 
-    async def _request(self, method: str, params: dict[str, Any] | None = None) -> Any:
+    async def _request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> Any:
         req_id = self._next_id
         self._next_id += 1
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._pending_rpc[req_id] = fut
 
-        await self._send_json(
-            {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "method": method,
-                "params": params or {},
-            }
-        )
-
-        msg = await fut
+        try:
+            await self._send_json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": method,
+                    "params": params or {},
+                }
+            )
+            msg = await asyncio.wait_for(fut, timeout=timeout) if timeout is not None else await fut
+        except BaseException:
+            self._pending_rpc.pop(req_id, None)
+            raise
         if "error" in msg and msg["error"] is not None:
             err = msg["error"]
             raise RuntimeError(err.get("message") or json.dumps(err, ensure_ascii=False))
@@ -159,11 +177,31 @@ class AcpBridgeClient:
             }
         )
 
+    async def _drain_stderr(self) -> None:
+        assert self._proc and self._proc.stderr
+        try:
+            while True:
+                raw_line = await self._proc.stderr.readline()
+                if not raw_line:
+                    break
+                text = raw_line.decode("utf-8", errors="replace").strip()
+                if text:
+                    self._stderr_tail.append(text)
+                    if len(self._stderr_tail) > 40:
+                        del self._stderr_tail[:-40]
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
     async def _read_loop(self) -> None:
         assert self._proc and self._proc.stdout
         try:
             while True:
-                raw_line = await self._proc.stdout.readline()
+                try:
+                    raw_line = await self._proc.stdout.readline()
+                except Exception:
+                    break
                 if not raw_line:
                     break
                 text = raw_line.decode("utf-8", errors="replace").strip()
@@ -194,6 +232,7 @@ class AcpBridgeClient:
             return
         params = msg.get("params") or {}
         acp_sid = str(params.get("sessionId") or "")
+        self._last_activity_ts[acp_sid] = time.monotonic()
         emit = self._session_emitters.get(acp_sid)
         if emit is None:
             return
@@ -207,13 +246,15 @@ class AcpBridgeClient:
                 await emit({"event": "token", "data": {"text": str(content["text"])}})
 
         elif kind == "tool_call":
+            call_id = str(update.get("toolCallId") or uuid.uuid4())
             tool_name = str(update.get("title") or update.get("kind") or "tool")
+            self._tool_call_names[call_id] = tool_name
             raw_input = update.get("rawInput") or {}
             await emit(
                 {
                     "event": "tool_call",
                     "data": {
-                        "call_id": str(update.get("toolCallId") or uuid.uuid4()),
+                        "call_id": call_id,
                         "tool_name": tool_name,
                         "args_summary": json.dumps(raw_input, ensure_ascii=False, default=str)[:240],
                         "auto_approved": True,
@@ -222,16 +263,20 @@ class AcpBridgeClient:
             )
 
         elif kind == "tool_call_update":
-            status = str(update.get("status") or "")
-            if status in ("completed", "failed"):
-                tool_name = str(update.get("title") or update.get("toolCallId") or "tool")
+            status = str(update.get("status") or "").lower()
+            if status in ("completed", "failed", "cancelled", "canceled", "error"):
+                call_id = str(update.get("toolCallId") or "")
+                stored_name = self._tool_call_names.pop(call_id, None) if call_id else None
+                tool_name = str(update.get("title") or stored_name or call_id or "tool")
+                preview = "완료" if status == "completed" else ("취소됨" if "cancel" in status else "실패")
                 await emit(
                     {
                         "event": "tool_result",
                         "data": {
+                            "call_id": call_id,
                             "tool_name": tool_name,
                             "ok": status == "completed",
-                            "preview": "완료" if status == "completed" else "실패",
+                            "preview": preview,
                         },
                     }
                 )
@@ -254,9 +299,11 @@ class AcpBridgeClient:
             return
 
         acp_sid = str(params.get("sessionId") or "")
+        self._last_activity_ts[acp_sid] = time.monotonic()
         local_sid = self._session_local_ids.get(acp_sid, acp_sid)
         emit = self._session_emitters.get(acp_sid)
         tool_call = params.get("toolCall") or {}
+        call_id = str(tool_call.get("toolCallId") or "")
         options = params.get("options") or []
 
         raw_name = str(
@@ -300,7 +347,12 @@ class AcpBridgeClient:
                 await emit(
                     {
                         "event": "tool_result",
-                        "data": {"tool_name": raw_name, "ok": False, "preview": f"차단됨: {decision.reason}"},
+                        "data": {
+                            "call_id": call_id,
+                            "tool_name": raw_name,
+                            "ok": False,
+                            "preview": f"차단됨: {decision.reason}",
+                        },
                     }
                 )
             opt_id = _pick_permission_option_id(options, want_allow=False)
@@ -313,14 +365,36 @@ class AcpBridgeClient:
         approved = False
         if emit is not None:
             await emit({"event": "status", "data": {"state": "waiting_approval"}})
-            approved = await self.approvals.request_approval(
-                session_id=local_sid,
-                tool_name=raw_name,
-                args_summary=args_summary,
-                reason=decision.reason,
-                emit_event=emit,
-            )
-            await emit({"event": "status", "data": {"state": "tool_running"}})
+            self._in_approval_sessions.add(acp_sid)
+            try:
+                approved = await self.approvals.request_approval(
+                    session_id=local_sid,
+                    tool_name=raw_name,
+                    args_summary=args_summary,
+                    reason=decision.reason,
+                    emit_event=emit,
+                )
+            finally:
+                self._in_approval_sessions.discard(acp_sid)
+                self._last_activity_ts[acp_sid] = time.monotonic()
+
+            if approved:
+                await emit({"event": "status", "data": {"state": "tool_running"}})
+            else:
+                await emit({"event": "status", "data": {"state": "running"}})
+                if call_id:
+                    self._tool_call_names.pop(call_id, None)
+                    await emit(
+                        {
+                            "event": "tool_result",
+                            "data": {
+                                "call_id": call_id,
+                                "tool_name": raw_name,
+                                "ok": False,
+                                "preview": "승인 거절 또는 만료",
+                            },
+                        }
+                    )
 
         opt_id = _pick_permission_option_id(options, want_allow=approved)
         await self._send_json(
@@ -348,6 +422,7 @@ class AcpBridgeClient:
                 "cwd": str(self.cfg.project_root),
                 "mcpServers": self._build_mcp_servers(),
             },
+            timeout=30.0,
         )
         acp_sid = str(res["sessionId"])
         self._session_local_ids[acp_sid] = local_session_id
@@ -362,6 +437,7 @@ class AcpBridgeClient:
             await self._request(
                 "session/set_model",
                 {"sessionId": acp_session_id, "modelId": model_id},
+                timeout=30.0,
             )
         except Exception:
             pass
@@ -373,16 +449,50 @@ class AcpBridgeClient:
         emit_cb: Callable[[dict[str, Any]], Awaitable[None]],
     ) -> Any:
         self._session_emitters[acp_session_id] = emit_cb
-        try:
-            return await self._request(
+        start_ts = time.monotonic()
+        self._last_activity_ts[acp_session_id] = start_ts
+        prompt_task = asyncio.create_task(
+            self._request(
                 "session/prompt",
                 {
                     "sessionId": acp_session_id,
                     "prompt": prompt_blocks,
                 },
             )
+        )
+        poll_interval = min(5.0, max(0.05, self.idle_timeout_seconds / 4))
+        try:
+            while True:
+                done, _ = await asyncio.wait({prompt_task}, timeout=poll_interval)
+                if done:
+                    return prompt_task.result()
+                if (
+                    acp_session_id not in self._in_approval_sessions
+                    and (time.monotonic() - self._last_activity_ts.get(acp_session_id, start_ts))
+                    >= self.idle_timeout_seconds
+                ):
+                    prompt_task.cancel()
+                    try:
+                        await prompt_task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                    try:
+                        await self.cancel(acp_session_id)
+                    except Exception:
+                        pass
+                    raise TimeoutError(
+                        f"에이전트 응답 대기 시간({int(self.idle_timeout_seconds)}초)을 초과했습니다."
+                    )
         finally:
+            if not prompt_task.done():
+                prompt_task.cancel()
+                try:
+                    await prompt_task
+                except (asyncio.CancelledError, Exception):
+                    pass
             self._session_emitters.pop(acp_session_id, None)
+            self._last_activity_ts.pop(acp_session_id, None)
+            self._in_approval_sessions.discard(acp_session_id)
 
     async def cancel(self, acp_session_id: str) -> None:
         if not self.initialized:
@@ -392,6 +502,8 @@ class AcpBridgeClient:
     async def close(self) -> None:
         if self._reader_task and not self._reader_task.done():
             self._reader_task.cancel()
+        if self._stderr_task and not self._stderr_task.done():
+            self._stderr_task.cancel()
         if self._proc and self._proc.returncode is None:
             try:
                 self._proc.terminate()
@@ -402,4 +514,5 @@ class AcpBridgeClient:
                 except Exception:
                     pass
         self._proc = None
+        self._tool_call_names.clear()
         self.initialized = False

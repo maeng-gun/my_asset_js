@@ -286,7 +286,7 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
     }
 
     // Step D: Deploy each account's own available cash (NO auto hub sweep)
-    // Sort eligible accounts by available cash descending, tie-broken by buyPriority
+    // Sort eligible accounts by buyPriority (COMMON) first, tie-broken by available cash descending
     for (const m of assetBuyOrder) {
       let need = workingGap[m]
       if (need < minRebalanceUnitKrw) continue
@@ -298,10 +298,12 @@ export function solveAccountLocation(req: AccountLocationRequest): AccountLocati
       const candidates = [...accounts]
         .filter((a) => prio.includes(a) || accountIpsRules[a]?.allowedMajor9.includes(m))
         .sort((a, b) => {
+          const pa = prioRank(a)
+          const pb = prioRank(b)
+          if (pa !== pb) return pa - pb
           const ca = Math.max(0, projectedVal(a, '현금성자산'))
           const cb = Math.max(0, projectedVal(b, '현금성자산'))
-          if (cb !== ca) return cb - ca
-          return prioRank(a) - prioRank(b)
+          return cb - ca
         })
 
       for (const acct of candidates) {

@@ -156,4 +156,155 @@ def test_acp_bridge_streaming_permission_and_envelope(acp_cfg: AgentRuntimeConfi
         assert envelopes[0]["command"] == "overview"
         assert envelopes[0]["deeplinks"][0]["route"] == "/holdings"
 
+        tool_results = [e["data"] for e in events if e["event"] == "tool_result"]
+        assert any(tr.get("call_id") == "tc1" and tr.get("ok") is True for tr in tool_results)
+
+    asyncio.run(_run())
+
+
+MOCK_STDERR_AND_CALL_ID_SCRIPT = r"""
+import json, sys
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "acp-sess-2"}}), flush=True)
+    elif method == "session/set_model":
+        print(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {}}), flush=True)
+    elif method == "session/prompt":
+        sid = params["sessionId"]
+        # Write >128KB to stderr to verify non-blocking drain (no Windows pipe deadlock)
+        chunk = "ERR_LOG_LINE_" + ("x" * 1024) + "\n"
+        for _ in range(160):
+            sys.stderr.write(chunk)
+        sys.stderr.flush()
+
+        # tool_call with title, then tool_call_update WITHOUT title
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-no-title", "title": "cio_risk_xray", "rawInput": {}}
+            }
+        }), flush=True)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-no-title", "status": "completed"}
+            }
+        }), flush=True)
+
+        # cancelled tool
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-cancel", "title": "cio_overview", "rawInput": {}}
+            }
+        }), flush=True)
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-cancel", "status": "cancelled"}
+            }
+        }), flush=True)
+
+        print(json.dumps({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "drained ok"}}
+            }
+        }), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}}), flush=True)
+"""
+
+
+MOCK_HANG_SCRIPT = r"""
+import json, sys, time
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "acp-sess-hang"}}), flush=True)
+    elif method == "session/set_model":
+        print(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {}}), flush=True)
+    elif method == "session/prompt":
+        time.sleep(5.0)
+"""
+
+
+def test_acp_bridge_drains_stderr_and_matches_call_id_without_title(acp_cfg: AgentRuntimeConfig, tmp_path: Path):
+    mock_script = tmp_path / "mock_stderr_acp.py"
+    mock_script.write_text(MOCK_STDERR_AND_CALL_ID_SCRIPT, encoding="utf-8")
+
+    async def _run():
+        mgr = AgentSessionManager(
+            acp_cfg,
+            acp_command_override=[sys.executable, str(mock_script)],
+        )
+        sess = mgr.create_session(title="STDERR 테스트")
+        events = []
+        async for ev in mgr.stream_chat(sess["id"], "리스크 엑스레이"):
+            events.append(ev)
+        await mgr.shutdown()
+
+        tokens = "".join(e["data"]["text"] for e in events if e["event"] == "token")
+        assert "drained ok" in tokens
+
+        tool_results = {e["data"].get("call_id"): e["data"] for e in events if e["event"] == "tool_result"}
+        assert "tc-no-title" in tool_results
+        assert tool_results["tc-no-title"]["tool_name"] == "cio_risk_xray"
+        assert tool_results["tc-no-title"]["ok"] is True
+
+        assert "tc-cancel" in tool_results
+        assert tool_results["tc-cancel"]["ok"] is False
+
+    asyncio.run(_run())
+
+
+def test_acp_bridge_idle_timeout_emits_error(acp_cfg: AgentRuntimeConfig, tmp_path: Path):
+    mock_script = tmp_path / "mock_hang_acp.py"
+    mock_script.write_text(MOCK_HANG_SCRIPT, encoding="utf-8")
+
+    async def _run():
+        mgr = AgentSessionManager(
+            acp_cfg,
+            acp_command_override=[sys.executable, str(mock_script)],
+        )
+        mgr.acp.idle_timeout_seconds = 0.25
+        sess = mgr.create_session(title="타임아웃 테스트")
+        events = []
+        async for ev in mgr.stream_chat(sess["id"], "응답 멈춤 테스트"):
+            events.append(ev)
+        await mgr.shutdown()
+
+        errors = [e["data"] for e in events if e["event"] == "error"]
+        assert len(errors) >= 1
+        assert errors[0]["code"] == "TIMEOUT"
+
     asyncio.run(_run())

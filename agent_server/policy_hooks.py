@@ -226,7 +226,7 @@ def evaluate_tool_policy(
 class ApprovalCoordinator:
     """Coordinates HITL tool approvals via asyncio Futures with timeout."""
 
-    def __init__(self, timeout_seconds: float = 120.0) -> None:
+    def __init__(self, timeout_seconds: float = 300.0) -> None:
         self.timeout_seconds = timeout_seconds
         self._pending: dict[str, asyncio.Future[bool]] = {}
 
@@ -252,6 +252,7 @@ class ApprovalCoordinator:
                     "tool_name": tool_name,
                     "args_summary": args_summary,
                     "reason": reason,
+                    "timeout_seconds": self.timeout_seconds,
                 },
             }
         )
@@ -259,6 +260,21 @@ class ApprovalCoordinator:
         try:
             return await asyncio.wait_for(fut, timeout=self.timeout_seconds)
         except asyncio.TimeoutError:
+            try:
+                await emit_event(
+                    {
+                        "event": "tool_approval_expired",
+                        "data": {
+                            "session_id": session_id,
+                            "approval_id": approval_id,
+                            "tool_name": tool_name,
+                            "timeout_seconds": self.timeout_seconds,
+                            "reason": f"승인 대기 시간({int(self.timeout_seconds)}초) 초과로 자동 거절되었습니다.",
+                        },
+                    }
+                )
+            except Exception:
+                pass
             return False
         finally:
             self._pending.pop(approval_id, None)

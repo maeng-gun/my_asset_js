@@ -75,7 +75,7 @@ function makeMockParams() {
   } as unknown as Parameters<typeof solveAccountLocation>[0]['params']
 }
 
-test('5-step (tax_min_full): cash-desc sorting, exact DC/IRP 70% partial buy, subRows[0] focus', () => {
+test('5-step (tax_min_full): buyPriority-first sorting, exact DC/IRP 70% partial buy, subRows[0] focus', () => {
   const accountAllocation = [
     { 자산군: '주식', 세부자산군: '선진국', 세부자산군2: '인덱스', 한투: 10_000_000 },
     { 자산군: '주식', 세부자산군: '선진국', 세부자산군2: '종목', 한투: 5_000_000 },
@@ -85,6 +85,7 @@ test('5-step (tax_min_full): cash-desc sorting, exact DC/IRP 70% partial buy, su
   td.선진국주식 = 4_000_000
   td.현금성자산 = -4_000_000
 
+  // buyPriority is ['한투', '미래DC', ...] -> 한투 (prio 0, cash 2m) deploys before 미래DC (prio 1, cash 3m)
   const res = solveAccountLocation({
     accountAllocation,
     targetWeights9: createZeroWeights9(),
@@ -95,12 +96,47 @@ test('5-step (tax_min_full): cash-desc sorting, exact DC/IRP 70% partial buy, su
     params: makeMockParams(),
   })
 
-  // Cash desc: 미래DC 3m (> 한투 2m) -> DC buys exact 70% = 2.1m; 한투 buys 1.9m
-  assert.equal(res.accountDeltas9.미래DC.선진국주식, 2_100_000)
-  assert.equal(res.accountDeltas9.한투.선진국주식, 1_900_000)
+  assert.equal(res.accountDeltas9.한투.선진국주식, 2_000_000)
+  assert.equal(res.accountDeltas9.미래DC.선진국주식, 2_000_000)
   assert.equal(res.matrixOverrides['주식_선진국_종목_한투'], undefined)
-  assert.equal(res.matrixOverrides['주식_선진국_인덱스_한투'], 11_900_000)
+  assert.equal(res.matrixOverrides['주식_선진국_인덱스_한투'], 12_000_000)
   assert.equal(res.unallocatedGapByMajor9?.선진국주식, 0)
+
+  // When 미래DC has higher buyPriority, DC deploys first up to exact 70% cap (2.1m) and 한투 fills remainder (1.9m)
+  const dcFirstParams = makeMockParams()
+  dcFirstParams.solver.buyPriority.선진국주식 = ['미래DC', '한투']
+  const resDcFirst = solveAccountLocation({
+    accountAllocation,
+    targetWeights9: createZeroWeights9(),
+    targetDeltas9: td,
+    preCashTransferDeltas: {},
+    expectedInflowKrw: 0,
+    mode: 'tax_min_full',
+    params: dcFirstParams,
+  })
+  assert.equal(resDcFirst.accountDeltas9.미래DC.선진국주식, 2_100_000)
+  assert.equal(resDcFirst.accountDeltas9.한투.선진국주식, 1_900_000)
+
+  // Tie-break when accounts share priority (both unlisted -> rank 999): larger available cash goes first
+  const tieParams = makeMockParams()
+  tieParams.solver.buyPriority.선진국주식 = []
+  const tieAlloc = [
+    { 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 엔투저축연금: 1_000_000, 엔투ISA: 3_000_000 },
+  ]
+  const tdTie = createZeroWeights9()
+  tdTie.선진국주식 = 2_500_000
+  tdTie.현금성자산 = -2_500_000
+  const resTie = solveAccountLocation({
+    accountAllocation: tieAlloc,
+    targetWeights9: createZeroWeights9(),
+    targetDeltas9: tdTie,
+    preCashTransferDeltas: {},
+    expectedInflowKrw: 0,
+    mode: 'tax_min_full',
+    params: tieParams,
+  })
+  assert.equal(resTie.accountDeltas9.엔투ISA.선진국주식, 2_500_000)
+  assert.equal(resTie.accountDeltas9.엔투저축연금.선진국주식, 0)
 })
 
 test('5-step (tax_min_full): caps sell at subRows[0] and leaves unallocated gap without auto hub sweep', () => {
@@ -250,4 +286,41 @@ test('custom solver.assetBuyOrder changes scarce cash deployment priority', () =
   })
   assert.equal(resCustom.accountDeltas9.한투.선진국주식, 3_000_000)
   assert.equal(resCustom.accountDeltas9.한투.시장형채권, 0)
+})
+
+test('5-step (tax_min_full): deploys preCashTransferDeltas cash on top of current cash and preserves netFlow', () => {
+  const accountAllocation = [
+    { 자산군: '현금성', 세부자산군: '현금', 세부자산군2: '원화', 농협IRP: 2_000_000, 엔투ISA: 500_000, 한투: 1_000_000 },
+    { 자산군: '채권', 세부자산군: '만기보유', 세부자산군2: '안전자산', 한투: 5_000_000 },
+  ]
+  const td = createZeroWeights9()
+  td.시장형채권 = 10_000_000
+  td.만기보유채권 = -5_000_000
+  td.현금성자산 = 5_000_000
+
+  const params = makeMockParams()
+  params.accountIpsRules.한투.allowedMajor9 = ['국내주식', '만기보유채권', '현금성자산']
+  params.solver.buyPriority.시장형채권 = ['농협IRP', '엔투ISA']
+
+  const res = solveAccountLocation({
+    accountAllocation,
+    targetWeights9: createZeroWeights9(),
+    targetDeltas9: td,
+    preCashTransferDeltas: { 농협IRP: 5_000_000, 엔투ISA: 3_000_000 },
+    expectedInflowKrw: 10_000_000,
+    mode: 'tax_min_full',
+    params,
+  })
+
+  // 농협IRP: 2m current + 5m pre-transfer = 7m deployed into 시장형채권
+  assert.equal(res.accountDeltas9.농협IRP.시장형채권, 7_000_000)
+  assert.equal(res.accountDeltas9.농협IRP.현금성자산, -2_000_000)
+  assert.equal(res.accountSummaries.find((s) => s.account === '농협IRP')?.netFlowKrw, 5_000_000)
+  // 엔투ISA: 0.5m current + 3m pre-transfer = 3.5m -> capped at remaining 3m need
+  assert.equal(res.accountDeltas9.엔투ISA.시장형채권, 3_000_000)
+  assert.equal(res.accountDeltas9.엔투ISA.현금성자산, 0)
+  assert.equal(res.accountSummaries.find((s) => s.account === '엔투ISA')?.netFlowKrw, 3_000_000)
+  // 한투 hub receives balancing inflow: 10m - 5m - 3m = 2m (plus 5m HTM sell)
+  assert.equal(res.accountSummaries.find((s) => s.account === '한투')?.netFlowKrw, 2_000_000)
+  assert.equal(res.unallocatedGapByMajor9?.시장형채권, 0)
 })

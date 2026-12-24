@@ -369,6 +369,7 @@ export function AgentWingDrawer() {
           <AgentMessageList
             messages={messages}
             isLoading={isLoadingMessages}
+            isStreaming={isStreaming}
             onRespondApproval={respondApproval}
           />
 

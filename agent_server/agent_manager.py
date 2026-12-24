@@ -27,7 +27,7 @@ class AgentSessionManager:
     ) -> None:
         self.cfg = cfg
         self.index_path = cfg.sessions_save_dir / "sessions_index.json"
-        self.approvals = ApprovalCoordinator(timeout_seconds=120.0)
+        self.approvals = ApprovalCoordinator(timeout_seconds=300.0)
         self.acp = AcpBridgeClient(
             cfg=cfg,
             approvals=self.approvals,
@@ -260,7 +260,29 @@ class AgentSessionManager:
                 elif etype == "envelope":
                     envelopes.append(edata)
                 elif etype == "tool_call":
-                    tool_calls_log.append(edata)
+                    tool_calls_log.append({**edata, "status": "running"})
+                elif etype == "tool_result":
+                    res_call_id = str(edata.get("call_id") or "")
+                    res_name = str(edata.get("tool_name") or "")
+                    new_status = "done" if edata.get("ok") else "blocked"
+                    new_preview = str(edata.get("preview") or "")
+                    matched = False
+                    if res_call_id:
+                        for entry in reversed(tool_calls_log):
+                            if str(entry.get("call_id") or "") == res_call_id:
+                                entry["status"] = new_status
+                                entry["preview"] = new_preview
+                                matched = True
+                                break
+                    if not matched:
+                        for entry in reversed(tool_calls_log):
+                            if entry.get("status") == "running" and (
+                                str(entry.get("tool_name") or "") == res_name
+                                or (entry.get("call_id") and str(entry.get("call_id")) == res_name)
+                            ):
+                                entry["status"] = new_status
+                                entry["preview"] = new_preview
+                                break
                 await emit(ev)
 
             try:
@@ -295,6 +317,10 @@ class AgentSessionManager:
                 await emit({"event": "status", "data": {"state": "running"}})
                 await self.acp.send_prompt(acp_sid, prompt_blocks, _intercept_emit)
 
+                for entry in tool_calls_log:
+                    if entry.get("status") == "running":
+                        entry["status"] = "done"
+
                 full_text = "".join(assistant_chunks).strip()
                 if full_text or envelopes:
                     done_ts = _now_iso()
@@ -325,6 +351,9 @@ class AgentSessionManager:
                 await emit({"event": "done", "data": {"session_id": session_id}})
 
             except asyncio.CancelledError:
+                for entry in tool_calls_log:
+                    if entry.get("status") == "running":
+                        entry["status"] = "blocked"
                 partial = "".join(assistant_chunks).strip()
                 if partial:
                     cancel_ts = _now_iso()
@@ -353,8 +382,13 @@ class AgentSessionManager:
                 await emit({"event": "done", "data": {"session_id": session_id, "aborted": True}})
             except FileNotFoundError as exc:
                 await emit({"event": "error", "data": {"code": "CLI_NOT_FOUND", "message": str(exc)}})
+            except TimeoutError as exc:
+                self._active_acp_sessions.pop(session_id, None)
+                await emit({"event": "error", "data": {"code": "TIMEOUT", "message": str(exc)}})
             except Exception as exc:
                 err_str = str(exc)
+                if "연결이 종료" in err_str:
+                    self._active_acp_sessions.pop(session_id, None)
                 code = "RUNTIME_ERROR"
                 if any(k in err_str.lower() for k in ("auth", "oauth", "login", "unauthorized", "401")):
                     code = "AUTH_EXPIRED"
